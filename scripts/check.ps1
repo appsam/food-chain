@@ -1,0 +1,72 @@
+[CmdletBinding()]
+param([string]$ReportPath)
+
+Set-StrictMode -Version Latest
+$ErrorActionPreference = "Stop"
+. (Join-Path $PSScriptRoot "Project.Common.ps1")
+
+$root = Get-FoodChainRoot
+$checks = [System.Collections.Generic.List[object]]::new()
+$failures = [System.Collections.Generic.List[string]]::new()
+
+function Add-Check {
+    param([string]$Name, [bool]$Passed, [string]$Observable)
+    $checks.Add([ordered]@{ name = $Name; passed = $Passed; observable = $Observable })
+    if (-not $Passed) { $failures.Add($Name) }
+}
+
+try {
+    $versions = @(
+        @{ name = "rokit"; pattern = "1.2.0" },
+        @{ name = "rojo"; pattern = "7.7.0" },
+        @{ name = "stylua"; pattern = "2.5.2" },
+        @{ name = "selene"; pattern = "0.31.0" }
+    )
+    foreach ($version in $versions) {
+        $toolPath = Get-FoodChainToolPath -Name $version.name
+        $toolResult = Invoke-FoodChainProcess -FileName $toolPath -Arguments @("--version") -WorkingDirectory $root -TimeoutSeconds 15
+        $output = ($toolResult.stdout + $toolResult.stderr).Trim()
+        Add-Check "tool-$($version.name)" ($toolResult.exitCode -eq 0 -and $output -match $version.pattern) "path=$toolPath exit=$($toolResult.exitCode) version=$output"
+    }
+
+    $dotConfig = Join-Path $root ".stylua.toml"
+    $legacyConfig = Join-Path $root "stylua.toml"
+    $configPass = (Test-Path -LiteralPath $dotConfig -PathType Leaf) -and (Get-FoodChainSha256 -Path $dotConfig) -ceq (Get-FoodChainSha256 -Path $legacyConfig)
+    Add-Check "stylua-config-reconciled" $configPass "canonical=$dotConfig compatibility=$legacyConfig"
+
+    $validatorPath = Join-Path $root "scripts\validate-topology.ps1"
+    $validator = Invoke-FoodChainProcess -FileName (Get-FoodChainPowerShellPath) -Arguments @("-NoProfile", "-NonInteractive", "-File", $validatorPath, "-Project", (Join-Path $root "default.project.json")) -WorkingDirectory $root -TimeoutSeconds 30
+    $topology = $validator.stdout | ConvertFrom-Json
+    Add-Check "topology-validator" ($validator.exitCode -eq 0 -and $topology.status -ceq "PASS" -and $topology.parser -ceq "System.Text.Json.JsonDocument") "exit=$($validator.exitCode) status=$($topology.status) roots=$($topology.declaredPaths.Count) parser=$($topology.parser)"
+
+    $files = @(Get-FoodChainLuauFiles)
+    $stylua = Get-FoodChainToolPath -Name "stylua"
+    $styluaArguments = @("--check", "--config-path", $dotConfig)
+    $styluaArguments += $files
+    $styluaResult = Invoke-FoodChainProcess -FileName $stylua -Arguments $styluaArguments -WorkingDirectory $root -TimeoutSeconds 60
+    Add-Check "stylua-format" ($styluaResult.exitCode -eq 0 -and -not $styluaResult.timedOut) "files=$($files.Count) exit=$($styluaResult.exitCode) output=$($styluaResult.stdout.Trim())"
+
+    $selene = Get-FoodChainToolPath -Name "selene"
+    $seleneArguments = @("--config", (Join-Path $root "selene.toml"))
+    $seleneArguments += $files
+    $seleneResult = Invoke-FoodChainProcess -FileName $selene -Arguments $seleneArguments -WorkingDirectory $root -TimeoutSeconds 60
+    Add-Check "selene-lint" ($seleneResult.exitCode -eq 0 -and -not $seleneResult.timedOut) "files=$($files.Count) exit=$($seleneResult.exitCode) output=$($seleneResult.stdout.Trim())"
+} catch {
+    $failures.Add("check-exception")
+    $checks.Add([ordered]@{ name = "check-exception"; passed = $false; observable = $_.Exception.Message })
+}
+
+$result = [ordered]@{
+    schemaVersion = 1
+    status = if ($failures.Count -eq 0) { "PASS" } else { "FAIL" }
+    root = $root
+    checks = @($checks)
+    failures = @($failures)
+    capturedAt = [DateTimeOffset]::Now.ToString("o")
+}
+if ($ReportPath) {
+    $report = Assert-FoodChainDescendant -Root $root -Path $ReportPath -FailureName "FOOD_CHAIN_EVIDENCE_OUTSIDE_ROOT"
+    Write-FoodChainJson -Value $result -Path $report -Depth 20
+}
+$result | ConvertTo-Json -Depth 20
+if ($result.status -cne "PASS") { exit 1 }

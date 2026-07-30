@@ -8,8 +8,11 @@ The canonical root is `D:\develop\game\roblox`.
 | Rokit/tool payloads and caches | `.cache/` |
 | Process-local temporary files | `.tmp/` |
 | Rojo places and SHA/lane bindings | `build/` |
-| Todo evidence and screenshots | `.omo/start-work/artifacts/todo-1/` |
+| Todo evidence and screenshots | `.omo/start-work/artifacts/todo-1/` or `.omo/evidence/todo-2/` when no active ulw-loop attempt exists |
 | Project MCP configuration | `.codex/config.toml` |
+
+`build/food-chain.rbxlx` and the root `sourcemap.json` are generated outputs. They are ignored by
+Git and must be regenerated from `default.project.json`; neither is a source-of-truth input.
 
 The bootstrap may temporarily override `USERPROFILE`, `HOME`, `APPDATA`, `LOCALAPPDATA`, `TEMP`,
 and `TMP` only inside its own PowerShell process while invoking tool bootstrap. It restores every

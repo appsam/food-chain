@@ -1,27 +1,66 @@
 {
-  "name": "FoodChainBootstrap",
+  "name": "FoodChain",
   "emitLegacyScripts": true,
   "tree": {
     "$className": "DataModel",
     "ReplicatedStorage": {
       "$className": "ReplicatedStorage",
+      "Shared": {
+        "$path": "src/ReplicatedStorage/Shared"
+      },
+      "Assets": {
+        "$path": "assets"
+      },
       "BootstrapBuildBinding": {
         "$path": ".tmp/BootstrapBuildBinding.luau"
       }
     },
     "ServerScriptService": {
       "$className": "ServerScriptService",
+      "ServerMain": {
+        "$path": "src/ServerScriptService/ServerMain.server.luau"
+      },
+      "Services": {
+        "$path": "src/ServerScriptService/Services"
+      },
+      "World": {
+        "$path": "src/ServerScriptService/World"
+      },
       "StudioMultiplayerHarness": {
         "$path": "tests/bootstrap/StudioMultiplayerHarness.server.luau"
+      },
+      "Tests": {
+        "$className": "Folder",
+        "Shared": {
+          "$path": "tests/shared"
+        },
+        "Server": {
+          "$path": "tests/server"
+        },
+        "Integration": {
+          "$path": "tests/integration"
+        }
       }
     },
     "StarterPlayer": {
       "$className": "StarterPlayer",
       "StarterPlayerScripts": {
         "$className": "StarterPlayerScripts",
+        "ClientMain": {
+          "$path": "src/StarterPlayer/StarterPlayerScripts/ClientMain.client.luau"
+        },
+        "Controllers": {
+          "$path": "src/StarterPlayer/StarterPlayerScripts/Controllers"
+        },
         "BootstrapClientReady": {
           "$path": "tests/bootstrap/BootstrapClientReady.client.luau"
         }
+      }
+    },
+    "StarterGui": {
+      "$className": "StarterGui",
+      "App": {
+        "$path": "src/StarterGui/App"
       }
     }
   }

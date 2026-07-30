@@ -9,3 +9,8 @@ build/
 .omo/evidence/
 sourcemap.json
 roblox.yml
+
+# Rojo place/sourcemap outputs are generated artifacts, never source of truth.
+*.rbxlx
+*.rbxm
+*.rbxmx

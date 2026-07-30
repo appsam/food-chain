@@ -1,9 +1,8 @@
 # Food Chain Roblox workspace
 
-This repository is the D-local bootstrap for the approved Food Chain plan. Todo 1 contains only
-the pinned toolchain, a minimal unpublished Rojo place, and the reusable Studio multiplayer
-oracle. It deliberately contains no Todo 2+ game logic and does not publish or contact Roblox
-cloud game services.
+This repository is the D-local source workspace for the approved Food Chain plan. Todo 1 pins the
+toolchain and reusable Studio oracle; Todo 2 adds the Rojo source topology and repeatable local
+checks/builds. The workspace does not publish or contact Roblox cloud game services.
 
 ## Bootstrap
 
@@ -36,6 +35,39 @@ The runner requires the already-open, SHA-bound local place and uses
 seconds (60-second inner readiness, 75-second watchdog, 15-second cleanup). The later full-round
 timing/result shape is scaffolded in `tests/bootstrap/StudioHarnessContract.json`; no later game
 logic is present here.
+
+## Source topology and repeatable commands
+
+The Rojo source of truth is `default.project.json` plus the exact roots below. Generated
+`build/*.rbxlx` places and `sourcemap.json` are ignored outputs.
+
+```text
+src/ReplicatedStorage/Shared
+src/ServerScriptService/Services
+src/ServerScriptService/World
+src/StarterPlayer/StarterPlayerScripts/Controllers
+src/StarterGui/App
+tests/shared
+tests/server
+tests/integration
+assets
+build/                 # ignored generated output
+```
+
+The two composition roots use explicit, static startup order lists. They contain no gameplay rules
+or dynamic service lookup.
+
+```powershell
+pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/check.ps1
+pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/build.ps1
+pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/qa.ps1 -Suite topology
+```
+
+`check.ps1` uses only the pinned binaries under `.tools/`, validates the structured project tree,
+and runs StyLua/Selene. `build.ps1` validates the tree, regenerates the sourcemap and place in
+process-local D temporary paths, inspects the structured sourcemap for both composition roots,
+then promotes the outputs. `qa.ps1` runs the positive commands and creates a temporary duplicate
+instance-path project that must be rejected by `validate-topology.ps1`.
 
 ## Verification
 
