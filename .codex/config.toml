@@ -1,0 +1,6 @@
+[mcp_servers.Roblox_Studio]
+command = "cmd.exe"
+args = ["/d", "/s", "/c", "%LOCALAPPDATA%\\Roblox\\mcp.bat"]
+startup_timeout_sec = 30
+tool_timeout_sec = 120
+enabled = true

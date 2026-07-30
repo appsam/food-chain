@@ -1,0 +1,28 @@
+{
+  "name": "FoodChainBootstrap",
+  "emitLegacyScripts": true,
+  "tree": {
+    "$className": "DataModel",
+    "ReplicatedStorage": {
+      "$className": "ReplicatedStorage",
+      "BootstrapBuildBinding": {
+        "$path": ".tmp/BootstrapBuildBinding.luau"
+      }
+    },
+    "ServerScriptService": {
+      "$className": "ServerScriptService",
+      "StudioMultiplayerHarness": {
+        "$path": "tests/bootstrap/StudioMultiplayerHarness.server.luau"
+      }
+    },
+    "StarterPlayer": {
+      "$className": "StarterPlayer",
+      "StarterPlayerScripts": {
+        "$className": "StarterPlayerScripts",
+        "BootstrapClientReady": {
+          "$path": "tests/bootstrap/BootstrapClientReady.client.luau"
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,11 @@
+# Todo 1 generated state must stay D-local and untracked.
+.tools/
+.cache/
+.tmp/
+build/
+.codegraph/
+.debug-journal.md
+.omo/start-work/artifacts/
+.omo/evidence/
+sourcemap.json
+roblox.yml

@@ -1,0 +1,57 @@
+{
+  "schemaVersion": 1,
+  "bootstrap": {
+    "readinessInnerSeconds": 60,
+    "readinessWatchdogSeconds": 75,
+    "cleanupSeconds": 15,
+    "launchToCleanupSeconds": 90,
+    "successProperties": [
+      "status",
+      "case",
+      "expectedPlayers",
+      "serverPlayers",
+      "readyClients",
+      "uniqueUserIds",
+      "projectErrors"
+    ]
+  },
+  "adversarial": {
+    "requiredCases": [
+      "missing-ready",
+      "duplicate-ready",
+      "extra-player",
+      "project-error",
+      "inner-timeout"
+    ],
+    "extraPlayer": {
+      "expectedPlayers": 6,
+      "launchedPlayers": 7,
+      "reason": "extra-player",
+      "serverPlayers": 7,
+      "endTestCount": 1,
+      "cleanupSeconds": 15
+    }
+  },
+  "fullRoundScaffold": {
+    "implementedBy": "Todos 22, 23, and F3",
+    "warmupSeconds": 60,
+    "lifecycleSeconds": 440,
+    "scenarioAllowanceSeconds": 25,
+    "postReadinessSeconds": 525,
+    "cleanupSeconds": 15,
+    "launchToCleanupSeconds": 615,
+    "successProperties": [
+      "status",
+      "case",
+      "expectedPlayers",
+      "serverPlayers",
+      "readyClients",
+      "uniqueUserIds",
+      "projectErrors",
+      "warmupSeconds",
+      "lifecycleSeconds",
+      "scenarioStatus",
+      "cleanupStatus"
+    ]
+  }
+}

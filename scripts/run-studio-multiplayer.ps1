@@ -1,0 +1,462 @@
+[CmdletBinding()]
+param(
+    [Parameter(Mandatory)][ValidateNotNullOrEmpty()][string]$Place,
+    [Parameter(Mandatory)][ValidateNotNullOrEmpty()][string]$Commit,
+    [Parameter(Mandatory)][ValidateNotNullOrEmpty()][string]$Lane,
+    [int[]]$Players = @(6, 8),
+    [switch]$IncludeAdversarial
+)
+
+Set-StrictMode -Version Latest
+$ErrorActionPreference = "Stop"
+. (Join-Path $PSScriptRoot "Bootstrap.Common.ps1")
+
+function Convert-EmbeddedJson {
+    param([Parameter(Mandatory)]$Value)
+    if ($Value -isnot [string]) { return $Value }
+    $text = $Value.Trim()
+    try { return $text | ConvertFrom-Json -Depth 50 } catch {}
+    $starts = @()
+    for ($index = 0; $index -lt $text.Length; $index++) {
+        if ($text[$index] -eq '{' -or $text[$index] -eq '[') { $starts += $index }
+    }
+    foreach ($start in $starts) {
+        for ($end = $text.Length; $end -gt $start; $end--) {
+            $candidate = $text.Substring($start, $end - $start)
+            try { return $candidate | ConvertFrom-Json -Depth 50 } catch {}
+        }
+    }
+    throw "STUDIO_QA_JSON_RESULT_MISSING: $text"
+}
+
+$script:mcpSession = $null
+$script:mcpSessionStderrTask = $null
+$script:mcpSessionRequestId = 0
+
+function Start-McpSession {
+    if ($null -ne $script:mcpSession -and -not $script:mcpSession.HasExited) { return }
+    $pwshPath = (Get-Command pwsh -ErrorAction Stop).Source
+    $psi = [Diagnostics.ProcessStartInfo]::new()
+    $psi.FileName = $pwshPath
+    foreach ($argument in @(
+        "-NoProfile",
+        "-File", (Join-Path $PSScriptRoot "Invoke-RobloxMcp.ps1"),
+        "-Operation", "Session",
+        "-TimeoutSeconds", "120",
+        "-AllowDirectExecutable"
+    )) {
+        $psi.ArgumentList.Add($argument)
+    }
+    $psi.UseShellExecute = $false
+    $psi.RedirectStandardInput = $true
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $psi.CreateNoWindow = $true
+    $session = [Diagnostics.Process]::new()
+    $session.StartInfo = $psi
+    if (-not $session.Start()) { throw "STUDIO_QA_MCP_SESSION_START_FAILED" }
+    $script:mcpSession = $session
+    $script:mcpSessionStderrTask = $session.StandardError.ReadToEndAsync()
+}
+
+function Stop-McpSession {
+    if ($null -eq $script:mcpSession) { return }
+    $session = $script:mcpSession
+    try { $session.StandardInput.Close() } catch {}
+    if (-not $session.WaitForExit(3000)) {
+        $session.Kill($true)
+        $session.WaitForExit(3000) | Out-Null
+    }
+    $session.Dispose()
+    $script:mcpSession = $null
+    $script:mcpSessionStderrTask = $null
+}
+
+function Invoke-McpJson {
+    param(
+        [Parameter(Mandatory)][string]$Operation,
+        [string]$StudioId,
+        [string]$Code,
+        [int]$TimeoutSeconds = 30
+    )
+    Start-McpSession
+    $script:mcpSessionRequestId++
+    $sessionRequestId = $script:mcpSessionRequestId
+    $request = [ordered]@{
+        sessionRequestId = $sessionRequestId
+        operation = $Operation
+        timeoutSeconds = $TimeoutSeconds
+    }
+    if ($StudioId) { $request["studioId"] = $StudioId }
+    if ($Code) { $request["code"] = $Code }
+    $script:mcpSession.StandardInput.WriteLine(($request | ConvertTo-Json -Compress -Depth 30))
+    $script:mcpSession.StandardInput.Flush()
+    $readTask = $script:mcpSession.StandardOutput.ReadLineAsync()
+    if (-not $readTask.Wait(($TimeoutSeconds + 5) * 1000)) {
+        Stop-McpSession
+        throw "STUDIO_QA_MCP_SESSION_TIMEOUT: operation=$Operation timeoutSeconds=$TimeoutSeconds"
+    }
+    $line = $readTask.Result
+    if ($null -eq $line) {
+        Stop-McpSession
+        throw "STUDIO_QA_MCP_SESSION_CLOSED: operation=$Operation"
+    }
+    try { $response = $line | ConvertFrom-Json -Depth 60 } catch {
+        Stop-McpSession
+        throw "STUDIO_QA_MCP_SESSION_BAD_JSON: operation=$Operation response=$line"
+    }
+    if ($response.sessionRequestId -ne $sessionRequestId) {
+        throw "STUDIO_QA_MCP_SESSION_MISMATCH: expected=$sessionRequestId actual=$($response.sessionRequestId)"
+    }
+    if ($response.status -cne "PASS") {
+        throw "STUDIO_QA_MCP_CALL_FAILED: operation=$Operation error=$($response.error)"
+    }
+    return $response
+}
+
+function Get-StudioCandidates {
+    param([Parameter(Mandatory)]$ListEnvelope)
+    $parsed = $ListEnvelope.payload.parsed
+    if ($parsed -is [string]) {
+        try { $parsed = Convert-EmbeddedJson -Value $parsed } catch {
+            $matches = [regex]::Matches($parsed, '(?i)[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}')
+            return @($matches | ForEach-Object { [ordered]@{ id = $_.Value; raw = $parsed } })
+        }
+    }
+    $items = @()
+    if ($parsed -is [array]) {
+        $items = @($parsed)
+    } elseif ($parsed.PSObject.Properties.Name -contains "studios") {
+        $items = @($parsed.studios)
+    } elseif ($parsed.PSObject.Properties.Name -contains "instances") {
+        $items = @($parsed.instances)
+    } else {
+        $items = @($parsed)
+    }
+    $result = [System.Collections.Generic.List[object]]::new()
+    foreach ($item in $items) {
+        $names = @($item.PSObject.Properties.Name)
+        $id = $null
+        foreach ($name in @("id", "studio_id", "studioId", "instance_id", "instanceId")) {
+            if ($name -in $names) { $id = [string]$item.$name; break }
+        }
+        if ($id) { $result.Add([ordered]@{ id = $id; raw = $item }) }
+    }
+    return @($result)
+}
+
+function Get-NewTestProcesses {
+    param([Parameter(Mandatory)][int[]]$BaselinePids)
+    $names = @("RobloxStudioBeta", "RobloxPlayerBeta")
+    return @(Get-Process -ErrorAction SilentlyContinue |
+        Where-Object { $_.ProcessName -in $names -and $_.Id -notin $BaselinePids } |
+        Select-Object Id, ProcessName, StartTime)
+}
+
+function Wait-TestCleanup {
+    param([Parameter(Mandatory)][int[]]$BaselinePids)
+    $watch = [Diagnostics.Stopwatch]::StartNew()
+    $remaining = @()
+    $zeroSince = $null
+    $zeroObservedSeconds = $null
+    do {
+        $remaining = @(Get-NewTestProcesses -BaselinePids $BaselinePids)
+        if ($remaining.Count -eq 0) {
+            if ($null -eq $zeroSince) {
+                $zeroSince = [DateTimeOffset]::UtcNow
+                $zeroObservedSeconds = $watch.Elapsed.TotalSeconds
+            }
+            if (([DateTimeOffset]::UtcNow - $zeroSince).TotalSeconds -ge 2) { break }
+        } else {
+            $zeroSince = $null
+            $zeroObservedSeconds = $null
+        }
+        Start-Sleep -Milliseconds 250
+    } while ($watch.Elapsed.TotalSeconds -lt 15)
+    $watch.Stop()
+    $deadlineSeconds = if ($null -ne $zeroObservedSeconds) {
+        [Math]::Round($zeroObservedSeconds, 3)
+    } else {
+        [Math]::Round($watch.Elapsed.TotalSeconds, 3)
+    }
+    return [ordered]@{
+        seconds = $deadlineSeconds
+        stabilizedSeconds = [Math]::Round($watch.Elapsed.TotalSeconds, 3)
+        remaining = $remaining
+    }
+}
+
+function Get-TerminalLogLines {
+    param(
+        [Parameter(Mandatory)][DateTimeOffset]$Since,
+        [Parameter(Mandatory)][string]$CaseName
+    )
+    $logRoot = Join-Path $env:LOCALAPPDATA "Roblox\logs"
+    $lines = [System.Collections.Generic.List[string]]::new()
+    $logs = @(Get-ChildItem -LiteralPath $logRoot -Filter *.log -File -ErrorAction SilentlyContinue |
+        Where-Object { $_.LastWriteTimeUtc -ge $Since.UtcDateTime.AddSeconds(-2) })
+    foreach ($log in $logs) {
+        $matches = @(Select-String -LiteralPath $log.FullName -SimpleMatch "FOOD_CHAIN_HARNESS_TERMINAL" -ErrorAction SilentlyContinue)
+        foreach ($match in $matches) {
+            if ($match.Line.Contains($CaseName, [StringComparison]::Ordinal)) {
+                $sanitized = $match.Line
+                if ($sanitized.Length -gt 500) { $sanitized = $sanitized.Substring(0, 500) }
+                $lines.Add("$($log.Name):$($match.LineNumber):$sanitized")
+            }
+        }
+    }
+    return @($lines | Select-Object -Unique)
+}
+
+function Invoke-StudioCase {
+    param(
+        [Parameter(Mandatory)][string]$StudioId,
+        [Parameter(Mandatory)][int]$ExpectedPlayers,
+        [int]$LaunchedPlayers = 0,
+        [Parameter(Mandatory)][string]$CaseName,
+        [string]$Fixture
+    )
+    if ($LaunchedPlayers -eq 0) { $LaunchedPlayers = $ExpectedPlayers }
+    if ($ExpectedPlayers -le 0 -or $LaunchedPlayers -le 0) {
+        throw "STUDIO_QA_INVALID_PLAYER_COUNTS: expected=$ExpectedPlayers launched=$LaunchedPlayers"
+    }
+    $testName = if ($Fixture) { "${CaseName}:$Fixture" } else { $CaseName }
+    $startedAt = [DateTimeOffset]::UtcNow
+    $watch = [Diagnostics.Stopwatch]::StartNew()
+    $code = @"
+local HttpService = game:GetService("HttpService")
+local StudioTestService = game:GetService("StudioTestService")
+local result = StudioTestService:ExecuteMultiplayerTestAsync($LaunchedPlayers, "$testName")
+return HttpService:JSONEncode(result)
+"@
+    try {
+        $envelope = Invoke-McpJson -Operation "RunCode" -StudioId $StudioId -Code $code -TimeoutSeconds 75
+    } catch {
+        $watch.Stop()
+        $leaveCode = @'
+local StudioTestService = game:GetService("StudioTestService")
+if StudioTestService:CanLeaveTest() then
+    StudioTestService:LeaveTest()
+end
+return "FOOD_CHAIN_BOUNDED_LEAVE_COMPLETE"
+'@
+        $leaveResult = $null
+        try { $leaveResult = Invoke-McpJson -Operation "RunCode" -StudioId $StudioId -Code $leaveCode -TimeoutSeconds 10 } catch {}
+        $cleanup = Wait-TestCleanup -BaselinePids $script:baselineProcessIds
+        throw "STUDIO_QA_WATCHDOG_FAILURE: case=$testName elapsed=$([Math]::Round($watch.Elapsed.TotalSeconds, 3)) leave=$($leaveResult | ConvertTo-Json -Compress -Depth 10) cleanup=$($cleanup | ConvertTo-Json -Compress -Depth 10) error=$($_.Exception.Message)"
+    }
+    $watch.Stop()
+    if ($envelope.payload.isError) {
+        throw "STUDIO_QA_TOOL_RESULT_ERROR: case=$testName text=$($envelope.payload.text)"
+    }
+    $result = Convert-EmbeddedJson -Value $envelope.payload.parsed
+
+    $cleanupCode = @'
+local HttpService = game:GetService("HttpService")
+local RunService = game:GetService("RunService")
+return HttpService:JSONEncode({
+    editModeActive = RunService:IsEdit(),
+    running = RunService:IsRunning(),
+})
+'@
+    $cleanupEnvelope = Invoke-McpJson -Operation "RunCode" -StudioId $StudioId -Code $cleanupCode -TimeoutSeconds 15
+    $cleanupState = Convert-EmbeddedJson -Value $cleanupEnvelope.payload.parsed
+    $cleanup = Wait-TestCleanup -BaselinePids $script:baselineProcessIds
+    $terminalLines = Get-TerminalLogLines -Since $startedAt -CaseName $testName
+    return [ordered]@{
+        case = $CaseName
+        fixture = $Fixture
+        testArgument = $testName
+        expectedPlayers = $ExpectedPlayers
+        launchedPlayers = $LaunchedPlayers
+        result = $result
+        endTestCount = @($terminalLines).Count
+        terminalLogLines = $terminalLines
+        readinessSeconds = [Math]::Round($watch.Elapsed.TotalSeconds, 3)
+        watchdogSeconds = 75
+        wallSeconds = [Math]::Round($watch.Elapsed.TotalSeconds, 3)
+        cleanupSeconds = $cleanup.seconds
+        cleanupStabilizedSeconds = $cleanup.stabilizedSeconds
+        editModeActive = [bool]$cleanupState.editModeActive
+        childProcessCount = @($cleanup.remaining).Count
+        remainingChildProcesses = $cleanup.remaining
+        mcpResult = $envelope.payload.text
+    }
+}
+
+try {
+$root = Get-FoodChainRoot
+$evidence = Join-Path $root ".omo\start-work\artifacts\todo-1"
+$expectedPlace = [IO.Path]::GetFullPath((Join-Path $root "build\bootstrap-smoke.rbxlx"))
+$requestedPlace = [IO.Path]::GetFullPath($Place)
+if ($requestedPlace -cne $expectedPlace) { throw "STUDIO_QA_WRONG_PLACE: expected=$expectedPlace actual=$requestedPlace" }
+& (Join-Path $PSScriptRoot "open-studio.ps1") -Place $requestedPlace -Commit $Commit -Lane $Lane -ValidateOnly | Out-Null
+if ($LASTEXITCODE -ne 0) { throw "STUDIO_QA_OPEN_VALIDATION_FAILED: exit=$LASTEXITCODE" }
+
+$binding = Get-Content -LiteralPath (Join-Path $root "build\bootstrap-smoke.binding.json") -Raw | ConvertFrom-Json
+$script:baselineProcessIds = @(Get-Process -ErrorAction SilentlyContinue |
+    Where-Object { $_.ProcessName -in @("RobloxStudioBeta", "RobloxPlayerBeta") } |
+    ForEach-Object { $_.Id })
+
+$listEnvelope = $null
+$candidates = @()
+$registrationAttempts = [System.Collections.Generic.List[object]]::new()
+$stableRegistrationKey = $null
+$stableRegistrationCount = 0
+for ($attempt = 1; $attempt -le 15; $attempt++) {
+    $listEnvelope = Invoke-McpJson -Operation "ListStudios" -TimeoutSeconds 30
+    $listedCandidates = @(Get-StudioCandidates -ListEnvelope $listEnvelope)
+    $namedCandidates = @($listedCandidates | Where-Object {
+        $_.raw.name -ceq [IO.Path]::GetFileName($expectedPlace)
+    })
+    $registrationKey = (@($namedCandidates | ForEach-Object { $_.id } | Sort-Object) -join ",")
+    if ($registrationKey -and $registrationKey -ceq $stableRegistrationKey) {
+        $stableRegistrationCount++
+    } elseif ($registrationKey) {
+        $stableRegistrationKey = $registrationKey
+        $stableRegistrationCount = 1
+    } else {
+        $stableRegistrationKey = $null
+        $stableRegistrationCount = 0
+    }
+    $registrationAttempts.Add([ordered]@{
+        attempt = $attempt
+        studioCount = $listedCandidates.Count
+        exactNamedStudioCount = $namedCandidates.Count
+        exactNamedStudioIds = @($namedCandidates | ForEach-Object { $_.id })
+        consecutiveStableCount = $stableRegistrationCount
+        proxyProcessId = $listEnvelope.proxyProcessId
+    })
+    if ($stableRegistrationCount -ge 2) {
+        $candidates = $namedCandidates
+        break
+    }
+    Start-Sleep -Seconds 1
+}
+Write-FoodChainJson -Value $listEnvelope -Path (Join-Path $evidence "mcp-list-studios.json")
+Write-FoodChainJson -Value ([ordered]@{
+    schemaVersion = 1
+    status = if ($candidates.Count -gt 0) { "PASS" } else { "FAIL" }
+    attempts = @($registrationAttempts)
+}) -Path (Join-Path $evidence "mcp-registration-attempts.json")
+if ($candidates.Count -eq 0) { throw "STUDIO_QA_NO_STUDIOS: list_roblox_studios returned no instance IDs" }
+
+$sentinelCode = @'
+local HttpService = game:GetService("HttpService")
+local binding = require(game:GetService("ReplicatedStorage"):WaitForChild("BootstrapBuildBinding"))
+local StudioService = game:GetService("StudioService")
+return HttpService:JSONEncode({
+    sentinel = "FOOD_CHAIN_MCP_OK",
+    gameName = game.Name,
+    commitSha = binding.commitSha,
+    lane = binding.lane,
+    projectName = binding.projectName,
+    ownerAuthenticated = StudioService:GetUserId() > 0,
+})
+'@
+$selected = $null
+$sentinel = $null
+$loggedOutBoundStudio = $false
+$probeResults = [System.Collections.Generic.List[object]]::new()
+foreach ($candidate in $candidates) {
+    try {
+        $probe = Invoke-McpJson -Operation "RunCode" -StudioId $candidate.id -Code $sentinelCode -TimeoutSeconds 20
+        $parsed = Convert-EmbeddedJson -Value $probe.payload.parsed
+        $probeResults.Add([ordered]@{ studioId = $candidate.id; status = "PASS"; result = $parsed })
+        $bindingMatches = $parsed.sentinel -ceq "FOOD_CHAIN_MCP_OK" -and
+            $parsed.commitSha -ceq $Commit -and
+            $parsed.lane -ceq $Lane -and
+            $parsed.gameName -ceq [IO.Path]::GetFileName($expectedPlace) -and
+            $parsed.projectName -ceq "FoodChainBootstrap"
+        if ($bindingMatches -and $parsed.ownerAuthenticated -ne $true) {
+            $loggedOutBoundStudio = $true
+        }
+        if ($bindingMatches -and $parsed.ownerAuthenticated -eq $true) {
+            if ($selected) { throw "STUDIO_QA_AMBIGUOUS_TARGET: more than one exact bound Studio instance" }
+            $selected = $candidate
+            $sentinel = $parsed
+        }
+    } catch {
+        $probeResults.Add([ordered]@{ studioId = $candidate.id; status = "FAIL"; error = $_.Exception.Message })
+    }
+}
+Write-FoodChainJson -Value ([ordered]@{ candidates = $candidates; probes = @($probeResults) }) -Path (Join-Path $evidence "mcp-sentinel-probes.json")
+if ($loggedOutBoundStudio) { Assert-FoodChainOwnerAuthenticated -OwnerAuthenticated $false | Out-Null }
+if (-not $selected) {
+    throw "STUDIO_QA_BOUND_STUDIO_NOT_FOUND: no MCP instance matched commit=$Commit lane=$Lane place=$([IO.Path]::GetFileName($expectedPlace)) project=FoodChainBootstrap"
+}
+
+$caseResults = [System.Collections.Generic.List[object]]::new()
+foreach ($playerCount in $Players) {
+    if ($playerCount -notin @(6, 8)) { throw "STUDIO_QA_UNSUPPORTED_PLAYER_COUNT: $playerCount" }
+    $entry = Invoke-StudioCase -StudioId $selected.id -ExpectedPlayers $playerCount -CaseName "bootstrap-$playerCount"
+    $caseResults.Add($entry)
+    Write-FoodChainJson -Value $entry -Path (Join-Path $evidence "studio-bootstrap-$playerCount.json")
+}
+
+$adversarialResults = [System.Collections.Generic.List[object]]::new()
+if ($IncludeAdversarial) {
+    $fixtures = @(
+        @{ name = "missing-ready"; fixture = "missing-ready"; expectedReason = "inner-timeout"; launchedPlayers = 6 },
+        @{ name = "duplicate-ready"; fixture = "duplicate-ready"; expectedReason = "duplicate-ready"; launchedPlayers = 6 },
+        @{ name = "extra-player"; fixture = "extra-player"; expectedReason = "extra-player"; launchedPlayers = 7 },
+        @{ name = "extra-ready"; fixture = "extra-ready"; expectedReason = "extra-ready"; launchedPlayers = 6 },
+        @{ name = "project-error"; fixture = "project-error"; expectedReason = "project-error"; launchedPlayers = 6 },
+        @{ name = "inner-timeout"; fixture = "inner-timeout"; expectedReason = "inner-timeout"; launchedPlayers = 6 }
+    )
+    foreach ($fixture in $fixtures) {
+        $entry = Invoke-StudioCase -StudioId $selected.id -ExpectedPlayers 6 -LaunchedPlayers $fixture.launchedPlayers -CaseName "bootstrap-6" -Fixture $fixture.fixture
+        $passed = $entry.result.status -ceq "FOOD_CHAIN_BOOTSTRAP_FAIL" -and
+            $entry.result.reason -ceq $fixture.expectedReason -and
+            $entry.endTestCount -eq 1 -and
+            $entry.cleanupSeconds -le 15 -and
+            $entry.editModeActive -and
+            $entry.childProcessCount -eq 0
+        if ($passed -and $fixture.name -ceq "extra-player") {
+            $passed = $entry.launchedPlayers -eq 7 -and
+                $entry.result.expectedPlayers -eq 6 -and
+                $entry.result.serverPlayers -eq 7 -and
+                $entry.cleanupSeconds -le 15 -and
+                $entry.editModeActive
+        }
+        $adversarialResults.Add([ordered]@{ name = $fixture.name; passed = $passed; expectedReason = $fixture.expectedReason; entry = $entry })
+    }
+    Write-FoodChainJson -Value ([ordered]@{ schemaVersion = 1; status = if (@($adversarialResults | Where-Object { -not $_.passed }).Count -eq 0) { "PASS" } else { "FAIL" }; scenarios = @($adversarialResults) }) -Path (Join-Path $evidence "studio-adversarial.json")
+}
+
+$positivePass = $caseResults.Count -eq 2
+foreach ($entry in $caseResults) {
+    $n = [int]($entry.case -replace '^bootstrap-', '')
+    $properties = @($entry.result.PSObject.Properties.Name | Sort-Object)
+    $expectedProperties = @("case", "expectedPlayers", "projectErrors", "readyClients", "serverPlayers", "status", "uniqueUserIds" | Sort-Object)
+    $positivePass = $positivePass -and @(Compare-Object $properties $expectedProperties).Count -eq 0 -and
+        $entry.result.status -ceq "FOOD_CHAIN_BOOTSTRAP_OK" -and $entry.result.case -ceq $entry.case -and
+        $entry.result.expectedPlayers -eq $n -and $entry.result.serverPlayers -eq $n -and
+        $entry.result.readyClients -eq $n -and $entry.result.uniqueUserIds -eq $n -and
+        $entry.result.projectErrors -eq 0 -and $entry.endTestCount -eq 1 -and
+        $entry.readinessSeconds -le 60 -and $entry.wallSeconds -le 90 -and
+        $entry.cleanupSeconds -le 15 -and $entry.editModeActive -and $entry.childProcessCount -eq 0
+}
+$adversarialPass = -not $IncludeAdversarial -or @($adversarialResults | Where-Object { -not $_.passed }).Count -eq 0
+$qa = [ordered]@{
+    schemaVersion = 1
+    status = if ($positivePass -and $adversarialPass) { "PASS" } else { "FAIL" }
+    mcpConnection = "green"
+    sentinel = $sentinel.sentinel
+    placePath = $expectedPlace
+    placeSha256 = $binding.placeSha256
+    commitSha = $Commit
+    lane = $Lane
+    studioInstanceId = $selected.id
+    studioList = $candidates
+    sentinelResult = $sentinel
+    cases = @($caseResults)
+    adversarialIncluded = [bool]$IncludeAdversarial
+    capturedAt = [DateTimeOffset]::Now.ToString("o")
+}
+Write-FoodChainJson -Value $qa -Path (Join-Path $evidence "studio-qa.json")
+$qa | ConvertTo-Json -Depth 30
+if ($qa.status -cne "PASS") { throw "STUDIO_QA_FAILED: see $(Join-Path $evidence 'studio-qa.json')" }
+} finally {
+    Stop-McpSession
+}

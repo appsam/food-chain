@@ -1,0 +1,51 @@
+--!strict
+
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local StudioTestService = game:GetService("StudioTestService")
+
+local player = Players.LocalPlayer
+local readyEvent = ReplicatedStorage:WaitForChild("FoodChainBootstrapReady", 30) :: RemoteEvent?
+if readyEvent == nil then
+	error("FOOD_CHAIN_READY_EVENT_TIMEOUT")
+end
+
+local fixture = tostring(readyEvent:GetAttribute("Fixture") or "")
+local caseName = tostring(readyEvent:GetAttribute("Case") or "")
+local ordinal = 1
+local allPlayers = Players:GetPlayers()
+table.sort(allPlayers, function(left: Player, right: Player): boolean
+	return left.UserId < right.UserId
+end)
+for index, candidate in allPlayers do
+	if candidate == player then
+		ordinal = index
+		break
+	end
+end
+
+local readinessToken = `{caseName}:{fixture}`
+if player:GetAttribute("FoodChainBootstrapReadyToken") ~= readinessToken then
+	player:SetAttribute("FoodChainBootstrapReadyToken", readinessToken)
+	if not (fixture == "missing-ready" and ordinal == 1) and fixture ~= "inner-timeout" then
+		readyEvent:FireServer(player.UserId)
+	end
+	if fixture == "duplicate-ready" and ordinal == 1 then
+		readyEvent:FireServer(player.UserId)
+	end
+	if fixture == "extra-ready" and ordinal == 1 then
+		readyEvent:FireServer(player.UserId + 1)
+	end
+end
+
+local terminal = readyEvent:GetAttribute("Terminal") == true
+if not terminal then
+	readyEvent:GetAttributeChangedSignal("Terminal"):Wait()
+end
+if readyEvent:GetAttribute("Terminal") == true then
+	pcall(function()
+		if StudioTestService:CanLeaveTest() then
+			StudioTestService:LeaveTest()
+		end
+	end)
+end
