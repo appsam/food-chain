@@ -1,7 +1,7 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][string]$Place,
-    [ValidateSet("config", "decoder", "rng", "profile-store", "all")][string]$Suite,
+    [ValidateSet("config", "decoder", "rng", "profile-store", "world", "all")][string]$Suite,
     [ValidateSet("happy", "failure", "all")][string]$Mode,
     [int]$Seed = 7302026,
     [Parameter(Mandatory)][string]$OutputPath,

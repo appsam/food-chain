@@ -1,8 +1,11 @@
 [CmdletBinding()]
 param(
-    [ValidateSet("ListTools", "ListStudios", "RunCode", "Session")][string]$Operation = "ListTools",
+    [ValidateSet("ListTools", "ListStudios", "RunCode", "ScreenCapture", "Session")][string]$Operation = "ListTools",
     [string]$StudioId,
     [string]$Code,
+    [string]$CaptureId,
+    [double[]]$CameraPosition,
+    [double[]]$LookAtPosition,
     [ValidateRange(5, 120)][int]$TimeoutSeconds = 30,
     [switch]$AllowDirectExecutable
 )
@@ -106,9 +109,12 @@ function Invoke-McpOperation {
     param(
         [Parameter(Mandatory)][Diagnostics.Process]$Process,
         [Parameter(Mandatory)]$Tools,
-        [Parameter(Mandatory)][ValidateSet("ListTools", "ListStudios", "RunCode")][string]$Operation,
+        [Parameter(Mandatory)][ValidateSet("ListTools", "ListStudios", "RunCode", "ScreenCapture")][string]$Operation,
         [string]$StudioId,
         [string]$Code,
+        [string]$CaptureId,
+        [double[]]$CameraPosition,
+        [double[]]$LookAtPosition,
         [Parameter(Mandatory)][ref]$NextRequestId,
         [Parameter(Mandatory)][ValidateRange(5, 120)][int]$TimeoutSeconds
     )
@@ -126,8 +132,7 @@ function Invoke-McpOperation {
         return Convert-McpToolPayload -ToolResult $toolResult
     }
 
-    if (-not $StudioId) { throw "ROBLOX_MCP_STUDIO_ID_REQUIRED: -StudioId is required for RunCode" }
-    if (-not $Code) { throw "ROBLOX_MCP_CODE_REQUIRED: -Code is required for RunCode" }
+    if (-not $StudioId) { throw "ROBLOX_MCP_STUDIO_ID_REQUIRED: operation=$Operation" }
     $setTool = Get-Tool -Tools $Tools -Name "set_active_studio"
     $studioProperty = Get-ToolProperty -Tool $setTool -Candidates @("studio_id", "studioId", "id")
     $setArguments = [ordered]@{}
@@ -143,6 +148,28 @@ function Invoke-McpOperation {
     if ($setPayload.isError -and -not $exactVendorConfirmation) {
         throw "ROBLOX_MCP_SET_ACTIVE_FAILED: $($setResult | ConvertTo-Json -Compress -Depth 10)"
     }
+
+    if ($Operation -ceq "ScreenCapture") {
+        if (-not $CaptureId) { throw "ROBLOX_MCP_CAPTURE_ID_REQUIRED" }
+        if (@($CameraPosition).Count -ne 3 -or @($LookAtPosition).Count -ne 3) {
+            throw "ROBLOX_MCP_CAPTURE_CAMERA_INVALID: camera and look-at positions require three numbers"
+        }
+        $captureTool = Get-Tool -Tools $Tools -Name "screen_capture"
+        $captureArguments = [ordered]@{
+            capture_id = $CaptureId
+            camera_position = @($CameraPosition)
+            look_at_position = @($LookAtPosition)
+        }
+        $captureRequestId = $NextRequestId.Value
+        $NextRequestId.Value++
+        $captureResult = Send-McpRequest -Process $Process -Id $captureRequestId -Method "tools/call" -Params ([ordered]@{
+            name = $captureTool.name
+            arguments = $captureArguments
+        }) -TimeoutSeconds $TimeoutSeconds
+        return Convert-McpToolPayload -ToolResult $captureResult
+    }
+
+    if (-not $Code) { throw "ROBLOX_MCP_CODE_REQUIRED: -Code is required for RunCode" }
 
     $runTool = Get-PreferredTool -Tools $Tools -Names @("execute_luau", "run_code")
     $codeProperty = Get-ToolProperty -Tool $runTool -Candidates @("command", "code", "script")
@@ -237,18 +264,22 @@ try {
                 if ("sessionRequestId" -in $commandProperties) { $sessionRequestId = $command.sessionRequestId }
                 if ("operation" -notin $commandProperties) { throw "ROBLOX_MCP_SESSION_OPERATION_REQUIRED" }
                 $requestedOperation = [string]$command.operation
-                if ($requestedOperation -notin @("ListTools", "ListStudios", "RunCode")) {
+                if ($requestedOperation -notin @("ListTools", "ListStudios", "RunCode", "ScreenCapture")) {
                     throw "ROBLOX_MCP_SESSION_OPERATION_INVALID: $requestedOperation"
                 }
                 $requestedStudioId = if ("studioId" -in $commandProperties) { [string]$command.studioId } else { $null }
                 $requestedCode = if ("code" -in $commandProperties) { [string]$command.code } else { $null }
+                $requestedCaptureId = if ("captureId" -in $commandProperties) { [string]$command.captureId } else { $null }
+                $requestedCameraPosition = if ("cameraPosition" -in $commandProperties) { [double[]]$command.cameraPosition } else { $null }
+                $requestedLookAtPosition = if ("lookAtPosition" -in $commandProperties) { [double[]]$command.lookAtPosition } else { $null }
                 $requestedTimeout = if ("timeoutSeconds" -in $commandProperties) { [int]$command.timeoutSeconds } else { $TimeoutSeconds }
                 if ($requestedTimeout -lt 5 -or $requestedTimeout -gt 120) {
                     throw "ROBLOX_MCP_SESSION_TIMEOUT_INVALID: $requestedTimeout"
                 }
                 $payload = Invoke-McpOperation -Process $process -Tools $tools -Operation $requestedOperation `
                     -StudioId $requestedStudioId -Code $requestedCode -NextRequestId ([ref]$nextRequestId) `
-                    -TimeoutSeconds $requestedTimeout
+                    -CaptureId $requestedCaptureId -CameraPosition $requestedCameraPosition `
+                    -LookAtPosition $requestedLookAtPosition -TimeoutSeconds $requestedTimeout
                 $envelope = New-McpEnvelope -Operation $requestedOperation -Payload $payload `
                     -InitializeResult $initialize -Launcher $launcher -ProxyProcessId $process.Id `
                     -SessionRequestId $sessionRequestId
@@ -269,6 +300,7 @@ try {
     } else {
         $payload = Invoke-McpOperation -Process $process -Tools $tools -Operation $Operation `
             -StudioId $StudioId -Code $Code -NextRequestId ([ref]$nextRequestId) `
+            -CaptureId $CaptureId -CameraPosition $CameraPosition -LookAtPosition $LookAtPosition `
             -TimeoutSeconds $TimeoutSeconds
         New-McpEnvelope -Operation $Operation -Payload $payload -InitializeResult $initialize `
             -Launcher $launcher -ProxyProcessId $process.Id | ConvertTo-Json -Depth 50

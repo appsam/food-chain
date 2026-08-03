@@ -15,7 +15,10 @@ type Suite = {
 }
 
 local rawArgs: unknown = StudioTestService:GetTestArgs()
-if type(rawArgs) ~= "string" or string.sub(rawArgs, 1, 6) ~= "todo3:" then
+if
+	type(rawArgs) ~= "string"
+	or (string.sub(rawArgs, 1, 6) ~= "todo3:" and string.sub(rawArgs, 1, 6) ~= "todo4:")
+then
 	return
 end
 
@@ -57,6 +60,7 @@ local suiteModules = {
 	{ name = "decoder", parent = "Shared", module = "DecoderSuite" },
 	{ name = "rng", parent = "Shared", module = "RngSuite" },
 	{ name = "profile-store", parent = "Server", module = "ProfileStoreSuite" },
+	{ name = "world", parent = "Integration", module = "WorldSuite" },
 }
 
 local results: { unknown } = {}
