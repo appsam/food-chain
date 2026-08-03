@@ -2,7 +2,9 @@
 
 This repository is the D-local source workspace for the approved Food Chain plan. Todo 1 pins the
 toolchain and reusable Studio oracle; Todo 2 adds the Rojo source topology and repeatable local
-checks/builds. The workspace does not publish or contact Roblox cloud game services.
+checks/builds; Todo 3 defines strict shared contracts, locked balance configuration, deterministic
+randomness, and a service-free virtual profile store. The workspace does not publish or contact
+Roblox cloud game services.
 
 ## Bootstrap
 
@@ -68,6 +70,26 @@ and runs StyLua/Selene. `build.ps1` validates the tree, regenerates the sourcema
 process-local D temporary paths, inspects the structured sourcemap for both composition roots,
 then promotes the outputs. `qa.ps1` runs the positive commands and creates a temporary duplicate
 instance-path project that must be rejected by `validate-topology.ps1`.
+
+## Shared contracts and Studio tests
+
+Authoritative constants live in the small modules below `src/ReplicatedStorage/Shared/Config`.
+Remote requests are parsed by `Shared/Net/RemoteContract` before downstream use. Tests support
+filtered `config`, `decoder`, `rng`, and `profile-store` suites with the deterministic seed printed
+in every result. External commerce entries remain disabled and contain no production identifiers.
+
+Build the place before invoking the real Studio MCP test surface:
+
+```powershell
+pwsh -NoProfile -NonInteractive -ExecutionPolicy Bypass -File scripts/build.ps1
+pwsh -NoProfile -NonInteractive -ExecutionPolicy Bypass -File tests/Invoke-Todo3StudioQa.ps1 `
+  -Place build/food-chain.rbxlx -Suite all -Mode all -Seed 7302026 `
+  -OutputPath .omo/evidence/todo-3/studio-all.json
+```
+
+`-Suite` accepts `config`, `decoder`, `rng`, `profile-store`, or `all`; `-Mode` accepts `happy`,
+`failure`, or `all`. The wrapper uses a bounded task-owned Studio process, verifies the structured
+`FOOD_CHAIN_TESTS_OK` result and literal counts, then closes only the process it launched.
 
 ## Verification
 

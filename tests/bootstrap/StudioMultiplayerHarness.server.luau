@@ -15,6 +15,10 @@ if type(rawArgs) == "table" then
 	caseName = tostring(args.case or args[1] or "")
 end
 
+if string.match(caseName, "^bootstrap%-%d+") == nil then
+	return
+end
+
 local baseCase, fixture = string.match(caseName, "^(bootstrap%-%d+):?(.*)$")
 baseCase = baseCase or caseName
 fixture = fixture or ""
