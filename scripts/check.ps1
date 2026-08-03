@@ -51,6 +51,14 @@ try {
     $seleneArguments += $files
     $seleneResult = Invoke-FoodChainProcess -FileName $selene -Arguments $seleneArguments -WorkingDirectory $root -TimeoutSeconds 60
     Add-Check "selene-lint" ($seleneResult.exitCode -eq 0 -and -not $seleneResult.timedOut) "files=$($files.Count) exit=$($seleneResult.exitCode) output=$($seleneResult.stdout.Trim())"
+
+    $noAnyPath = Join-Path $root "scripts\check-no-any.ps1"
+    $noAnyResult = Invoke-FoodChainProcess -FileName (Get-FoodChainPowerShellPath) -Arguments @("-NoProfile", "-NonInteractive", "-File", $noAnyPath, "-Root", $root) -WorkingDirectory $root -TimeoutSeconds 30
+    $noAny = $noAnyResult.stdout | ConvertFrom-Json
+    $noAnyPassed = $noAnyResult.exitCode -eq 0 -and -not $noAnyResult.timedOut -and $noAny.status -ceq "PASS" -and $noAny.matchingLineCount -eq 0 -and $noAny.tokenCount -eq 0 -and $noAny.findingCount -eq 0 -and $noAny.selfTest.passed
+    $noAnyLocations = @($noAny.matches | ForEach-Object { "$($_.path):$($_.line):$($_.column):$($_.class)" }) -join ','
+    $broadClassCounts = "any=$($noAny.classCounts.'literal-any'),unknown=$($noAny.classCounts.'top-unknown'),unknownMap=$($noAny.classCounts.'unknown-value-map'),wholeAssertion=$($noAny.classCounts.'whole-object-assertion')"
+    Add-Check "app-no-any" $noAnyPassed "files=$($noAny.files) lines=$($noAny.matchingLineCount) findings=$($noAny.findingCount) classes=$broadClassCounts selfTest=$($noAny.selfTest.passed) localizedProseIgnored=$($noAny.selfTest.localizedProseIgnored) locations=$noAnyLocations"
 } catch {
     $failures.Add("check-exception")
     $checks.Add([ordered]@{ name = "check-exception"; passed = $false; observable = $_.Exception.Message })

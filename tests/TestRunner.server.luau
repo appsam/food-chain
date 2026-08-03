@@ -17,7 +17,11 @@ type Suite = {
 local rawArgs: unknown = StudioTestService:GetTestArgs()
 if
 	type(rawArgs) ~= "string"
-	or (string.sub(rawArgs, 1, 6) ~= "todo3:" and string.sub(rawArgs, 1, 6) ~= "todo4:")
+	or (
+		string.sub(rawArgs, 1, 6) ~= "todo3:"
+		and string.sub(rawArgs, 1, 6) ~= "todo4:"
+		and string.sub(rawArgs, 1, 6) ~= "todo5:"
+	)
 then
 	return
 end
@@ -26,6 +30,7 @@ local parts = string.split(rawArgs, ":")
 local requestedSuite = parts[2] or "all"
 local requestedMode = parts[3] or "all"
 local seed = tonumber(parts[4])
+local requestedTest = parts[5]
 
 local function finishEarly(reason: string)
 	StudioTestService:EndTest({
@@ -61,6 +66,7 @@ local suiteModules = {
 	{ name = "rng", parent = "Shared", module = "RngSuite" },
 	{ name = "profile-store", parent = "Server", module = "ProfileStoreSuite" },
 	{ name = "world", parent = "Integration", module = "WorldSuite" },
+	{ name = "ui", parent = "Integration", module = "UiSuite" },
 }
 
 local results: { unknown } = {}
@@ -112,7 +118,14 @@ for _, descriptor in ipairs(suiteModules) do
 					)
 				else
 					for _, testCase in ipairs(suite.tests) do
-						if requestedMode == "all" or requestedMode == testCase.class then
+						if
+							(requestedMode == "all" or requestedMode == testCase.class)
+							and (
+								requestedTest == nil
+								or requestedTest == ""
+								or requestedTest == testCase.name
+							)
+						then
 							testCount += 1
 							local testOk, observableOrError = pcall(testCase.run, seed)
 							if testOk then
@@ -145,6 +158,9 @@ end
 if #selectedSuites == 0 then
 	recordFailure(requestedSuite, "suite-filter", "harness", "TEST_SUITE_FILTER_EMPTY")
 end
+if requestedTest ~= nil and requestedTest ~= "" and testCount == 0 then
+	recordFailure(requestedSuite, requestedTest, "harness", "TEST_CASE_FILTER_EMPTY")
+end
 
 local status = if failed == 0 and testCount > 0
 	then "FOOD_CHAIN_TESTS_OK"
@@ -154,6 +170,7 @@ local report = {
 	suite = requestedSuite,
 	mode = requestedMode,
 	seed = seed,
+	testFilter = requestedTest,
 	selectedSuites = selectedSuites,
 	testCount = testCount,
 	passed = passed,

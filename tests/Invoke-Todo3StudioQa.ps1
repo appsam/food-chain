@@ -1,9 +1,10 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][string]$Place,
-    [ValidateSet("config", "decoder", "rng", "profile-store", "world", "all")][string]$Suite,
+    [ValidateSet("config", "decoder", "rng", "profile-store", "world", "ui", "all")][string]$Suite,
     [ValidateSet("happy", "failure", "all")][string]$Mode,
     [int]$Seed = 7302026,
+    [string]$TestName,
     [Parameter(Mandatory)][string]$OutputPath,
     [string]$ExpectedTestStatus = "FOOD_CHAIN_TESTS_OK",
     [ValidateRange(10, 120)][int]$RegistrationTimeoutSeconds = 60,
@@ -131,7 +132,7 @@ try {
     } while ([DateTimeOffset]::UtcNow -lt $deadline)
     if (-not $studioId) { throw "TODO3_STUDIO_REGISTRATION_TIMEOUT" }
 
-    $testArgument = 'todo3:{0}:{1}:{2}' -f $Suite, $Mode, $Seed
+    $testArgument = 'todo3:{0}:{1}:{2}:{3}' -f $Suite, $Mode, $Seed, $TestName
     $code = @"
 local HttpService = game:GetService("HttpService")
 local StudioTestService = game:GetService("StudioTestService")
@@ -174,6 +175,7 @@ $result = [ordered]@{
     suite = $Suite
     mode = $Mode
     seed = $Seed
+    testName = $TestName
     studioId = $studioId
     startProcessId = if ($studioProcess) { $studioProcess.Id } else { $null }
     baselinePids = $baselinePids
