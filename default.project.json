@@ -43,6 +43,9 @@
         "Integration": {
           "$path": "tests/integration"
         },
+        "Input": {
+          "$path": "tests/input"
+        },
         "Support": {
           "$path": "tests/support"
         }

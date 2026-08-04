@@ -185,6 +185,12 @@ local function validate(viewport: Vector2, insets: Insets, requestedTextScale: n
 		Tokens.Controls.touch,
 		Tokens.Controls.touch
 	)
+	controls.compass = rect(
+		controls.inventory.x,
+		controls.inventory.y - gap - Tokens.Controls.action,
+		Tokens.Controls.action,
+		Tokens.Controls.action
+	)
 
 	local rawX = safeRect.x
 	for index = 1, 6 do
@@ -196,9 +202,19 @@ local function validate(viewport: Vector2, insets: Insets, requestedTextScale: n
 		)
 	end
 
-	local actionTotal = Tokens.Controls.attack + 5 * Tokens.Controls.action + 5 * gap
+	local actionTotal = Tokens.Controls.attack
+		+ Tokens.Controls.interact
+		+ 4 * Tokens.Controls.action
+		+ 5 * gap
 	local actionX = safeRight - actionTotal
-	local actionNames = { "interact", "context", "activeTwo", "activeOne", "dash" }
+	controls.interact = rect(
+		actionX,
+		safeBottom - Tokens.Controls.interact,
+		Tokens.Controls.interact,
+		Tokens.Controls.interact
+	)
+	actionX += Tokens.Controls.interact + gap
+	local actionNames = { "context", "activeTwo", "activeOne", "dash" }
 	for _, name in ipairs(actionNames) do
 		controls[name] = rect(
 			actionX,

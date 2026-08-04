@@ -2,12 +2,14 @@
 
 local LocalizationService = game:GetService("LocalizationService")
 local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local player = Players.LocalPlayer
 local playerGui = player:WaitForChild("PlayerGui")
 local appFolder = playerGui:WaitForChild("App")
 local AppController = require(appFolder:WaitForChild("AppController"))
 local PreviewState = require(appFolder:WaitForChild("PreviewState"))
+local InputController = require(script.Parent.Controllers.InputController)
 
 local camera = workspace.CurrentCamera
 while camera == nil do
@@ -34,8 +36,35 @@ local function mountForViewport()
 end
 
 mountForViewport()
-local viewportConnection = camera:GetPropertyChangedSignal("ViewportSize"):Connect(mountForViewport)
+local remoteInstance = ReplicatedStorage:WaitForChild("FoodChainInputIntent", 30)
+if remoteInstance == nil or not remoteInstance:IsA("RemoteEvent") then
+	error("INPUT_REMOTE_MISSING")
+end
+
+local function currentPhase(): string
+	local phase = ReplicatedStorage:GetAttribute("FoodChainPhase")
+	return if phase == "Phase1" or phase == "Phase2" then phase else "Lobby"
+end
+
+InputController.start(remoteInstance, currentPhase())
+InputController.transition(currentPhase())
+local viewportConnection = camera:GetPropertyChangedSignal("ViewportSize"):Connect(function()
+	mountForViewport()
+	InputController.start(remoteInstance, currentPhase())
+	InputController.transition(currentPhase())
+end)
+local phaseConnection = ReplicatedStorage:GetAttributeChangedSignal("FoodChainPhase")
+	:Connect(function()
+		InputController.transition(currentPhase())
+	end)
+local characterConnection = player.CharacterAdded:Connect(function()
+	InputController.resetCharacter()
+	InputController.transition(currentPhase())
+end)
 script.Destroying:Once(function()
 	viewportConnection:Disconnect()
+	phaseConnection:Disconnect()
+	characterConnection:Disconnect()
+	InputController.stop()
 	AppController.unmount()
 end)

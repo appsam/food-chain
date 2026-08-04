@@ -216,6 +216,22 @@ local function build(
 	)
 	Primitives.button(
 		parent,
+		"hud.control.compass",
+		report.controls.compass,
+		t("control.compass"),
+		t("tooltip.compass"),
+		"compass",
+		"neutral",
+		true,
+		Tokens.Z.hud,
+		track,
+		showTooltip,
+		function()
+			callbacks.onNotify("compass-preview", "toast.error.generic", "accent")
+		end
+	)
+	Primitives.button(
+		parent,
 		"hud.control.settings",
 		report.controls.settings,
 		t("control.settings"),

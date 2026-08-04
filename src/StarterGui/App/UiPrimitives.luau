@@ -213,6 +213,19 @@ local function drawIcon(parent: GuiObject, id: string, kind: string, color: Colo
 		local dot =
 			frame(icon, `{id}.center`, { x = 8, y = 8, width = 4, height = 4 }, color, 0, zIndex, 2)
 		dot.AnchorPoint = Vector2.zero
+	elseif kind == "compass" then
+		local ring =
+			frame(icon, `{id}.ring`, { x = 2, y = 2, width = 16, height = 16 }, color, 1, zIndex, 8)
+		stroke(ring, color, 2, 0)
+		iconLine(
+			icon,
+			`{id}.needle`,
+			UDim2.fromScale(0.5, 0.5),
+			UDim2.fromOffset(3, 14),
+			28,
+			color,
+			zIndex
+		)
 	elseif kind == "context" then
 		local box =
 			frame(icon, `{id}.box`, { x = 3, y = 3, width = 14, height = 14 }, color, 1, zIndex, 3)
@@ -301,7 +314,7 @@ local function button(
 	focus.Enabled = false
 	drawIcon(value, id, iconKind, textColor, zIndex + 1)
 	local captionCopy = copy
-	if item.width <= Tokens.Controls.touch and utf8.len(copy) > 6 then
+	if iconKind == "compass" or (item.width <= Tokens.Controls.touch and utf8.len(copy) > 6) then
 		captionCopy = ""
 	end
 	local caption = label(

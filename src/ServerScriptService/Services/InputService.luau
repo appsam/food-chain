@@ -1,0 +1,127 @@
+--!strict
+
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local Players = game:GetService("Players")
+
+local InputIntentContract = require(ReplicatedStorage.Shared.Net.InputIntentContract)
+
+local REMOTE_NAME = "FoodChainInputIntent"
+local PHASE_ATTRIBUTE = "FoodChainPhase"
+
+type Result = { ok: boolean, reason: string? }
+export type Harness = {
+	handle: (playerKey: string, tuple: { unknown }) -> Result,
+	resetPlayer: (playerKey: string) -> (),
+}
+
+local activeRemote: RemoteEvent? = nil
+local activeHarness: Harness? = nil
+local connections: { RBXScriptConnection } = {}
+local ownsRemote = false
+
+local function newHarness(getPhase: (string) -> string): Harness
+	local lastSequence: { [string]: number } = {}
+	local harness: Harness
+	harness = {
+		handle = function(playerKey: string, tuple: { unknown }): Result
+			local decoded = InputIntentContract.decode(tuple)
+			if not decoded.ok then
+				return { ok = false, reason = decoded.reason }
+			end
+			local intent = decoded.value
+			local authoritativePhase = getPhase(playerKey)
+			if intent.phase ~= authoritativePhase then
+				return { ok = false, reason = "INTENT_PHASE_FORGED" }
+			end
+			if intent.command == "Jump" and authoritativePhase ~= "Phase1" then
+				return { ok = false, reason = "JUMP_PHASE_REJECTED" }
+			end
+			local previous = lastSequence[playerKey] or 0
+			if intent.sequence <= previous then
+				return { ok = false, reason = "INTENT_SEQUENCE_STALE" }
+			end
+			lastSequence[playerKey] = intent.sequence
+			return { ok = true }
+		end,
+		resetPlayer = function(playerKey: string)
+			lastSequence[playerKey] = nil
+		end,
+	}
+	return harness
+end
+
+local function phase(): string
+	local current = ReplicatedStorage:GetAttribute(PHASE_ATTRIBUTE)
+	return if current == "Phase1" or current == "Phase2" then current else "Lobby"
+end
+
+local function stop()
+	for _, connection in connections do
+		connection:Disconnect()
+	end
+	table.clear(connections)
+	local remote = activeRemote
+	if ownsRemote and remote ~= nil then
+		remote:Destroy()
+	end
+	activeRemote = nil
+	activeHarness = nil
+	ownsRemote = false
+end
+
+local function start(): RemoteEvent
+	local current = activeRemote
+	if current ~= nil and current.Parent == ReplicatedStorage then
+		return current
+	end
+	stop()
+	if ReplicatedStorage:GetAttribute(PHASE_ATTRIBUTE) == nil then
+		ReplicatedStorage:SetAttribute(PHASE_ATTRIBUTE, "Lobby")
+	end
+
+	local existing = ReplicatedStorage:FindFirstChild(REMOTE_NAME)
+	if existing ~= nil and not existing:IsA("RemoteEvent") then
+		error("INPUT_REMOTE_TYPE_INVALID")
+	end
+	local remote: RemoteEvent
+	if existing == nil then
+		remote = Instance.new("RemoteEvent")
+	elseif existing:IsA("RemoteEvent") then
+		remote = existing
+	else
+		error("INPUT_REMOTE_TYPE_INVALID")
+	end
+	if existing == nil then
+		remote.Name = REMOTE_NAME
+		remote:SetAttribute("OwnedBy", "FoodChainInputService")
+		remote.Parent = ReplicatedStorage
+		ownsRemote = true
+	end
+
+	local harness = newHarness(function(_playerKey: string): string
+		return phase()
+	end)
+	activeRemote = remote
+	activeHarness = harness
+	table.insert(
+		connections,
+		remote.OnServerEvent:Connect(function(player: Player, ...: unknown)
+			local mounted = activeHarness
+			if mounted ~= nil then
+				mounted.handle(tostring(player.UserId), { ... })
+			end
+		end)
+	)
+	table.insert(
+		connections,
+		Players.PlayerRemoving:Connect(function(player: Player)
+			local mounted = activeHarness
+			if mounted ~= nil then
+				mounted.resetPlayer(tostring(player.UserId))
+			end
+		end)
+	)
+	return remote
+end
+
+return table.freeze({ newHarness = newHarness, start = start, stop = stop })

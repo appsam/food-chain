@@ -21,6 +21,7 @@ if
 		string.sub(rawArgs, 1, 6) ~= "todo3:"
 		and string.sub(rawArgs, 1, 6) ~= "todo4:"
 		and string.sub(rawArgs, 1, 6) ~= "todo5:"
+		and string.sub(rawArgs, 1, 6) ~= "todo6:"
 	)
 then
 	return
@@ -67,6 +68,7 @@ local suiteModules = {
 	{ name = "profile-store", parent = "Server", module = "ProfileStoreSuite" },
 	{ name = "world", parent = "Integration", module = "WorldSuite" },
 	{ name = "ui", parent = "Integration", module = "UiSuite" },
+	{ name = "input", parent = "Input", module = "InputSuite" },
 }
 
 local results: { unknown } = {}

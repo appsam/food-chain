@@ -59,6 +59,12 @@ try {
     $noAnyLocations = @($noAny.matches | ForEach-Object { "$($_.path):$($_.line):$($_.column):$($_.class)" }) -join ','
     $broadClassCounts = "any=$($noAny.classCounts.'literal-any'),unknown=$($noAny.classCounts.'top-unknown'),unknownMap=$($noAny.classCounts.'unknown-value-map'),wholeAssertion=$($noAny.classCounts.'whole-object-assertion')"
     Add-Check "app-no-any" $noAnyPassed "files=$($noAny.files) lines=$($noAny.matchingLineCount) findings=$($noAny.findingCount) classes=$broadClassCounts selfTest=$($noAny.selfTest.passed) localizedProseIgnored=$($noAny.selfTest.localizedProseIgnored) locations=$noAnyLocations"
+
+    $todo6StrictResult = Invoke-FoodChainProcess -FileName (Get-FoodChainPowerShellPath) -Arguments @("-NoProfile", "-NonInteractive", "-File", $noAnyPath, "-Root", $root, "-Scope", "todo6") -WorkingDirectory $root -TimeoutSeconds 30
+    $todo6Strict = $todo6StrictResult.stdout | ConvertFrom-Json
+    $todo6StrictPassed = $todo6StrictResult.exitCode -eq 0 -and -not $todo6StrictResult.timedOut -and $todo6Strict.status -ceq "PASS" -and $todo6Strict.findingCount -eq 0 -and $todo6Strict.selfTest.passed
+    $todo6StrictLocations = @($todo6Strict.matches | ForEach-Object { "$($_.path):$($_.line):$($_.column):$($_.class)" }) -join ','
+    Add-Check "todo6-strict-types" $todo6StrictPassed "files=$($todo6Strict.files) findings=$($todo6Strict.findingCount) selfTest=$($todo6Strict.selfTest.passed) locations=$todo6StrictLocations"
 } catch {
     $failures.Add("check-exception")
     $checks.Add([ordered]@{ name = "check-exception"; passed = $false; observable = $_.Exception.Message })
