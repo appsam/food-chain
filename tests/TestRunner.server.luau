@@ -22,6 +22,7 @@ if
 		and string.sub(rawArgs, 1, 6) ~= "todo4:"
 		and string.sub(rawArgs, 1, 6) ~= "todo5:"
 		and string.sub(rawArgs, 1, 6) ~= "todo6:"
+		and string.sub(rawArgs, 1, 6) ~= "todo7:"
 	)
 then
 	return
@@ -32,6 +33,7 @@ local requestedSuite = parts[2] or "all"
 local requestedMode = parts[3] or "all"
 local seed = tonumber(parts[4])
 local requestedTest = parts[5]
+local nonStudioRoundMatrix = requestedSuite == "round" and requestedTest == "nonstudio"
 
 local function finishEarly(reason: string)
 	StudioTestService:EndTest({
@@ -69,6 +71,7 @@ local suiteModules = {
 	{ name = "world", parent = "Integration", module = "WorldSuite" },
 	{ name = "ui", parent = "Integration", module = "UiSuite" },
 	{ name = "input", parent = "Input", module = "InputSuite" },
+	{ name = "round", parent = "Round", module = "RoundSuite" },
 }
 
 local results: { unknown } = {}
@@ -126,6 +129,12 @@ for _, descriptor in ipairs(suiteModules) do
 								requestedTest == nil
 								or requestedTest == ""
 								or requestedTest == testCase.name
+								or (
+									nonStudioRoundMatrix
+									and testCase.name ~= "studio-shortened-happy-round-traverses-normal-edges-once"
+									and testCase.name
+										~= "studio-forged-intents-and-transition-drop-recover"
+								)
 							)
 						then
 							testCount += 1

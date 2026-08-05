@@ -46,6 +46,9 @@
         "Input": {
           "$path": "tests/input"
         },
+        "Round": {
+          "$path": "tests/round"
+        },
         "Support": {
           "$path": "tests/support"
         }
@@ -63,6 +66,9 @@
         },
         "BootstrapClientReady": {
           "$path": "tests/bootstrap/BootstrapClientReady.client.luau"
+        },
+        "Todo7RoundStudioClient": {
+          "$path": "tests/bootstrap/Todo7RoundStudioClient.client.luau"
         }
       }
     },

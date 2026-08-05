@@ -77,6 +77,8 @@ Authoritative constants live in the small modules below `src/ReplicatedStorage/S
 Remote requests are parsed by `Shared/Net/RemoteContract` before downstream use. Tests support
 filtered `config`, `decoder`, `rng`, and `profile-store` suites with the deterministic seed printed
 in every result. External commerce entries remain disabled and contain no production identifiers.
+The server-authoritative roster, reconnect, abort, and exact 440-second phase contract is documented
+in [`docs/ROUND_LIFECYCLE.md`](docs/ROUND_LIFECYCLE.md).
 
 Build the place before invoking the real Studio MCP test surface:
 

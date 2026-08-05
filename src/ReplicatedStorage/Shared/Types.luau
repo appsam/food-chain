@@ -28,6 +28,45 @@ export type StockSku =
 	| "ThiefGloveStock1"
 	| "DecoyOfferingStock1"
 	| "PushPlateStock1"
+export type GlobalPhase =
+	"WAITING_FOR_6"
+	| "Intermission"
+	| "Phase1Opening"
+	| "Phase1Main"
+	| "Phase1Frenzy"
+	| "Transition"
+	| "Phase2"
+	| "Results"
+export type PlayerRoundState =
+	"Absent"
+	| "Lobby"
+	| "ActiveRoster"
+	| "DisconnectedRoster"
+	| "Waiting"
+
+export type RoundSnapshot = {
+	phase: GlobalPhase,
+	roundId: number,
+	revision: number,
+	phaseStartedAt: number?,
+	deadline: number?,
+	seed: number?,
+	rosterUserIds: { number },
+	activeRosterUserIds: { number },
+	lobbyUserIds: { number },
+	tieOrder: { number },
+	abortReason: string?,
+}
+
+export type RoundTransition = {
+	index: number,
+	roundId: number,
+	from: GlobalPhase,
+	to: GlobalPhase,
+	at: number,
+	deadline: number?,
+	reason: string,
+}
 
 export type ProfileData = {
 	coins: number,
@@ -78,6 +117,16 @@ local Types = table.freeze({
 		ThiefGloveStock1 = "ThiefGloveStock1",
 		DecoyOfferingStock1 = "DecoyOfferingStock1",
 		PushPlateStock1 = "PushPlateStock1",
+	}),
+	RoundPhase = table.freeze({
+		WaitingForSix = "WAITING_FOR_6",
+		Intermission = "Intermission",
+		Phase1Opening = "Phase1Opening",
+		Phase1Main = "Phase1Main",
+		Phase1Frenzy = "Phase1Frenzy",
+		Transition = "Transition",
+		Phase2 = "Phase2",
+		Results = "Results",
 	}),
 })
 

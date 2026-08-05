@@ -4,6 +4,7 @@ local ServerScriptService = game:GetService("ServerScriptService")
 
 type WorldBuilder = { rebuild: () -> Instance }
 type InputService = { start: () -> RemoteEvent }
+type RoundService = { start: () -> () }
 
 local startupOrder: { string } = {
 	"Services",
@@ -13,6 +14,17 @@ local startupOrder: { string } = {
 local function startBoundary(boundary: string): ()
 	if boundary == "Services" then
 		local servicesFolder = ServerScriptService:WaitForChild("Services")
+		local roundModuleScript = servicesFolder:WaitForChild("RoundService")
+		if not roundModuleScript:IsA("ModuleScript") then
+			error("ROUND_SERVICE_MODULE_INVALID")
+		end
+		local loadedRoundService = require(roundModuleScript)
+		if type(loadedRoundService) ~= "table" or type(loadedRoundService.start) ~= "function" then
+			error("ROUND_SERVICE_EXPORT_INVALID")
+		end
+		local roundService: RoundService = loadedRoundService
+		roundService.start()
+
 		local moduleScript = servicesFolder:WaitForChild("InputService")
 		if not moduleScript:IsA("ModuleScript") then
 			error("INPUT_SERVICE_MODULE_INVALID")
