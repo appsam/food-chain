@@ -68,6 +68,31 @@ export type RoundTransition = {
 	reason: string,
 }
 
+export type IngredientGrantRequest = {
+	receiptId: string,
+	roundId: number,
+	userId: number,
+	pickupId: string,
+	pickupGeneration: number,
+	ingredientId: IngredientId,
+	claimedAt: number,
+}
+
+export type IngredientClaimReceipt = {
+	sequence: number,
+	grant: IngredientGrantRequest,
+}
+
+export type IngredientCompassPing = {
+	roundId: number,
+	pickupId: string,
+	pickupGeneration: number,
+	ingredientId: IngredientId,
+	position: Vector3,
+	distance: number,
+	emittedAt: number,
+}
+
 export type ProfileData = {
 	coins: number,
 	namedStock: { [string]: number },

@@ -40,6 +40,14 @@ local Items = requireModule("Items") :: {
 	IngredientIds: { string },
 	getSpawnTarget: (number) -> number,
 }
+local PlayerJourney = requireModule("PlayerJourney") :: {
+	Movement: { WalkSpeedStudsPerSecond: number },
+	Collection: { PickupClaimTicks: number },
+	Altar: {
+		ChannelTicks: number,
+		StartLockBeforeTransitionTicks: number,
+	},
+}
 local Recipes = requireModule("Recipes") :: {
 	Catalog: { Recipe },
 	ActiveCount: number,
@@ -242,6 +250,10 @@ local tests = {
 			expectEqual(Items.getSpawnTarget(6), 26, "six-player spawn")
 			expectEqual(Items.getSpawnTarget(8), 32, "eight-player spawn")
 			expectEqual(Items.getSpawnTarget(12), 44, "twelve-player spawn")
+			expectEqual(PlayerJourney.Movement.WalkSpeedStudsPerSecond, 16, "journey walk speed")
+			expectEqual(PlayerJourney.Collection.PickupClaimTicks, 0, "pickup claim interaction")
+			expectEqual(PlayerJourney.Altar.ChannelTicks, 150, "altar channel")
+			expectEqual(PlayerJourney.Altar.StartLockBeforeTransitionTicks, 180, "altar start lock")
 			expectEqual(Combat.Spawn.EnemyDistance, 32, "spawn enemy distance")
 			expectEqual(Combat.Spawn.LineOfSightDistance, 55, "spawn los")
 			expectEqual(Combat.Score.KnockoutPoints, 2, "ko points")

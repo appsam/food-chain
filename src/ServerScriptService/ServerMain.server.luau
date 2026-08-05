@@ -5,10 +5,12 @@ local ServerScriptService = game:GetService("ServerScriptService")
 type WorldBuilder = { rebuild: () -> Instance }
 type InputService = { start: () -> RemoteEvent }
 type RoundService = { start: () -> () }
+type SpawnService = { start: () -> () }
 
 local startupOrder: { string } = {
 	"Services",
 	"World",
+	"Spawn",
 }
 
 local function startBoundary(boundary: string): ()
@@ -47,6 +49,18 @@ local function startBoundary(boundary: string): ()
 		end
 		local builder: WorldBuilder = loaded
 		builder.rebuild()
+	elseif boundary == "Spawn" then
+		local servicesFolder = ServerScriptService:WaitForChild("Services")
+		local moduleScript = servicesFolder:WaitForChild("SpawnService")
+		if not moduleScript:IsA("ModuleScript") then
+			error("SPAWN_SERVICE_MODULE_INVALID")
+		end
+		local loaded = require(moduleScript)
+		if type(loaded) ~= "table" or type(loaded.start) ~= "function" then
+			error("SPAWN_SERVICE_EXPORT_INVALID")
+		end
+		local service: SpawnService = loaded
+		service.start()
 	end
 end
 

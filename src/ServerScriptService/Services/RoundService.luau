@@ -15,6 +15,7 @@ type GlobalPhase = Types.GlobalPhase
 type PlayerRoundState = Types.PlayerRoundState
 type RoundSnapshot = Types.RoundSnapshot
 type RoundTransition = Types.RoundTransition
+export type Observer = (RoundSnapshot) -> ()
 
 type PhaseDurations = {
 	Intermission: number,
@@ -93,6 +94,8 @@ local NEXT_ROUND_OBSERVATION_SECONDS = 0.25
 
 local activeRuntime: Runtime? = nil
 local activeStudioHarness: Harness? = nil
+local observers: { [number]: Observer } = {}
+local nextObserverId = 0
 
 local function finite(value: number): boolean
 	return value == value and value ~= math.huge and value ~= -math.huge
@@ -135,6 +138,43 @@ local function copyTransition(event: RoundTransition): RoundTransition
 		deadline = event.deadline,
 		reason = event.reason,
 	}
+end
+
+local function copySnapshot(snapshot: RoundSnapshot): RoundSnapshot
+	return {
+		phase = snapshot.phase,
+		roundId = snapshot.roundId,
+		revision = snapshot.revision,
+		phaseStartedAt = snapshot.phaseStartedAt,
+		deadline = snapshot.deadline,
+		seed = snapshot.seed,
+		rosterUserIds = copyNumbers(snapshot.rosterUserIds),
+		activeRosterUserIds = copyNumbers(snapshot.activeRosterUserIds),
+		lobbyUserIds = copyNumbers(snapshot.lobbyUserIds),
+		tieOrder = copyNumbers(snapshot.tieOrder),
+		abortReason = snapshot.abortReason,
+	}
+end
+
+local function notifyObserver(observer: Observer, snapshot: RoundSnapshot)
+	local ok, observerError = pcall(observer, copySnapshot(snapshot))
+	if not ok then
+		warn("ROUND_OBSERVER_ERROR:" .. tostring(observerError))
+	end
+end
+
+local function notifyObservers(snapshot: RoundSnapshot)
+	local ids: { number } = {}
+	for observerId in observers do
+		table.insert(ids, observerId)
+	end
+	table.sort(ids)
+	for _, observerId in ids do
+		local observer = observers[observerId]
+		if observer ~= nil then
+			notifyObserver(observer, snapshot)
+		end
+	end
 end
 
 local function durationFor(durations: PhaseDurations, phase: GlobalPhase): number?
@@ -717,6 +757,7 @@ local function mountRuntime(
 		onSnapshot = function(snapshot: RoundSnapshot)
 			setRoundAttributes(snapshot)
 			snapshotRemote:FireAllClients(snapshot)
+			notifyObservers(snapshot)
 		end,
 		onTransition = function(event: RoundTransition)
 			transitionRemote:FireAllClients(event)
@@ -772,11 +813,13 @@ local function mountRuntime(
 	if studioHarness then
 		activeStudioHarness = harness
 	end
+	notifyObservers(harness.snapshot())
 	return harness
 end
 
 local function stop()
 	local runtime = activeRuntime
+	local priorSnapshot = if runtime == nil then nil else runtime.harness.snapshot()
 	activeRuntime = nil
 	activeStudioHarness = nil
 	if runtime ~= nil then
@@ -794,6 +837,38 @@ local function stop()
 	ReplicatedStorage:SetAttribute("FoodChainRoundDeadline", nil)
 	ReplicatedStorage:SetAttribute("FoodChainRoundSeed", nil)
 	ReplicatedStorage:SetAttribute("FoodChainPhase", "Lobby")
+	if priorSnapshot ~= nil then
+		notifyObservers({
+			phase = "WAITING_FOR_6",
+			roundId = priorSnapshot.roundId,
+			revision = priorSnapshot.revision + 1,
+			phaseStartedAt = nil,
+			deadline = nil,
+			seed = nil,
+			rosterUserIds = {},
+			activeRosterUserIds = {},
+			lobbyUserIds = copyNumbers(priorSnapshot.lobbyUserIds),
+			tieOrder = {},
+			abortReason = "ROUND_SERVICE_STOPPED",
+		})
+	end
+end
+
+local function observe(observer: Observer): () -> ()
+	nextObserverId += 1
+	local observerId = nextObserverId
+	observers[observerId] = observer
+	local runtime = activeRuntime
+	if runtime ~= nil then
+		notifyObserver(observer, runtime.harness.snapshot())
+	end
+	local disconnected = false
+	return function()
+		if not disconnected then
+			disconnected = true
+			observers[observerId] = nil
+		end
+	end
 end
 
 local function start()
@@ -836,4 +911,5 @@ return table.freeze({
 	stop = stop,
 	startForStudioTests = startForStudioTests,
 	getActiveHarnessForStudioTests = getActiveHarnessForStudioTests,
+	observe = observe,
 })

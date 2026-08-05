@@ -34,6 +34,18 @@ local requestedMode = parts[3] or "all"
 local seed = tonumber(parts[4])
 local requestedTest = parts[5]
 local nonStudioRoundMatrix = requestedSuite == "round" and requestedTest == "nonstudio"
+local nonStudioSpawnMatrix = requestedSuite == "spawn" and requestedTest == "nonstudio"
+
+local function selectedByNonStudioMatrix(testName: string): boolean
+	if nonStudioRoundMatrix then
+		return testName ~= "studio-shortened-happy-round-traverses-normal-edges-once"
+			and testName ~= "studio-forged-intents-and-transition-drop-recover"
+	elseif nonStudioSpawnMatrix then
+		return testName ~= "studio-six-client-supply-happy"
+			and testName ~= "studio-six-client-exhausted-socket-failure"
+	end
+	return false
+end
 
 local function finishEarly(reason: string)
 	StudioTestService:EndTest({
@@ -72,6 +84,7 @@ local suiteModules = {
 	{ name = "ui", parent = "Integration", module = "UiSuite" },
 	{ name = "input", parent = "Input", module = "InputSuite" },
 	{ name = "round", parent = "Round", module = "RoundSuite" },
+	{ name = "spawn", parent = "Spawn", module = "SpawnSuite" },
 }
 
 local results: { unknown } = {}
@@ -129,12 +142,7 @@ for _, descriptor in ipairs(suiteModules) do
 								requestedTest == nil
 								or requestedTest == ""
 								or requestedTest == testCase.name
-								or (
-									nonStudioRoundMatrix
-									and testCase.name ~= "studio-shortened-happy-round-traverses-normal-edges-once"
-									and testCase.name
-										~= "studio-forged-intents-and-transition-drop-recover"
-								)
+								or selectedByNonStudioMatrix(testCase.name)
 							)
 						then
 							testCount += 1

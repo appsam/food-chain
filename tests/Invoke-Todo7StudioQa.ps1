@@ -1,15 +1,17 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][string]$Place,
+    [ValidateSet("round", "spawn")][string]$Suite = "round",
+    [ValidateRange(1, 8)][int]$Players = 1,
     [ValidateSet("happy", "failure", "all")][string]$Mode = "all",
     [int]$Seed = 7302026,
-    [Parameter(Mandatory)][string]$TestName,
+    [string]$TestName = "",
     [Parameter(Mandatory)][string]$OutputPath,
     [ValidateSet("FOOD_CHAIN_TESTS_OK", "FOOD_CHAIN_TESTS_FAIL")]
     [string]$ExpectedStatus = "FOOD_CHAIN_TESTS_OK",
     [string]$ExpectedCommit,
     [ValidateRange(15, 180)][int]$RegistrationTimeoutSeconds = 75,
-    [ValidateRange(15, 180)][int]$TestTimeoutSeconds = 120
+    [ValidateRange(15, 300)][int]$TestTimeoutSeconds = 120
 )
 
 Set-StrictMode -Version Latest
@@ -192,11 +194,11 @@ try {
     } while ([DateTimeOffset]::UtcNow -lt $deadline)
     if (-not $studioId) { throw "TODO7_STUDIO_REGISTRATION_TIMEOUT" }
 
-    $testArgument = 'todo7:round:{0}:{1}:{2}' -f $Mode, $Seed, $TestName
+    $testArgument = 'todo7:{0}:{1}:{2}:{3}' -f $Suite, $Mode, $Seed, $TestName
     $code = @"
 local HttpService = game:GetService("HttpService")
 local StudioTestService = game:GetService("StudioTestService")
-local result = StudioTestService:ExecuteMultiplayerTestAsync(1, "$testArgument")
+local result = StudioTestService:ExecuteMultiplayerTestAsync($Players, "$testArgument")
 return HttpService:JSONEncode(result)
 "@
     $run = Invoke-Todo7McpSession -Session $session -Operation "RunCode" -StudioId $studioId -Code $code -TimeoutSeconds $TestTimeoutSeconds
@@ -270,6 +272,7 @@ return HttpService:JSONEncode(result)
 $historicalPidPresentAfter = $null -ne (Get-Process -Id 24632 -ErrorAction SilentlyContinue)
 $historicalPidRecreated = -not $historicalPidPresentBefore -and $historicalPidPresentAfter
 
+$scenario = if ($Suite -ceq "spawn") { "Todo 8 real Studio spawn suite" } else { "Todo 7 real Studio round suite" }
 $result = [ordered]@{
     schemaVersion = 1
     status = if (
@@ -279,9 +282,10 @@ $result = [ordered]@{
         -not $historicalPidRecreated
     ) { "PASS" } else { "FAIL" }
     failure = $failure
-    scenario = "Todo 7 real Studio round suite"
+    scenario = $scenario
     invocation = [ordered]@{
-        suite = "round"
+        suite = $Suite
+        players = $Players
         mode = $Mode
         seed = $Seed
         testName = $TestName

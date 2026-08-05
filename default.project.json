@@ -49,6 +49,9 @@
         "Round": {
           "$path": "tests/round"
         },
+        "Spawn": {
+          "$path": "tests/spawn"
+        },
         "Support": {
           "$path": "tests/support"
         }
@@ -69,6 +72,9 @@
         },
         "Todo7RoundStudioClient": {
           "$path": "tests/bootstrap/Todo7RoundStudioClient.client.luau"
+        },
+        "Todo8SpawnStudioClient": {
+          "$path": "tests/bootstrap/Todo8SpawnStudioClient.client.luau"
         }
       }
     },
