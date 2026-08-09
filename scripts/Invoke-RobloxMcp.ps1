@@ -122,11 +122,10 @@ function Invoke-McpOperation {
         return $Tools
     }
     if ($Operation -ceq "ListStudios") {
-        $listTool = Get-Tool -Tools $Tools -Name "list_roblox_studios"
         $requestId = $NextRequestId.Value
         $NextRequestId.Value++
         $toolResult = Send-McpRequest -Process $Process -Id $requestId -Method "tools/call" -Params ([ordered]@{
-            name = $listTool.name
+            name = "list_roblox_studios"
             arguments = [ordered]@{}
         }) -TimeoutSeconds $TimeoutSeconds
         return Convert-McpToolPayload -ToolResult $toolResult
@@ -215,8 +214,18 @@ $realLocalAppData = [Environment]::GetEnvironmentVariable("LOCALAPPDATA", "Proce
 $mcpBatch = if ($IsWindows -and $realLocalAppData) { Join-Path $realLocalAppData "Roblox\mcp.bat" } else { $null }
 $directMcpName = if ($IsWindows) { "StudioMCP.exe" } else { "StudioMCP" }
 $directMcp = Join-Path (Split-Path -Parent (Get-FoodChainStudioExecutable)) $directMcpName
+$mcpOverride = [Environment]::GetEnvironmentVariable("ROBLOX_MCP_PATH", "Process")
+if ($mcpOverride) {
+    $mcpOverride = [IO.Path]::GetFullPath($mcpOverride)
+    if (-not (Test-Path -LiteralPath $mcpOverride -PathType Leaf)) {
+        throw "ROBLOX_MCP_PATH_INVALID: $mcpOverride"
+    }
+}
 $psi = [Diagnostics.ProcessStartInfo]::new()
-if ($AllowDirectExecutable -and (Test-Path -LiteralPath $directMcp -PathType Leaf)) {
+if ($mcpOverride) {
+    $psi.FileName = $mcpOverride
+    $launcher = $mcpOverride
+} elseif (($AllowDirectExecutable -or -not $IsWindows) -and (Test-Path -LiteralPath $directMcp -PathType Leaf)) {
     $psi.FileName = $directMcp
     $launcher = $directMcp
 } elseif ($mcpBatch -and (Test-Path -LiteralPath $mcpBatch -PathType Leaf)) {
@@ -242,7 +251,7 @@ $stderrTask = $process.StandardError.ReadToEndAsync()
 
 try {
     $initialize = Send-McpRequest -Process $process -Id 1 -Method "initialize" -Params ([ordered]@{
-        protocolVersion = "2024-11-05"
+        protocolVersion = "2025-06-18"
         capabilities = [ordered]@{}
         clientInfo = [ordered]@{ name = "food-chain-bootstrap"; version = "1.0.0" }
     }) -TimeoutSeconds $TimeoutSeconds
@@ -250,9 +259,16 @@ try {
     $process.StandardInput.WriteLine(($initialized | ConvertTo-Json -Compress -Depth 10))
     $process.StandardInput.Flush()
 
-    $toolList = Send-McpRequest -Process $process -Id 2 -Method "tools/list" -Params ([ordered]@{}) -TimeoutSeconds $TimeoutSeconds
-    $tools = @($toolList.tools)
-    $nextRequestId = 3
+    $tools = @()
+    $nextRequestId = 2
+    if ($Operation -notin @("ListStudios", "Session")) {
+        $toolList = Send-McpRequest -Process $process -Id $nextRequestId -Method "tools/list" -Params ([ordered]@{}) -TimeoutSeconds $TimeoutSeconds
+        $nextRequestId++
+        $tools = @($toolList.tools)
+        if ($tools.Count -eq 0) {
+            throw "ROBLOX_MCP_TOOLS_LIST_UNAVAILABLE: tools/list returned no tools"
+        }
+    }
     if ($Operation -ceq "Session") {
         while ($null -ne ($line = [Console]::In.ReadLine())) {
             if ([string]::IsNullOrWhiteSpace($line)) { continue }
@@ -275,6 +291,14 @@ try {
                 $requestedTimeout = if ("timeoutSeconds" -in $commandProperties) { [int]$command.timeoutSeconds } else { $TimeoutSeconds }
                 if ($requestedTimeout -lt 5 -or $requestedTimeout -gt 300) {
                     throw "ROBLOX_MCP_SESSION_TIMEOUT_INVALID: $requestedTimeout"
+                }
+                if ($requestedOperation -notin @("ListStudios")) {
+                    $toolList = Send-McpRequest -Process $process -Id $nextRequestId -Method "tools/list" -Params ([ordered]@{}) -TimeoutSeconds $requestedTimeout
+                    $nextRequestId++
+                    $tools = @($toolList.tools)
+                    if ($tools.Count -eq 0) {
+                        throw "ROBLOX_MCP_TOOLS_LIST_UNAVAILABLE: tools/list returned no tools"
+                    }
                 }
                 $payload = Invoke-McpOperation -Process $process -Tools $tools -Operation $requestedOperation `
                     -StudioId $requestedStudioId -Code $requestedCode -NextRequestId ([ref]$nextRequestId) `

@@ -1,9 +1,10 @@
 #!/bin/bash
 set -euo pipefail
 
-ROOT="/Users/hoc/develop/game/roblox"
-STUDIO="/Applications/RobloxStudio.app/Contents/MacOS/RobloxStudio"
-LOG_ROOT="$HOME/Library/Logs/Roblox"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+ROOT="$(cd "$SCRIPT_DIR/.." && pwd -P)"
+STUDIO="${ROBLOX_STUDIO_PATH:-/Applications/RobloxStudio.app/Contents/MacOS/RobloxStudio}"
+LOG_ROOT="${ROBLOX_LOG_ROOT:-$HOME/Library/Logs/Roblox}"
 CASE_CLASS=""
 PLACE=""
 COMMIT=""

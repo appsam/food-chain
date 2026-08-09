@@ -11,6 +11,38 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
 . (Join-Path $PSScriptRoot "Bootstrap.Common.ps1")
 
+function Resolve-StudioQaRuntimePlatform {
+    param(
+        [Parameter(Mandatory)][bool]$IsWindowsPlatform,
+        [string]$UserHome,
+        [string]$LocalAppData,
+        [Parameter(Mandatory)][ValidateNotNullOrEmpty()][string]$PowerShellHome
+    )
+
+    if ($IsWindowsPlatform) {
+        if ([string]::IsNullOrWhiteSpace($LocalAppData)) {
+            throw "STUDIO_QA_LOCALAPPDATA_REQUIRED"
+        }
+        return [ordered]@{
+            processNames = @("RobloxStudioBeta", "RobloxPlayerBeta")
+            logRoot = "$($LocalAppData.TrimEnd('\', '/'))\Roblox\logs"
+            powerShellPath = "$($PowerShellHome.TrimEnd('\', '/'))\pwsh.exe"
+        }
+    }
+
+    if ([string]::IsNullOrWhiteSpace($UserHome)) {
+        throw "STUDIO_QA_HOME_REQUIRED"
+    }
+    return [ordered]@{
+        processNames = @("RobloxStudio", "RobloxPlayer")
+        logRoot = "$($UserHome.TrimEnd('/'))/Library/Logs/Roblox"
+        powerShellPath = "$($PowerShellHome.TrimEnd('/'))/pwsh"
+    }
+}
+
+$script:studioQaRuntime = Resolve-StudioQaRuntimePlatform -IsWindowsPlatform $IsWindows `
+    -UserHome $HOME -LocalAppData $env:LOCALAPPDATA -PowerShellHome $PSHOME
+
 function Convert-EmbeddedJson {
     param([Parameter(Mandatory)]$Value)
     if ($Value -isnot [string]) { return $Value }
@@ -35,7 +67,10 @@ $script:mcpSessionRequestId = 0
 
 function Start-McpSession {
     if ($null -ne $script:mcpSession -and -not $script:mcpSession.HasExited) { return }
-    $pwshPath = (Get-Command pwsh -ErrorAction Stop).Source
+    $pwshPath = $script:studioQaRuntime.powerShellPath
+    if (-not (Test-Path -LiteralPath $pwshPath -PathType Leaf)) {
+        throw "STUDIO_QA_POWERSHELL_HOST_MISSING: $pwshPath"
+    }
     $psi = [Diagnostics.ProcessStartInfo]::new()
     $psi.FileName = $pwshPath
     foreach ($argument in @(
@@ -147,7 +182,7 @@ function Get-StudioCandidates {
 
 function Get-NewTestProcesses {
     param([Parameter(Mandatory)][int[]]$BaselinePids)
-    $names = @("RobloxStudioBeta", "RobloxPlayerBeta")
+    $names = @($script:studioQaRuntime.processNames)
     return @(Get-Process -ErrorAction SilentlyContinue |
         Where-Object { $_.ProcessName -in $names -and $_.Id -notin $BaselinePids } |
         Select-Object Id, ProcessName, StartTime)
@@ -191,7 +226,7 @@ function Get-TerminalLogLines {
         [Parameter(Mandatory)][DateTimeOffset]$Since,
         [Parameter(Mandatory)][string]$CaseName
     )
-    $logRoot = Join-Path $env:LOCALAPPDATA "Roblox\logs"
+    $logRoot = $script:studioQaRuntime.logRoot
     $lines = [System.Collections.Generic.List[string]]::new()
     $logs = @(Get-ChildItem -LiteralPath $logRoot -Filter *.log -File -ErrorAction SilentlyContinue |
         Where-Object { $_.LastWriteTimeUtc -ge $Since.UtcDateTime.AddSeconds(-2) })
@@ -295,7 +330,7 @@ if ($LASTEXITCODE -ne 0) { throw "STUDIO_QA_OPEN_VALIDATION_FAILED: exit=$LASTEX
 
 $binding = Get-Content -LiteralPath (Join-Path $root "build\bootstrap-smoke.binding.json") -Raw | ConvertFrom-Json
 $script:baselineProcessIds = @(Get-Process -ErrorAction SilentlyContinue |
-    Where-Object { $_.ProcessName -in @("RobloxStudioBeta", "RobloxPlayerBeta") } |
+    Where-Object { $_.ProcessName -in $script:studioQaRuntime.processNames } |
     ForEach-Object { $_.Id })
 
 $listEnvelope = $null

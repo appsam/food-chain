@@ -8,7 +8,7 @@ param(
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
-. (Join-Path $PSScriptRoot "Bootstrap.Common.ps1")
+. (Join-Path $PSScriptRoot "Project.Common.ps1")
 
 $root = Get-FoodChainRoot
 $studioPath = Get-FoodChainStudioExecutable # Resolve before any process-local environment override.
@@ -39,29 +39,54 @@ if ($Commit) {
 
 $paths = [ordered]@{
     tools = Join-Path $root ".tools"
-    bin = Join-Path $root ".tools\bin"
+    bin = Join-Path (Join-Path $root ".tools") "bin"
     cache = Join-Path $root ".cache"
-    downloads = Join-Path $root ".cache\downloads"
-    payloads = Join-Path $root ".cache\payloads"
+    downloads = Join-Path (Join-Path $root ".cache") "downloads"
+    payloads = Join-Path (Join-Path $root ".cache") "payloads"
     temporary = Join-Path $root ".tmp"
     build = Join-Path $root "build"
-    evidence = Join-Path $root ".omo\start-work\artifacts\todo-1"
+    evidence = Join-Path (Join-Path (Join-Path (Join-Path $root ".omo") "start-work") "artifacts") "todo-1"
 }
 foreach ($path in $paths.Values) {
     Assert-FoodChainDescendant -Root $root -Path $path -FailureName "FOOD_CHAIN_STORAGE_ESCAPE" | Out-Null
     New-Item -ItemType Directory -Path $path -Force | Out-Null
 }
 
-$releases = @(
-    [ordered]@{ name = "rokit"; version = "1.2.0"; url = "https://github.com/rojo-rbx/rokit/releases/download/v1.2.0/rokit-1.2.0-windows-x86_64.zip"; sha256 = "f9ba1704014ff67d51e8005f605955c7c26d2429a5312a9419dc477fc310e96d"; destination = Join-Path $root ".tools\rokit"; binary = "rokit.exe" },
-    [ordered]@{ name = "rojo"; version = "7.7.0"; url = "https://github.com/rojo-rbx/rojo/releases/download/v7.7.0/rojo-7.7.0-windows-x86_64.zip"; sha256 = "2179c44862a10ecbd725bdfeb4abc64e16dc4aad9b6c8f3e1a7c46a87280b949"; destination = Join-Path $root ".cache\payloads\rojo-7.7.0"; binary = "rojo.exe" },
-    [ordered]@{ name = "stylua"; version = "2.5.2"; url = "https://github.com/JohnnyMorganz/StyLua/releases/download/v2.5.2/stylua-windows-x86_64.zip"; sha256 = "e77d0ea1226b8b389b43f702240091249a96eea25857281f90ea24d0eb9eb969"; destination = Join-Path $root ".cache\payloads\stylua-2.5.2"; binary = "stylua.exe" },
-    [ordered]@{ name = "selene"; version = "0.31.0"; url = "https://github.com/Kampfkarren/selene/releases/download/0.31.0/selene-0.31.0-windows.zip"; sha256 = "c5d5d087daa8e38bd71680b2202a407e5d4bc00fd584a648dec17ef9b29a2b73"; destination = Join-Path $root ".cache\payloads\selene-0.31.0"; binary = "selene.exe" }
-)
+$operatingSystem = if ($IsWindows) { "Windows" } elseif ($IsMacOS) { "Darwin" } else { $PSVersionTable.OS }
+$architecture = [Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString()
+$releases = @(Get-FoodChainBootstrapReleases -OperatingSystem $operatingSystem -Architecture $architecture -Root $root)
 
 $releaseResults = [System.Collections.Generic.List[object]]::new()
 foreach ($release in $releases) {
-    $zipPath = Join-Path $paths.downloads "$($release.name)-$($release.version).zip"
+    $installedBinary = $null
+    $candidate = if ($release.name -ceq "rokit") {
+        Join-Path $release.destination $release.binary
+    } else {
+        Join-Path $paths.bin $release.binary
+    }
+    if (Test-Path -LiteralPath $candidate -PathType Leaf) {
+        try {
+            $candidateOutput = (& $candidate --version 2>&1 | Out-String).Trim()
+            if ($LASTEXITCODE -eq 0 -and $candidateOutput -match $release.versionPattern) {
+                $installedBinary = Set-FoodChainExecutable -Path $candidate
+            }
+        } catch {
+            $installedBinary = $null
+        }
+    }
+    if ($installedBinary) {
+        $releaseResults.Add([ordered]@{
+            name = $release.name
+            version = $release.version
+            archive = $null
+            archiveSha256 = $null
+            binary = $installedBinary
+            source = "existing-project-tool"
+        })
+        continue
+    }
+
+    $zipPath = Join-Path $paths.downloads ([IO.Path]::GetFileName(([Uri]$release.url).AbsolutePath))
     if (-not (Test-Path -LiteralPath $zipPath -PathType Leaf) -or (Get-FoodChainSha256 -Path $zipPath) -cne $release.sha256) {
         $downloadPath = "$zipPath.partial"
         Invoke-WebRequest -Uri $release.url -OutFile $downloadPath -MaximumRedirection 8 -TimeoutSec $DownloadTimeoutSeconds
@@ -78,27 +103,25 @@ foreach ($release in $releases) {
 
     $destination = $release.destination
     New-Item -ItemType Directory -Path $destination -Force | Out-Null
+    Expand-Archive -LiteralPath $zipPath -DestinationPath $destination -Force
     $existingBinary = Get-ChildItem -LiteralPath $destination -Filter $release.binary -File -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
-    if (-not $existingBinary) {
-        Expand-Archive -LiteralPath $zipPath -DestinationPath $destination -Force
-        $existingBinary = Get-ChildItem -LiteralPath $destination -Filter $release.binary -File -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
-    }
     if (-not $existingBinary) { throw "FOOD_CHAIN_ARCHIVE_BINARY_MISSING: $($release.name)/$($release.binary)" }
 
-    $targetBinary = if ($release.name -ceq "rokit") { Join-Path $root ".tools\rokit\rokit.exe" } else { Join-Path $paths.bin $release.binary }
+    $targetBinary = if ($release.name -ceq "rokit") { Join-Path $release.destination $release.binary } else { Join-Path $paths.bin $release.binary }
     if ($existingBinary.FullName -cne $targetBinary) {
         Copy-Item -LiteralPath $existingBinary.FullName -Destination $targetBinary -Force
     }
-    $releaseResults.Add([ordered]@{ name = $release.name; version = $release.version; archive = $zipPath; archiveSha256 = $zipHash; binary = $targetBinary })
+    $targetBinary = Set-FoodChainExecutable -Path $targetBinary
+    $releaseResults.Add([ordered]@{ name = $release.name; version = $release.version; archive = $zipPath; archiveSha256 = $zipHash; binary = $targetBinary; source = "verified-archive" })
 }
 
 $rokitEnvironment = [ordered]@{}
 $overrideNames = @("USERPROFILE", "HOME", "APPDATA", "LOCALAPPDATA", "TEMP", "TMP")
 foreach ($name in $overrideNames) { $rokitEnvironment[$name] = [Environment]::GetEnvironmentVariable($name, "Process") }
-$rokitProfile = Join-Path $root ".cache\rokit-profile"
-$rokitAppData = Join-Path $root ".cache\rokit-appdata"
-$rokitLocalAppData = Join-Path $root ".cache\rokit-localappdata"
-$rokitTemp = Join-Path $root ".tmp\rokit"
+$rokitProfile = Join-Path $paths.cache "rokit-profile"
+$rokitAppData = Join-Path $paths.cache "rokit-appdata"
+$rokitLocalAppData = Join-Path $paths.cache "rokit-localappdata"
+$rokitTemp = Join-Path $paths.temporary "rokit"
 foreach ($path in @($rokitProfile, $rokitAppData, $rokitLocalAppData, $rokitTemp)) { New-Item -ItemType Directory -Path $path -Force | Out-Null }
 $rokitOutput = ""
 $rokitExitCode = 0
@@ -109,7 +132,7 @@ try {
     $env:LOCALAPPDATA = $rokitLocalAppData
     $env:TEMP = $rokitTemp
     $env:TMP = $rokitTemp
-    $rokitOutput = (& (Join-Path $root ".tools\rokit\rokit.exe") --version 2>&1 | Out-String).Trim()
+    $rokitOutput = (& (Get-FoodChainToolPath -Name "rokit") --version 2>&1 | Out-String).Trim()
     $rokitExitCode = $LASTEXITCODE
 } finally {
     foreach ($name in $overrideNames) {
@@ -119,13 +142,13 @@ try {
 if ($rokitExitCode -ne 0) {
     throw "FOOD_CHAIN_ROKIT_PORTABLE_PROBE_FAILED: exit=$rokitExitCode output=$rokitOutput"
 }
-$rokitFallback = $true
+$rokitFallback = @($releaseResults | Where-Object { $_.name -ceq "rokit" -and $_.source -ceq "verified-archive" }).Count -eq 1
 
 $expectedVersions = @(
-    @{ name = "rokit"; path = Join-Path $root ".tools\rokit\rokit.exe"; pattern = '1\.2\.0' },
-    @{ name = "rojo"; path = Join-Path $paths.bin "rojo.exe"; pattern = '7\.7\.0' },
-    @{ name = "stylua"; path = Join-Path $paths.bin "stylua.exe"; pattern = '2\.5\.2' },
-    @{ name = "selene"; path = Join-Path $paths.bin "selene.exe"; pattern = '0\.31\.0' }
+    @{ name = "rokit"; path = Get-FoodChainToolPath -Name "rokit"; pattern = '1\.2\.0' },
+    @{ name = "rojo"; path = Get-FoodChainToolPath -Name "rojo"; pattern = '7\.7\.0' },
+    @{ name = "stylua"; path = Get-FoodChainToolPath -Name "stylua"; pattern = '2\.5\.2' },
+    @{ name = "selene"; path = Get-FoodChainToolPath -Name "selene"; pattern = '0\.31\.0' }
 )
 $versionResults = [System.Collections.Generic.List[object]]::new()
 foreach ($item in $expectedVersions) {
@@ -142,23 +165,23 @@ $seleneStdGenerated = $false
 if (-not (Test-Path -LiteralPath $robloxStdPath -PathType Leaf)) {
     Push-Location $root
     try {
-        & (Join-Path $paths.bin "selene.exe") generate-roblox-std
+        & (Get-FoodChainToolPath -Name "selene") generate-roblox-std
         if ($LASTEXITCODE -ne 0) { throw "FOOD_CHAIN_SELENE_STD_GENERATION_FAILED: exit=$LASTEXITCODE" }
         $seleneStdGenerated = $true
     } finally {
         Pop-Location
     }
 }
-& (Join-Path $paths.bin "selene.exe") --config (Join-Path $root "selene.toml") (Join-Path $root "tests\bootstrap\StudioMultiplayerHarness.server.luau") (Join-Path $root "tests\bootstrap\BootstrapClientReady.client.luau")
+& (Get-FoodChainToolPath -Name "selene") --config (Join-Path $root "selene.toml") (Join-Path (Join-Path (Join-Path $root "tests") "bootstrap") "StudioMultiplayerHarness.server.luau") (Join-Path (Join-Path (Join-Path $root "tests") "bootstrap") "BootstrapClientReady.client.luau")
 if ($LASTEXITCODE -ne 0) { throw "FOOD_CHAIN_SELENE_LINT_FAILED: exit=$LASTEXITCODE" }
 
 $projectPath = Join-Path $root "default.project.json"
 $placePath = Join-Path $paths.build "bootstrap-smoke.rbxlx"
 $sourceMapPath = Join-Path $root "sourcemap.json"
-$bindingModulePath = Join-Path $root ".tmp\BootstrapBuildBinding.luau"
+$bindingModulePath = Join-Path $paths.temporary "BootstrapBuildBinding.luau"
 $moduleCommit = $boundCommit
 $moduleText = @"
--- Generated by scripts/bootstrap.ps1; this file is D-local and untracked.
+-- Generated by scripts/bootstrap.ps1; this file is repository-local and untracked.
 return {
     commitSha = "$moduleCommit",
     lane = "$Lane",
@@ -166,9 +189,9 @@ return {
 }
 "@
 [IO.File]::WriteAllText($bindingModulePath, $moduleText, [Text.UTF8Encoding]::new($false))
-& (Join-Path $paths.bin "rojo.exe") sourcemap $projectPath --output $sourceMapPath
+& (Get-FoodChainToolPath -Name "rojo") sourcemap $projectPath --output $sourceMapPath
 if ($LASTEXITCODE -ne 0) { throw "FOOD_CHAIN_ROJO_SOURCEMAP_FAILED: exit=$LASTEXITCODE" }
-& (Join-Path $paths.bin "rojo.exe") build $projectPath --output $placePath
+& (Get-FoodChainToolPath -Name "rojo") build $projectPath --output $placePath
 if ($LASTEXITCODE -ne 0) { throw "FOOD_CHAIN_ROJO_BUILD_FAILED: exit=$LASTEXITCODE" }
 
 $bindingPath = Join-Path $paths.build "bootstrap-smoke.binding.json"
@@ -199,7 +222,7 @@ $result = [ordered]@{
         exitCode = $rokitExitCode
         output = $rokitOutput
         portableManualFallbackUsed = $rokitFallback
-        fallbackReason = "Rokit 1.2.0 ignored process-local relocation variables during the first install attempt; official archives are hash-verified and manually extracted below D."
+        fallbackReason = "When installation is needed, the official platform archive is hash-verified and manually extracted below the repository root."
         environmentRestored = $true
     }
     versions = @($versionResults)

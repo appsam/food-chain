@@ -1,12 +1,44 @@
 # Food Chain Roblox workspace
 
-This repository is the D-local source workspace for the approved Food Chain plan. Todo 1 pins the
+This repository is the local source workspace for the approved Food Chain plan. Todo 1 pins the
 toolchain and reusable Studio oracle; Todo 2 adds the Rojo source topology and repeatable local
 checks/builds; Todo 3 defines strict shared contracts, locked balance configuration, deterministic
 randomness, and a service-free virtual profile store. The workspace does not publish or contact
 Roblox cloud game services.
 
-## Bootstrap
+## macOS (Apple silicon)
+
+Run these commands from the repository root. The checked-in local PowerShell runtime avoids a
+machine-wide PowerShell dependency, and bootstrap reuses already-valid project tools before it
+considers downloading a pinned platform archive.
+
+```powershell
+$pwsh = "./.tools/pwsh/pwsh"
+& $pwsh -NoProfile -NonInteractive -File scripts/bootstrap.ps1 -Manifest rokit.toml -Lane task-1
+& $pwsh -NoProfile -NonInteractive -File scripts/check.ps1
+& $pwsh -NoProfile -NonInteractive -File scripts/build.ps1
+```
+
+Roblox Studio is resolved from `/Applications/RobloxStudio.app/Contents/MacOS/RobloxStudio` by
+default. Set `ROBLOX_STUDIO_PATH` when Studio is installed elsewhere. Build and open the local
+place, then list the open Studio instance through its bundled MCP server:
+
+```powershell
+$env:ROBLOX_STUDIO_PATH = "/Applications/RobloxStudio.app/Contents/MacOS/RobloxStudio"
+& $pwsh -NoProfile -NonInteractive -File scripts/open-local-studio.ps1 -Place build/food-chain.rbxlx
+& $pwsh -NoProfile -NonInteractive -File scripts/Invoke-RobloxMcp.ps1 -Operation ListStudios
+```
+
+After copying the returned Studio ID, an exact MCP code probe is:
+
+```powershell
+& $pwsh -NoProfile -NonInteractive -File scripts/Invoke-RobloxMcp.ps1 -Operation RunCode -StudioId "<studio-id>" -Code 'return "FOOD_CHAIN_MCP_OK"'
+```
+
+`Invoke-RobloxMcp.ps1` uses `StudioMCP` next to the resolved Studio executable on macOS. Set
+`ROBLOX_MCP_PATH` only when that helper is installed elsewhere.
+
+## Windows bootstrap and Studio
 
 Run from `D:\develop\game\roblox` in PowerShell 7:
 
@@ -14,10 +46,10 @@ Run from `D:\develop\game\roblox` in PowerShell 7:
 pwsh -NoProfile -File scripts/bootstrap.ps1 -Manifest rokit.toml -Lane task-1
 ```
 
-The script resolves the real Roblox-managed Studio executable before applying temporary D-local
-tool environment overrides. Rokit 1.2.0 and all pinned payloads, caches, downloads, temporary
-files, builds, and evidence remain below this repository. No user or machine environment variable
-is changed.
+The script resolves the real Roblox-managed Studio executable before applying temporary
+project-local tool environment overrides. Rokit 1.2.0 and all pinned payloads, caches, downloads,
+temporary files, builds, and evidence remain below this repository. No user or machine environment
+variable is changed.
 
 After the implementation commit, bind the place to the clean HEAD and open it with the official
 Studio CLI:
@@ -105,6 +137,6 @@ git status --short
 git log -1 --oneline
 ```
 
-Generated state is ignored but never redirected outside D. See
+Generated state is ignored and remains below the repository root. See
 [`docs/STORAGE_POLICY.md`](docs/STORAGE_POLICY.md) and
 [`docs/EXTERNAL_RESOURCES.md`](docs/EXTERNAL_RESOURCES.md).
