@@ -97,7 +97,7 @@ wait "$LAUNCH_PID"
 LAUNCH_EXIT=$?
 set -e
 
-for _ in $(seq 1 60); do
+for _ in $(seq 1 40); do
     CURRENT_EXTRA="$(ps -axo pid=,args= | awk '/\/Applications\/RobloxStudio.app\/Contents\/MacOS\/(RobloxStudio|StudioMCP)/ && $0 !~ /RobloxCrashHandler/ { print $1 }' | sort -n | comm -23 - "$BASELINE_PIDS" || true)"
     [[ -z "$CURRENT_EXTRA" ]] && break
     sleep 0.25
@@ -107,7 +107,7 @@ FORCED_CLEANUP_PIDS="$(ps -axo pid=,args= | awk -v editpid="$LAUNCH_PID" '
     index($0, "-editpid " editpid) { print $1 }
 ')"
 if [[ -n "$FORCED_CLEANUP_PIDS" ]]; then
-    while IFS= read -r pid; do kill "$pid" 2>/dev/null || true; done <<< "$FORCED_CLEANUP_PIDS"
+    while IFS= read -r pid; do kill -INT "$pid" 2>/dev/null || true; done <<< "$FORCED_CLEANUP_PIDS"
     for _ in $(seq 1 12); do
         any_alive=false
         while IFS= read -r pid; do
