@@ -886,7 +886,10 @@ local function startForStudioTests(options: {
 	if
 		not RunService:IsStudio()
 		or type(rawArgs) ~= "string"
-		or string.sub(rawArgs, 1, 6) ~= "todo7:"
+		or (
+			string.sub(rawArgs, 1, 6) ~= "todo7:"
+			and string.sub(rawArgs, 1, 16) ~= "todo9:inventory:"
+		)
 	then
 		error("ROUND_STUDIO_DEBUG_INJECTION_DENIED")
 	end

@@ -23,10 +23,26 @@ type Harness = SpawnModel.Harness
 type PickupView = SpawnModel.PickupView
 type Socket = SpawnModel.Socket
 type PlayerPosition = SpawnModel.PlayerPosition
+type Result = SpawnModel.Result
 export type ClaimObserver = (IngredientGrantRequest, IngredientClaimReceipt) -> ()
-export type InventoryPickupHandler = (Player, string, number, number, Types.IngredientId) -> ()
-export type InventoryDropHandler = (Player, string, number) -> ()
+export type InventoryPickupHandler = (
+	Player,
+	string,
+	string,
+	number,
+	number,
+	Types.IngredientId
+) -> InventoryModel.Result
+export type InventoryDropHandler = (Player, string, string, number) -> InventoryModel.Result
 type InventoryDrop = InventoryModel.DropView
+
+export type StudioBoundaryTrace = {
+	stage: string,
+	traceId: string,
+	userId: number,
+	pickupId: string,
+	reason: string,
+}
 
 type Runtime = {
 	model: Harness,
@@ -36,6 +52,7 @@ type Runtime = {
 	heartbeat: RBXScriptConnection?,
 	roundDisconnect: (() -> ())?,
 	compassConnection: RBXScriptConnection?,
+	studioIntentConnection: RBXScriptConnection?,
 	ownedRemotes: { RemoteEvent },
 	timeOffset: number,
 }
@@ -46,10 +63,43 @@ local claimObservers: { [number]: ClaimObserver } = {}
 local nextClaimObserverId = 0
 local inventoryPickupHandler: InventoryPickupHandler? = nil
 local inventoryDropHandler: InventoryDropHandler? = nil
+local studioBoundaryTraces: { StudioBoundaryTrace } = {}
 
 local COMPASS_REQUEST_REMOTE_NAME = "FoodChainCompassRequest"
 local COMPASS_PING_REMOTE_NAME = "FoodChainCompassPing"
 local SUPPLY_FOLDER_NAME = "FoodChainIngredientSupply"
+local STUDIO_INTENT_REMOTE_NAME = "FoodChainTodo9InventoryIntent"
+
+local function studioAccessAllowed(): boolean
+	local rawArgs: unknown = StudioTestService:GetTestArgs()
+	return RunService:IsStudio()
+		and type(rawArgs) == "string"
+		and (
+			string.sub(rawArgs, 1, 12) == "todo7:spawn:"
+			or string.sub(rawArgs, 1, 16) == "todo9:inventory:"
+		)
+end
+
+local function recordStudioBoundary(
+	stage: string,
+	traceId: string,
+	userId: number,
+	pickupId: string,
+	reason: string
+)
+	if studioAccessAllowed() then
+		table.insert(
+			studioBoundaryTraces,
+			table.freeze({
+				stage = stage,
+				traceId = traceId,
+				userId = userId,
+				pickupId = pickupId,
+				reason = reason,
+			})
+		)
+	end
+end
 
 local function ensureRemote(name: string): (RemoteEvent, boolean)
 	local existing = ReplicatedStorage:FindFirstChild(name)
@@ -186,6 +236,7 @@ local function materializePickup(runtime: Runtime, pickup: PickupView)
 		then
 			inventoryPickupHandler(
 				player,
+				"prompt:" .. pickup.id,
 				pickup.id,
 				version,
 				generation,
@@ -285,12 +336,20 @@ local function start()
 
 	local compassRequest, ownsCompassRequest = ensureRemote(COMPASS_REQUEST_REMOTE_NAME)
 	local compassPing, ownsCompassPing = ensureRemote(COMPASS_PING_REMOTE_NAME)
+	local studioIntent: RemoteEvent? = nil
+	local ownsStudioIntent = false
+	if studioAccessAllowed() then
+		studioIntent, ownsStudioIntent = ensureRemote(STUDIO_INTENT_REMOTE_NAME)
+	end
 	local ownedRemotes: { RemoteEvent } = {}
 	if ownsCompassRequest then
 		table.insert(ownedRemotes, compassRequest)
 	end
 	if ownsCompassPing then
 		table.insert(ownedRemotes, compassPing)
+	end
+	if ownsStudioIntent and studioIntent ~= nil then
+		table.insert(ownedRemotes, studioIntent)
 	end
 
 	local runtimeRef: Runtime? = nil
@@ -341,6 +400,7 @@ local function start()
 		heartbeat = nil,
 		roundDisconnect = nil,
 		compassConnection = nil,
+		studioIntentConnection = nil,
 		ownedRemotes = ownedRemotes,
 		timeOffset = 0,
 	}
@@ -383,6 +443,50 @@ local function start()
 		model.requestCompass(player.UserId, runtimeNow(runtime))
 		updateSupplyAttributes(runtime)
 	end)
+	if studioIntent ~= nil then
+		runtime.studioIntentConnection = studioIntent.OnServerEvent:Connect(
+			function(
+				player: Player,
+				operation: unknown,
+				traceId: unknown,
+				pickupId: unknown,
+				pickupVersion: unknown,
+				pickupGeneration: unknown,
+				ingredientId: unknown
+			)
+				if
+					type(operation) ~= "string"
+					or type(traceId) ~= "string"
+					or traceId == ""
+					or type(pickupId) ~= "string"
+					or type(pickupVersion) ~= "number"
+					or type(pickupGeneration) ~= "number"
+					or type(ingredientId) ~= "string"
+				then
+					return
+				end
+				recordStudioBoundary(
+					"studio-client-intent",
+					traceId,
+					player.UserId,
+					pickupId,
+					operation
+				)
+				if operation == "pickup" and inventoryPickupHandler ~= nil then
+					inventoryPickupHandler(
+						player,
+						traceId,
+						pickupId,
+						pickupVersion,
+						pickupGeneration,
+						ingredientId :: Types.IngredientId
+					)
+				elseif operation == "drop" and inventoryDropHandler ~= nil then
+					inventoryDropHandler(player, traceId, pickupId, pickupGeneration)
+				end
+			end
+		)
+	end
 	updateSupplyAttributes(runtime)
 end
 
@@ -400,6 +504,9 @@ local function stop()
 	end
 	if runtime.compassConnection ~= nil then
 		runtime.compassConnection:Disconnect()
+	end
+	if runtime.studioIntentConnection ~= nil then
+		runtime.studioIntentConnection:Disconnect()
 	end
 	local snapshot = runtime.model.snapshot()
 	runtime.model.applyRound({
@@ -455,11 +562,44 @@ end
 local function claimForInventory(
 	player: Player,
 	pickupId: string,
-	generation: number
+	generation: number,
+	version: number,
+	traceId: string
 ): SpawnModel.ClaimResult
 	local runtime = activeRuntime
 	if runtime == nil or player.Parent ~= Players then
 		return { ok = false, reason = "SPAWN_SERVICE_NOT_ACTIVE" }
+	end
+	local part = runtime.pickupsById[pickupId]
+	if part == nil or part.Parent == nil or part:GetAttribute("SpawnState") ~= "Active" then
+		recordStudioBoundary(
+			"spawn-claim-for-inventory",
+			traceId,
+			player.UserId,
+			pickupId,
+			"CLAIM_PICKUP_NOT_ACTIVE"
+		)
+		return { ok = false, reason = "CLAIM_PICKUP_NOT_ACTIVE" }
+	end
+	if generation ~= part:GetAttribute("PickupGeneration") then
+		recordStudioBoundary(
+			"spawn-claim-for-inventory",
+			traceId,
+			player.UserId,
+			pickupId,
+			"CLAIM_GENERATION_STALE"
+		)
+		return { ok = false, reason = "CLAIM_GENERATION_STALE" }
+	end
+	if version ~= part:GetAttribute("PickupVersion") then
+		recordStudioBoundary(
+			"spawn-claim-for-inventory",
+			traceId,
+			player.UserId,
+			pickupId,
+			"CLAIM_VERSION_STALE"
+		)
+		return { ok = false, reason = "CLAIM_VERSION_STALE" }
 	end
 	local position = getCharacterPosition(player)
 	if position == nil then
@@ -468,6 +608,13 @@ local function claimForInventory(
 	runtime.model.setPlayers(collectPlayerPositions())
 	local result =
 		runtime.model.claim(player.UserId, pickupId, generation, position, runtimeNow(runtime))
+	recordStudioBoundary(
+		"spawn-claim-for-inventory",
+		traceId,
+		player.UserId,
+		pickupId,
+		result.reason or if result.ok then "CLAIM_OK" else "CLAIM_FAILED"
+	)
 	updateSupplyAttributes(runtime)
 	return result
 end
@@ -514,7 +661,12 @@ local function publishInventoryDrop(player: Player, drop: InventoryDrop)
 	prompt.Triggered:Connect(function(triggeringPlayer: Player)
 		local current = activeRuntime
 		if current == runtime and part.Parent ~= nil and inventoryDropHandler ~= nil then
-			inventoryDropHandler(triggeringPlayer, drop.pickupId, drop.pickupGeneration)
+			inventoryDropHandler(
+				triggeringPlayer,
+				"prompt-drop:" .. drop.pickupId,
+				drop.pickupId,
+				drop.pickupGeneration
+			)
 		end
 	end)
 end
@@ -567,12 +719,6 @@ local function reconcileInventoryDrops(drops: { InventoryDrop })
 			removeInventoryDrop(pickupId)
 		end
 	end
-end
-local function studioAccessAllowed(): boolean
-	local rawArgs: unknown = StudioTestService:GetTestArgs()
-	return RunService:IsStudio()
-		and type(rawArgs) == "string"
-		and string.sub(rawArgs, 1, 12) == "todo7:spawn:"
 end
 
 local function getActiveHarnessForStudioTests(): Harness?
@@ -637,6 +783,46 @@ local function requestCompassForStudioTests(player: Player): SpawnModel.CompassR
 	return result
 end
 
+local function expirePickupForStudioTests(pickupId: string): Result
+	if not studioAccessAllowed() then
+		error("SPAWN_STUDIO_ACCESS_DENIED")
+	end
+	local runtime = activeRuntime
+	local part = if runtime == nil then nil else runtime.pickupsById[pickupId]
+	if runtime == nil or part == nil or part.Parent == nil then
+		return { ok = false, reason = "CLAIM_PICKUP_NOT_ACTIVE" }
+	end
+	part:SetAttribute("SpawnState", "Expired")
+	return { ok = true }
+end
+
+local function setPickupVersionForStudioTests(pickupId: string, version: number): Result
+	if not studioAccessAllowed() then
+		error("SPAWN_STUDIO_ACCESS_DENIED")
+	end
+	local runtime = activeRuntime
+	local part = if runtime == nil then nil else runtime.pickupsById[pickupId]
+	if runtime == nil or part == nil or part.Parent == nil then
+		return { ok = false, reason = "CLAIM_PICKUP_NOT_ACTIVE" }
+	end
+	part:SetAttribute("PickupVersion", version)
+	return { ok = true }
+end
+
+local function getStudioBoundaryTraceForStudioTests(): { StudioBoundaryTrace }
+	if not studioAccessAllowed() then
+		error("SPAWN_STUDIO_ACCESS_DENIED")
+	end
+	return table.clone(studioBoundaryTraces)
+end
+
+local function clearStudioBoundaryTraceForStudioTests()
+	if not studioAccessAllowed() then
+		error("SPAWN_STUDIO_ACCESS_DENIED")
+	end
+	table.clear(studioBoundaryTraces)
+end
+
 SpawnService.newHarness = SpawnModel.new
 SpawnService.start = start
 SpawnService.stop = stop
@@ -654,5 +840,9 @@ SpawnService.getActiveHarnessForStudioTests = getActiveHarnessForStudioTests
 SpawnService.advanceForStudioTests = advanceForStudioTests
 SpawnService.claimForStudioTests = claimForStudioTests
 SpawnService.requestCompassForStudioTests = requestCompassForStudioTests
+SpawnService.expirePickupForStudioTests = expirePickupForStudioTests
+SpawnService.setPickupVersionForStudioTests = setPickupVersionForStudioTests
+SpawnService.getStudioBoundaryTraceForStudioTests = getStudioBoundaryTraceForStudioTests
+SpawnService.clearStudioBoundaryTraceForStudioTests = clearStudioBoundaryTraceForStudioTests
 
 return table.freeze(SpawnService)

@@ -78,6 +78,9 @@
         },
         "Todo8SpawnStudioClient": {
           "$path": "tests/bootstrap/Todo8SpawnStudioClient.client.luau"
+        },
+        "Todo9InventoryStudioClient": {
+          "$path": "tests/bootstrap/Todo9InventoryStudioClient.client.luau"
         }
       }
     },

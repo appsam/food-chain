@@ -8,6 +8,9 @@ local SpawnModel = require(ReplicatedStorage.Shared.Loot.SpawnModel)
 local Items = require(ReplicatedStorage.Shared.Config.Items)
 local Types = require(ReplicatedStorage.Shared.Types)
 local InventoryTransitionMatrix = require(script.Parent.InventoryTransitionMatrix)
+local InventoryStudioProductionCases = require(script.Parent.InventoryStudioProductionCases)
+
+local newSpawnModel = SpawnModel.new
 
 type IngredientId = Types.IngredientId
 type Harness = InventoryModel.Harness
@@ -267,7 +270,7 @@ local tests = {
 		end,
 	},
 	{
-		name = "studio-two-client-atomic-race-and-replacement-drop",
+		name = "model-atomic-race-and-replacement-drop-regression",
 		class = "happy",
 		run = function(_seed: number)
 			local Players = game:GetService("Players")
@@ -293,7 +296,7 @@ local tests = {
 					authoredRisk = false,
 				})
 			end
-			local spawn = SpawnModel.new({
+			local spawn = newSpawnModel({
 				seed = 7302026,
 				sockets = sockets,
 				altarPosition = Vector3.zero,
@@ -394,7 +397,7 @@ local tests = {
 		end,
 	},
 	{
-		name = "studio-replay-stale-version-and-disconnect-failure",
+		name = "model-replay-stale-version-and-disconnect-regression",
 		class = "failure",
 		run = function(_seed: number)
 			local Players = game:GetService("Players")
@@ -460,6 +463,10 @@ local tests = {
 }
 
 for _, testCase in InventoryTransitionMatrix.tests do
+	table.insert(tests, testCase)
+end
+
+for _, testCase in InventoryStudioProductionCases do
 	table.insert(tests, testCase)
 end
 
