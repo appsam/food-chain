@@ -97,6 +97,7 @@ end
 
 local function startRound(seed: number)
 	RoundService.stop()
+	InventoryService.stop()
 	InventoryService.clearStudioTraceForStudioTests()
 	SpawnService.clearStudioBoundaryTraceForStudioTests()
 	local round = RoundService.startForStudioTests({
@@ -111,6 +112,7 @@ local function startRound(seed: number)
 			Results = 120,
 		},
 	})
+	InventoryService.start()
 	waitUntil("live opening and pickups", 10, function(): boolean
 		return round.snapshot().phase == "Phase1Opening" and #spawnHarness().snapshot().pickups >= 8
 	end)
