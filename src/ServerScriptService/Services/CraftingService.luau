@@ -28,6 +28,7 @@ type Runtime = {
 	roundId: number,
 	phase1StartedAt: number?,
 	lastTick: number,
+	studioTick: number?,
 	voidDebounce: { [number]: boolean },
 }
 
@@ -58,6 +59,9 @@ local function ownedRemote(name: string): RemoteEvent
 end
 
 local function localTick(runtime: Runtime): number
+	if runtime.studioTick ~= nil then
+		return runtime.studioTick :: number
+	end
 	local started = runtime.phase1StartedAt
 	if started == nil then
 		return -1
@@ -224,6 +228,7 @@ local function start()
 		roundId = 0,
 		phase1StartedAt = nil,
 		lastTick = 0,
+		studioTick = nil,
 		voidDebounce = {},
 	}
 	activeRuntime = runtime
@@ -350,11 +355,40 @@ local function notifyVoidContact(player: Player)
 	return voidContact(runtime, player)
 end
 
+local function setLocalTickForStudioTests(tick: number)
+	local rawArgs: unknown = game:GetService("StudioTestService"):GetTestArgs()
+	if
+		not RunService:IsStudio()
+		or type(rawArgs) ~= "string"
+		or string.sub(rawArgs, 1, 7) ~= "todo10:"
+		or tick ~= tick
+		or tick == math.huge
+		or tick == -math.huge
+		or tick % 1 ~= 0
+		or tick < 0
+	then
+		error("CRAFT_STUDIO_CLOCK_INJECTION_DENIED")
+	end
+	local runtime = activeRuntime
+	if runtime == nil or runtime.phase1StartedAt == nil then
+		error("CRAFT_STUDIO_CLOCK_RUNTIME_MISSING")
+	end
+	if runtime.studioTick ~= nil and tick < (runtime.studioTick :: number) then
+		error("CRAFT_STUDIO_CLOCK_REGRESSION")
+	end
+	runtime.studioTick = tick
+	if tick > runtime.lastTick then
+		runtime.lastTick = tick
+		runtime.model.step(tick)
+	end
+end
+
 CraftingService.start = start
 CraftingService.stop = stop
 CraftingService.newHarness = CraftingModel.new
 CraftingService.notifyHostileDisplacement = notifyHostileDisplacement
 CraftingService.notifyVoidContact = notifyVoidContact
+CraftingService.setLocalTickForStudioTests = setLocalTickForStudioTests
 CraftingService.getActiveHarness = function(): Harness?
 	return if activeRuntime then activeRuntime.model else nil
 end

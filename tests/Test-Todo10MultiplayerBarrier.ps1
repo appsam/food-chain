@@ -25,7 +25,7 @@ $playersIndex = $serverSource.IndexOf('local clients = players()', [StringCompar
 $listenersIndex = $serverSource.IndexOf('waitUntil("four client listeners ready"', [StringComparison]::Ordinal)
 $ackIndex = $serverSource.IndexOf('waitUntil("four client intents"', [StringComparison]::Ordinal)
 $fireIndex = $serverSource.IndexOf('command:FireClient(player, {', [StringComparison]::Ordinal)
-$returnIndex = $serverSource.IndexOf('return {', [StringComparison]::Ordinal)
+$returnIndex = $serverSource.IndexOf('return {', [Math]::Max(0, $ackIndex), [StringComparison]::Ordinal)
 if ($playersIndex -lt 0) { $failures.Add("TODO10_SERVER_FOUR_PLAYER_BARRIER_MISSING") }
 if ($listenersIndex -lt 0) { $failures.Add("TODO10_CLIENT_LISTENER_BARRIER_MISSING") }
 if ($ackIndex -lt 0) { $failures.Add("TODO10_UNIQUE_CLIENT_READY_BARRIER_MISSING") }

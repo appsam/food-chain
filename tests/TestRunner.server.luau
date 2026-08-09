@@ -48,6 +48,7 @@ local function selectedByNonStudioMatrix(testName: string): boolean
 			and testName ~= "studio-six-client-exhausted-socket-failure"
 	elseif nonStudioCraftingMatrix then
 		return testName ~= "studio-four-client-production-crafting-boundary"
+			and testName ~= "studio-four-client-production-crafting-failure-surfaces"
 	end
 	return false
 end
@@ -63,6 +64,63 @@ local function finishEarly(reason: string)
 		passed = 0,
 		failed = 1,
 	})
+end
+
+if string.sub(rawArgs, 1, 7) == "todo10:" then
+	local expectedCommit = parts[6]
+	local expectedTree = parts[7]
+	local expectedPlaceSha = parts[8]
+	local expectedPlaceBytes = tonumber(parts[9])
+	local bindingModule = game:GetService("ReplicatedStorage")
+		:FindFirstChild("BootstrapBuildBinding")
+	if
+		expectedCommit == nil
+		or expectedTree == nil
+		or expectedPlaceSha == nil
+		or expectedPlaceBytes == nil
+		or #expectedCommit ~= 40
+		or string.find(expectedCommit, "[^0-9a-f]") ~= nil
+		or #expectedTree ~= 40
+		or string.find(expectedTree, "[^0-9a-f]") ~= nil
+		or #expectedPlaceSha ~= 64
+		or string.find(expectedPlaceSha, "[^0-9a-f]") ~= nil
+		or expectedPlaceBytes % 1 ~= 0
+		or expectedPlaceBytes <= 0
+		or bindingModule == nil
+		or not bindingModule:IsA("ModuleScript")
+	then
+		finishEarly("TODO10_BUILD_IDENTITY_MISSING")
+		return
+	end
+	local bindingOk, bindingValue = pcall(require, bindingModule)
+	if
+		not bindingOk
+		or type(bindingValue) ~= "table"
+		or bindingValue.schemaVersion ~= 2
+		or bindingValue.projectName ~= "FoodChain"
+		or bindingValue.sourcesClean ~= true
+	then
+		finishEarly("TODO10_BUILD_IDENTITY_MISSING")
+		return
+	end
+	if bindingValue.commitSha ~= expectedCommit then
+		finishEarly("TODO10_BUILD_COMMIT_MISMATCH")
+		return
+	end
+	if bindingValue.treeSha ~= expectedTree then
+		finishEarly("TODO10_BUILD_TREE_MISMATCH")
+		return
+	end
+	local loadedPlaceSha = game:GetAttribute("FoodChainExpectedPlaceSha256")
+	local loadedPlaceBytes = game:GetAttribute("FoodChainExpectedPlaceBytes")
+	if loadedPlaceSha ~= expectedPlaceSha then
+		finishEarly("TODO10_BUILD_PLACE_SHA_MISMATCH")
+		return
+	end
+	if loadedPlaceBytes ~= expectedPlaceBytes then
+		finishEarly("TODO10_BUILD_PLACE_BYTES_MISMATCH")
+		return
+	end
 end
 
 if requestedMode ~= "happy" and requestedMode ~= "failure" and requestedMode ~= "all" then
