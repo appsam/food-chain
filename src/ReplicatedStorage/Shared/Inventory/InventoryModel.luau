@@ -69,6 +69,7 @@ export type Snapshot = {
 	drops: { DropView },
 	consumedItemIds: { string },
 	destroyedCombinationCount: number,
+	destroyedCombinationLog: { string },
 }
 export type Result = {
 	ok: boolean,
@@ -102,6 +103,8 @@ export type CraftReservation = {
 	secondItemId: string,
 	firstVersion: number,
 	secondVersion: number,
+	firstItemVersion: number,
+	secondItemVersion: number,
 }
 export type Harness = {
 	beginRound: (number, { number }, number) -> Result,
@@ -152,6 +155,7 @@ type State = {
 	drops: { [string]: MutableDrop },
 	consumed: { [string]: boolean },
 	destroyedCombinationCount: number,
+	destroyedCombinationLog: { string },
 	nextItemSequence: number,
 	nextDropSequence: number,
 }
@@ -301,6 +305,7 @@ function InventoryModel.new(): Harness
 		drops = {},
 		consumed = {},
 		destroyedCombinationCount = 0,
+		destroyedCombinationLog = {},
 		nextItemSequence = 0,
 		nextDropSequence = 0,
 	}
@@ -374,6 +379,7 @@ function InventoryModel.new(): Harness
 		table.clear(state.drops)
 		table.clear(state.consumed)
 		state.destroyedCombinationCount = 0
+		table.clear(state.destroyedCombinationLog)
 		for _, userId in roster do
 			state.roster[userId] = true
 			state.players[userId] = makePlayer(userId, roundId)
@@ -690,6 +696,8 @@ function InventoryModel.new(): Harness
 			secondItemId = second.item.itemId,
 			firstVersion = first.version,
 			secondVersion = second.version,
+			firstItemVersion = first.item.version,
+			secondItemVersion = second.item.version,
 		}
 		first.item.state = "ReservedForCraft"
 		first.item.version += 1
@@ -723,13 +731,17 @@ function InventoryModel.new(): Harness
 		if player == nil or not matchingReservation(player, reservation) then
 			return { ok = false, reason = "CRAFT_RESERVATION_STALE" }
 		end
-		for _, slotId in { reservation.firstSlotId, reservation.secondSlotId } do
-			local slot = player.slots[slotId]
-			if slot.item ~= nil then
-				slot.item.state = "Bag"
-				slot.item.version += 1
-				slot.version += 1
-			end
+		local first = player.slots[reservation.firstSlotId]
+		local second = player.slots[reservation.secondSlotId]
+		if first.item ~= nil then
+			first.item.state = "Bag"
+			first.item.version = reservation.firstItemVersion
+			first.version = reservation.firstVersion
+		end
+		if second.item ~= nil then
+			second.item.state = "Bag"
+			second.item.version = reservation.secondItemVersion
+			second.version = reservation.secondVersion
 		end
 		player.reservations[reservation.reservationId] = nil
 		return { ok = true, reason = "CRAFT_CANCELED", serverSequence = nextSequence(player) }
@@ -799,12 +811,21 @@ function InventoryModel.new(): Harness
 		local pending = player.pendingChoice
 		if choice == "Active1" then
 			state.destroyedCombinationCount += 1
+			table.insert(
+				state.destroyedCombinationLog,
+				`P{userId}:Active1:{tostring(player.active[1])}`
+			)
 			player.active[1] = pending.recipeId
 		elseif choice == "Active2" then
 			state.destroyedCombinationCount += 1
+			table.insert(
+				state.destroyedCombinationLog,
+				`P{userId}:Active2:{tostring(player.active[2])}`
+			)
 			player.active[2] = pending.recipeId
 		elseif choice == "New" then
 			state.destroyedCombinationCount += 1
+			table.insert(state.destroyedCombinationLog, `P{userId}:Pending:{pending.recipeId}`)
 		else
 			return { ok = false, reason = "PENDING_CHOICE_INVALID" }
 		end
@@ -844,6 +865,10 @@ function InventoryModel.new(): Harness
 				player.offer = nil
 			end
 			if player.pendingChoice ~= nil and now >= player.pendingChoice.expiresAt then
+				table.insert(
+					state.destroyedCombinationLog,
+					`P{player.userId}:Pending:{player.pendingChoice.recipeId}`
+				)
 				player.pendingChoice = nil
 				state.destroyedCombinationCount += 1
 				nextSequence(player)
@@ -859,12 +884,20 @@ function InventoryModel.new(): Harness
 
 	local function destroyPlayerRoundState(player: PlayerState, destroyActives: boolean)
 		if player.pendingChoice ~= nil then
+			table.insert(
+				state.destroyedCombinationLog,
+				`P{player.userId}:Pending:{player.pendingChoice.recipeId}`
+			)
 			player.pendingChoice = nil
 			state.destroyedCombinationCount += 1
 		end
 		if destroyActives then
 			for slotId = 1, 2 do
 				if player.active[slotId] ~= nil then
+					table.insert(
+						state.destroyedCombinationLog,
+						`P{player.userId}:Active{slotId}:{player.active[slotId]}`
+					)
 					state.destroyedCombinationCount += 1
 					player.active[slotId] = nil
 				end
@@ -904,6 +937,10 @@ function InventoryModel.new(): Harness
 		state.phase = "Transition"
 		for _, player in state.players do
 			if player.pendingChoice ~= nil then
+				table.insert(
+					state.destroyedCombinationLog,
+					`P{player.userId}:Pending:{player.pendingChoice.recipeId}`
+				)
 				player.pendingChoice = nil
 				state.destroyedCombinationCount += 1
 			end
@@ -979,6 +1016,7 @@ function InventoryModel.new(): Harness
 			drops = drops,
 			consumedItemIds = consumedItemIds,
 			destroyedCombinationCount = state.destroyedCombinationCount,
+			destroyedCombinationLog = table.clone(state.destroyedCombinationLog),
 		}
 	end
 

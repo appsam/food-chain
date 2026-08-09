@@ -81,6 +81,9 @@
         },
         "Todo9InventoryStudioClient": {
           "$path": "tests/bootstrap/Todo9InventoryStudioClient.client.luau"
+        },
+        "Todo10CraftingStudioClient": {
+          "$path": "tests/bootstrap/Todo10CraftingStudioClient.client.luau"
         }
       }
     },

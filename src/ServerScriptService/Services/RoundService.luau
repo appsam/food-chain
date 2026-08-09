@@ -889,6 +889,7 @@ local function startForStudioTests(options: {
 		or (
 			string.sub(rawArgs, 1, 6) ~= "todo7:"
 			and string.sub(rawArgs, 1, 16) ~= "todo9:inventory:"
+			and string.sub(rawArgs, 1, 7) ~= "todo10:"
 		)
 	then
 		error("ROUND_STUDIO_DEBUG_INJECTION_DENIED")

@@ -7,6 +7,7 @@ local craftTests = require(script.Parent.InventoryCraftMatrix)
 local craftEdgeTests = require(script.Parent.InventoryCraftEdgeMatrix)
 local cleanupTests = require(script.Parent.InventoryCleanupMatrix)
 local lifecycleTests = require(script.Parent.InventoryLifecycleMatrix)
+local characterizationTests = require(script.Parent.InventoryCraftCharacterization)
 
 -- Machine-consumed completeness IDs. Each ID is executed by a table/property row in a child module.
 local coverage = table.freeze({
@@ -67,6 +68,7 @@ for _, group in
 		craftEdgeTests,
 		cleanupTests,
 		lifecycleTests,
+		characterizationTests,
 	}
 do
 	for _, testCase in group do

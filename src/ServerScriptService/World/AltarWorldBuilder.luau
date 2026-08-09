@@ -98,6 +98,7 @@ function AltarWorldBuilder.build(parent: Instance)
 		cframe = cylinderCFrame(Vector3.new(0, 0.5, 0)),
 		color = Color3.fromRGB(102, 108, 122),
 		material = Enum.Material.Marble,
+		canCollide = false,
 		metadata = {
 			stableId = "ALTAR-PLATFORM",
 			spatialKind = "AltarPlatform",

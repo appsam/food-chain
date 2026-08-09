@@ -1,0 +1,362 @@
+--!strict
+
+local CollectionService = game:GetService("CollectionService")
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local RunService = game:GetService("RunService")
+local Workspace = game:GetService("Workspace")
+
+local Crafting = require(ReplicatedStorage.Shared.Config.Crafting)
+local CraftingModel = require(ReplicatedStorage.Shared.Crafting.CraftingModel)
+local InventoryModel = require(ReplicatedStorage.Shared.Inventory.InventoryModel)
+local RemoteContract = require(ReplicatedStorage.Shared.Net.RemoteContract)
+local InventoryService = require(script.Parent.InventoryService)
+local RoundService = require(script.Parent.RoundService)
+local AltarWorldQuery = require(script.Parent.Parent.World.AltarWorldQuery)
+
+type Harness = CraftingModel.Harness
+type InventoryModelHarness = InventoryModel.Harness
+type Runtime = {
+	model: Harness,
+	inventory: InventoryModelHarness,
+	requestRemote: RemoteEvent,
+	resultRemote: RemoteEvent,
+	cancelRemote: RemoteEvent,
+	choiceRemote: RemoteEvent,
+	connections: { RBXScriptConnection },
+	roundDisconnect: (() -> ())?,
+	roundId: number,
+	phase1StartedAt: number?,
+	lastTick: number,
+	voidDebounce: { [number]: boolean },
+}
+
+local CraftingService = {}
+local activeRuntime: Runtime? = nil
+local REQUEST_REMOTE = "FoodChainCraftRequest"
+local RESULT_REMOTE = "FoodChainCraftResult"
+local CANCEL_REMOTE = "FoodChainCraftCancel"
+local CHOICE_REMOTE = "FoodChainCraftChoice"
+local FACE_RANGE = 14
+
+local function now(): number
+	return Workspace:GetServerTimeNow()
+end
+
+local function ownedRemote(name: string): RemoteEvent
+	local existing = ReplicatedStorage:FindFirstChild(name)
+	if existing ~= nil then
+		if not existing:IsA("RemoteEvent") then
+			error(`CRAFT_REMOTE_INVALID:{name}`)
+		end
+		return existing
+	end
+	local remote = Instance.new("RemoteEvent")
+	remote.Name = name
+	remote.Parent = ReplicatedStorage
+	return remote
+end
+
+local function localTick(runtime: Runtime): number
+	local started = runtime.phase1StartedAt
+	if started == nil then
+		return -1
+	end
+	return math.max(0, math.floor((now() - started) * Crafting.TickRate + 0.000001))
+end
+
+local function facePart(faceId: number): BasePart?
+	local root = AltarWorldQuery.root()
+	return if root == nil then nil else AltarWorldQuery.face(root, faceId)
+end
+
+local function inRange(player: Player, faceId: number): boolean
+	local character = player.Character
+	local root = if character then character:FindFirstChild("HumanoidRootPart") else nil
+	local face = facePart(faceId)
+	return root ~= nil
+		and root:IsA("BasePart")
+		and face ~= nil
+		and (root.Position - face.Position).Magnitude <= FACE_RANGE
+end
+
+local function emit(runtime: Runtime, player: Player, result: { [string]: any })
+	runtime.resultRemote:FireClient(player, result)
+	ReplicatedStorage:SetAttribute(
+		"FoodChainCraftBoundaryCalls",
+		(ReplicatedStorage:GetAttribute("FoodChainCraftBoundaryCalls") or 0) + 1
+	)
+end
+
+local function handleRequest(runtime: Runtime, player: Player, raw: unknown)
+	local decoded = RemoteContract.decodeCraftRequest(raw)
+	if not decoded.ok or type(decoded.value) ~= "table" then
+		emit(runtime, player, { ok = false, reason = decoded.reason or "CRAFT_DECODE_FAILED" })
+		return
+	end
+	local value = decoded.value :: { [string]: any }
+	local tick = localTick(runtime)
+	if tick < 0 then
+		emit(runtime, player, { ok = false, reason = "CRAFT_PHASE_LOCKED" })
+		return
+	end
+	local result = runtime.model.start({
+		userId = player.UserId,
+		roundId = runtime.roundId,
+		faceId = value.faceId,
+		recipeId = value.recipeId,
+		slotA = value.slotA,
+		slotB = value.slotB,
+		slotAVersion = value.slotAVersion,
+		slotBVersion = value.slotBVersion,
+		sequence = value.sequence,
+		nonce = `remote:{runtime.roundId}:{player.UserId}:{value.sequence}`,
+		localTick = tick,
+		inRange = inRange(player, value.faceId),
+	})
+	emit(runtime, player, result :: any)
+end
+
+local function handleChoice(runtime: Runtime, player: Player, raw: unknown)
+	local decoded = RemoteContract.decodeCraftChoiceRequest(raw)
+	if not decoded.ok or type(decoded.value) ~= "table" then
+		emit(
+			runtime,
+			player,
+			{ ok = false, reason = decoded.reason or "CRAFT_CHOICE_DECODE_FAILED" }
+		)
+		return
+	end
+	local value = decoded.value :: { [string]: any }
+	local inventory = runtime.inventory
+	if inventory == nil then
+		emit(runtime, player, { ok = false, reason = "CRAFT_INVENTORY_SERVICE_NOT_ACTIVE" })
+		return
+	end
+	emit(
+		runtime,
+		player,
+		inventory.choosePending(
+			player.UserId,
+			value.choice,
+			`remote-choice:{runtime.roundId}:{player.UserId}:{value.sequence}`,
+			now()
+		) :: any
+	)
+end
+
+local function nearestSafeAnchor(position: Vector3): BasePart?
+	local selected: BasePart? = nil
+	local selectedDistance = math.huge
+	for _, instance in CollectionService:GetTagged("SectorSafeAnchor") do
+		if instance:IsA("BasePart") then
+			local distance = (instance.Position - position).Magnitude
+			if distance < selectedDistance then
+				selected = instance
+				selectedDistance = distance
+			end
+		end
+	end
+	return selected
+end
+
+local function voidContact(runtime: Runtime, player: Player): CraftingModel.Result
+	if runtime.voidDebounce[player.UserId] then
+		return { ok = false, reason = "VOID_RELOCATION_ALREADY_PENDING" }
+	end
+	runtime.voidDebounce[player.UserId] = true
+	local tick = localTick(runtime)
+	local character = player.Character
+	local root = if character then character:FindFirstChild("HumanoidRootPart") else nil
+	local anchor = if root and root:IsA("BasePart") then nearestSafeAnchor(root.Position) else nil
+	local cooldown = player:GetAttribute("FoodChainCooldownDeadline")
+	local result = runtime.model.voidContact(
+		player.UserId,
+		tick,
+		if type(cooldown) == "number" then cooldown else 0
+	)
+	if not result.ok then
+		runtime.voidDebounce[player.UserId] = nil
+		return result
+	end
+	task.delay(1, function()
+		if activeRuntime ~= runtime then
+			return
+		end
+		local currentCharacter = player.Character
+		local currentRoot = if currentCharacter
+			then currentCharacter:FindFirstChild("HumanoidRootPart")
+			else nil
+		if
+			player.Parent == Players
+			and currentRoot ~= nil
+			and currentRoot:IsA("BasePart")
+			and anchor ~= nil
+		then
+			currentRoot.CFrame = anchor.CFrame + Vector3.new(0, 4, 0)
+		end
+		runtime.voidDebounce[player.UserId] = nil
+	end)
+	return result
+end
+
+local function start()
+	if activeRuntime ~= nil then
+		return
+	end
+	local inventory = InventoryService.getActiveHarness()
+	if inventory == nil then
+		error("CRAFT_INVENTORY_SERVICE_NOT_ACTIVE")
+	end
+	local requestRemote = ownedRemote(REQUEST_REMOTE)
+	local resultRemote = ownedRemote(RESULT_REMOTE)
+	local cancelRemote = ownedRemote(CANCEL_REMOTE)
+	local choiceRemote = ownedRemote(CHOICE_REMOTE)
+	local runtime: Runtime = {
+		model = CraftingModel.new(inventory),
+		inventory = inventory,
+		requestRemote = requestRemote,
+		resultRemote = resultRemote,
+		cancelRemote = cancelRemote,
+		choiceRemote = choiceRemote,
+		connections = {},
+		roundDisconnect = nil,
+		roundId = 0,
+		phase1StartedAt = nil,
+		lastTick = 0,
+		voidDebounce = {},
+	}
+	activeRuntime = runtime
+	table.insert(
+		runtime.connections,
+		choiceRemote.OnServerEvent:Connect(function(player: Player, raw: unknown)
+			if activeRuntime == runtime then
+				handleChoice(runtime, player, raw)
+			end
+		end)
+	)
+	table.insert(
+		runtime.connections,
+		requestRemote.OnServerEvent:Connect(function(player: Player, raw: unknown)
+			if activeRuntime == runtime then
+				handleRequest(runtime, player, raw)
+			end
+		end)
+	)
+	table.insert(
+		runtime.connections,
+		cancelRemote.OnServerEvent:Connect(function(player: Player)
+			if activeRuntime == runtime then
+				emit(
+					runtime,
+					player,
+					runtime.model.cancel(player.UserId, "EXPLICIT_CANCEL", localTick(runtime)) :: any
+				)
+			end
+		end)
+	)
+	table.insert(
+		runtime.connections,
+		Players.PlayerRemoving:Connect(function(player: Player)
+			if activeRuntime == runtime then
+				runtime.model.disconnect(player.UserId, localTick(runtime))
+			end
+		end)
+	)
+	for _, killPlane in CollectionService:GetTagged("KillPlane") do
+		if killPlane:IsA("BasePart") then
+			table.insert(
+				runtime.connections,
+				killPlane.Touched:Connect(function(part: BasePart)
+					local character = part:FindFirstAncestorOfClass("Model")
+					local player = if character
+						then Players:GetPlayerFromCharacter(character)
+						else nil
+					if player ~= nil and runtime.phase1StartedAt ~= nil then
+						voidContact(runtime, player)
+					end
+				end)
+			)
+		end
+	end
+	runtime.roundDisconnect = RoundService.observe(function(snapshot)
+		if activeRuntime ~= runtime then
+			return
+		end
+		if snapshot.phase == "Phase1Opening" and snapshot.roundId ~= runtime.roundId then
+			runtime.roundId = snapshot.roundId
+			local startedAt = snapshot.phaseStartedAt or now()
+			runtime.phase1StartedAt = startedAt
+			runtime.model.beginRound(snapshot.roundId, snapshot.activeRosterUserIds, startedAt)
+		elseif snapshot.phase == "Transition" then
+			runtime.model.transition(localTick(runtime))
+		elseif snapshot.phase == "WAITING_FOR_6" or snapshot.phase == "Results" then
+			runtime.model.setPhase(snapshot.phase, localTick(runtime))
+			runtime.phase1StartedAt = nil
+		else
+			runtime.model.setPhase(snapshot.phase, localTick(runtime))
+		end
+	end)
+	table.insert(
+		runtime.connections,
+		RunService.Heartbeat:Connect(function()
+			if activeRuntime == runtime and runtime.phase1StartedAt ~= nil then
+				local tick = localTick(runtime)
+				if tick > runtime.lastTick then
+					runtime.lastTick = tick
+					runtime.model.step(tick)
+				end
+				for userId, channel in runtime.model.snapshot().channels do
+					local player = Players:GetPlayerByUserId(userId)
+					if player == nil then
+						runtime.model.disconnect(userId, tick)
+					elseif not inRange(player, channel.faceId) then
+						runtime.model.rangeExit(userId, tick)
+					end
+				end
+			end
+		end)
+	)
+	ReplicatedStorage:SetAttribute("FoodChainCraftBoundaryCalls", 0)
+end
+
+local function stop()
+	local runtime = activeRuntime
+	activeRuntime = nil
+	if runtime == nil then
+		return
+	end
+	for _, connection in runtime.connections do
+		connection:Disconnect()
+	end
+	if runtime.roundDisconnect ~= nil then
+		runtime.roundDisconnect()
+	end
+end
+
+local function notifyHostileDisplacement(player: Player, playerCreated: boolean)
+	local runtime = activeRuntime
+	if runtime == nil or player.Parent ~= Players then
+		return { ok = false, reason = "CRAFT_SERVICE_NOT_ACTIVE" }
+	end
+	return runtime.model.hostileDisplacement(player.UserId, localTick(runtime), playerCreated)
+end
+
+local function notifyVoidContact(player: Player)
+	local runtime = activeRuntime
+	if runtime == nil or player.Parent ~= Players then
+		return { ok = false, reason = "CRAFT_SERVICE_NOT_ACTIVE" }
+	end
+	return voidContact(runtime, player)
+end
+
+CraftingService.start = start
+CraftingService.stop = stop
+CraftingService.newHarness = CraftingModel.new
+CraftingService.notifyHostileDisplacement = notifyHostileDisplacement
+CraftingService.notifyVoidContact = notifyVoidContact
+CraftingService.getActiveHarness = function(): Harness?
+	return if activeRuntime then activeRuntime.model else nil
+end
+
+return table.freeze(CraftingService)

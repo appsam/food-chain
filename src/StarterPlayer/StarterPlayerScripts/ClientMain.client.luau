@@ -10,6 +10,7 @@ local appFolder = playerGui:WaitForChild("App")
 local AppController = require(appFolder:WaitForChild("AppController"))
 local PreviewState = require(appFolder:WaitForChild("PreviewState"))
 local InputController = require(script.Parent.Controllers.InputController)
+local CraftingController = require(script.Parent.Controllers.CraftingController)
 
 local camera = workspace.CurrentCamera
 while camera == nil do
@@ -47,6 +48,20 @@ local function currentPhase(): string
 end
 
 InputController.start(remoteInstance, currentPhase())
+local craftRemote = ReplicatedStorage:WaitForChild("FoodChainCraftRequest", 30)
+local craftCancelRemote = ReplicatedStorage:WaitForChild("FoodChainCraftCancel", 30)
+local craftChoiceRemote = ReplicatedStorage:WaitForChild("FoodChainCraftChoice", 30)
+if
+	craftRemote == nil
+	or not craftRemote:IsA("RemoteEvent")
+	or craftCancelRemote == nil
+	or not craftCancelRemote:IsA("RemoteEvent")
+	or craftChoiceRemote == nil
+	or not craftChoiceRemote:IsA("RemoteEvent")
+then
+	error("CRAFT_REMOTE_MISSING")
+end
+CraftingController.start(craftRemote, craftCancelRemote, craftChoiceRemote)
 InputController.transition(currentPhase())
 local viewportConnection = camera:GetPropertyChangedSignal("ViewportSize"):Connect(function()
 	mountForViewport()
@@ -66,5 +81,6 @@ script.Destroying:Once(function()
 	phaseConnection:Disconnect()
 	characterConnection:Disconnect()
 	InputController.stop()
+	CraftingController.stop()
 	AppController.unmount()
 end)

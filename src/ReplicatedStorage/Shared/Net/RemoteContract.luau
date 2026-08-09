@@ -16,6 +16,7 @@ local RECIPE_IDS = table.freeze({
 	Stalker = true,
 	Swift = true,
 })
+local CRAFT_CHOICES = table.freeze({ Active1 = true, Active2 = true, New = true })
 local STOCK_SKUS = table.freeze({
 	SealCharmStock1 = true,
 	ThiefGloveStock1 = true,
@@ -245,7 +246,7 @@ function RemoteContract.decodeCraftRequest(raw: unknown): DecodeResult
 	end
 	local decoded: { [string]: unknown } = { recipeId = recipeId }
 	for _, descriptor in ipairs({
-		{ "faceId", 1, 6 },
+		{ "faceId", 1, 4 },
 		{ "slotA", 1, 6 },
 		{ "slotB", 1, 6 },
 		{ "slotAVersion", 0, 2147483647 },
@@ -267,6 +268,26 @@ function RemoteContract.decodeCraftRequest(raw: unknown): DecodeResult
 		return reject("CRAFT_SLOTS_NOT_DISTINCT")
 	end
 	return accept(decoded)
+end
+
+function RemoteContract.decodeCraftChoiceRequest(raw: unknown): DecodeResult
+	local request, shapeReason = requestTable(raw, { choice = true, sequence = true })
+	if request == nil then
+		return reject(shapeReason :: string)
+	end
+	local choiceRaw, missing = required(request, "choice")
+	local choice, reason = knownString(choiceRaw, "choice", CRAFT_CHOICES)
+	if missing or reason then
+		return reject((missing or reason) :: string)
+	end
+	local sequenceRaw
+	sequenceRaw, missing = required(request, "sequence")
+	local sequence
+	sequence, reason = integerInRange(sequenceRaw, "sequence", 1, 2147483647)
+	if missing or reason then
+		return reject((missing or reason) :: string)
+	end
+	return accept({ choice = choice, sequence = sequence })
 end
 
 function RemoteContract.decodeStockPurchaseRequest(raw: unknown): DecodeResult

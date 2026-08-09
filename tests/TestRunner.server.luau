@@ -24,6 +24,7 @@ if
 		and string.sub(rawArgs, 1, 6) ~= "todo6:"
 		and string.sub(rawArgs, 1, 6) ~= "todo7:"
 		and string.sub(rawArgs, 1, 6) ~= "todo9:"
+		and string.sub(rawArgs, 1, 7) ~= "todo10:"
 	)
 then
 	return
@@ -36,6 +37,7 @@ local seed = tonumber(parts[4])
 local requestedTest = parts[5]
 local nonStudioRoundMatrix = requestedSuite == "round" and requestedTest == "nonstudio"
 local nonStudioSpawnMatrix = requestedSuite == "spawn" and requestedTest == "nonstudio"
+local nonStudioCraftingMatrix = requestedSuite == "crafting" and requestedTest == "nonstudio"
 
 local function selectedByNonStudioMatrix(testName: string): boolean
 	if nonStudioRoundMatrix then
@@ -44,6 +46,8 @@ local function selectedByNonStudioMatrix(testName: string): boolean
 	elseif nonStudioSpawnMatrix then
 		return testName ~= "studio-six-client-supply-happy"
 			and testName ~= "studio-six-client-exhausted-socket-failure"
+	elseif nonStudioCraftingMatrix then
+		return testName ~= "studio-four-client-production-crafting-boundary"
 	end
 	return false
 end
@@ -87,6 +91,7 @@ local suiteModules = {
 	{ name = "round", parent = "Round", module = "RoundSuite" },
 	{ name = "spawn", parent = "Spawn", module = "SpawnSuite" },
 	{ name = "inventory", parent = "Inventory", module = "InventorySuite" },
+	{ name = "crafting", parent = "Inventory", module = "CraftingSuite" },
 }
 
 local results: { unknown } = {}

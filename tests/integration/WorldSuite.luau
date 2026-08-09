@@ -37,6 +37,7 @@ type Validator = {
 	validateContract: (unknown) -> ContractReport,
 }
 type Builder = { rebuild: () -> Instance }
+type AltarQuery = { face: (Instance, number) -> BasePart? }
 type Traversal = { run: (Instance) -> { count: number, names: { string } } }
 type GeometryProbe = { run: (Instance, Validator) -> unknown }
 type AdversarialHarness = {
@@ -76,6 +77,10 @@ end
 
 local function validator(): Validator
 	return require(worldModule("WorldValidator")) :: Validator
+end
+
+local function altarQuery(): AltarQuery
+	return require(worldModule("AltarWorldQuery")) :: AltarQuery
 end
 
 local function traversalHarness(): Traversal
@@ -173,6 +178,26 @@ local tests = {
 				secondFingerprint = secondReport.fingerprint,
 				ownedRoots = secondReport.counts.ownedRoots,
 			}
+		end,
+	},
+	{
+		name = "rebuilt-world-resolves-all-altar-faces-by-authoritative-metadata",
+		class = "happy",
+		run = function(_seed: number): unknown
+			local builder = require(worldModule("WorldBuilder")) :: Builder
+			local root = builder.rebuild()
+			local resolved = {}
+			for faceIndex = 1, 4 do
+				local face = altarQuery().face(root, faceIndex)
+				if face == nil then
+					error(`ALTAR_FACE_METADATA_RESOLUTION_FAILED:{faceIndex}`)
+				end
+				expectEqual(face:IsDescendantOf(root), true, `face {faceIndex} world ownership`)
+				expectEqual(face:GetAttribute("SpatialKind"), "AltarFace", `face {faceIndex} kind`)
+				expectEqual(face:GetAttribute("FaceIndex"), faceIndex, `face {faceIndex} index`)
+				table.insert(resolved, face:GetAttribute("StableId"))
+			end
+			return { resolved = resolved, count = #resolved }
 		end,
 	},
 	{

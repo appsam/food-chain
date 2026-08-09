@@ -436,6 +436,10 @@ local function getActiveHarnessForStudioTests(): Harness?
 	return if activeRuntime == nil then nil else activeRuntime.model
 end
 
+local function getActiveHarness(): Harness?
+	return if activeRuntime == nil then nil else activeRuntime.model
+end
+
 local function getStudioTraceForStudioTests(): { StudioTrace }
 	if not studioAccessAllowed() then
 		error("INVENTORY_STUDIO_ACCESS_DENIED")
@@ -455,6 +459,7 @@ InventoryService.start = start
 InventoryService.stop = stop
 InventoryService.confirmReplacement = confirmReplacement
 InventoryService.getActiveHarnessForStudioTests = getActiveHarnessForStudioTests
+InventoryService.getActiveHarness = getActiveHarness
 InventoryService.getStudioTraceForStudioTests = getStudioTraceForStudioTests
 InventoryService.clearStudioTraceForStudioTests = clearStudioTraceForStudioTests
 

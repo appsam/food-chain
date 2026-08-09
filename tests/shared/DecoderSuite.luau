@@ -15,6 +15,7 @@ local Contract = require(moduleScript) :: {
 	decodeActionRequest: Decoder,
 	decodePickupReplaceRequest: Decoder,
 	decodeCraftRequest: Decoder,
+	decodeCraftChoiceRequest: Decoder,
 	decodeStockPurchaseRequest: Decoder,
 }
 
@@ -56,6 +57,10 @@ end
 
 local function stock(): { [string]: unknown }
 	return { sku = "SealCharmStock1", sequence = 4 }
+end
+
+local function craftChoice(): { [string]: unknown }
+	return { choice = "Active1", sequence = 4 }
 end
 
 local function expectSuccess(result: DecodeResult, label: string)
@@ -108,8 +113,9 @@ local tests = {
 			expectSuccess(Contract.decodeActionRequest(action()), "action")
 			expectSuccess(Contract.decodePickupReplaceRequest(pickup()), "pickup")
 			expectSuccess(Contract.decodeCraftRequest(craft()), "craft")
+			expectSuccess(Contract.decodeCraftChoiceRequest(craftChoice()), "craft choice")
 			expectSuccess(Contract.decodeStockPurchaseRequest(stock()), "stock")
-			return { decoders = 4, valid = 4 }
+			return { decoders = 5, valid = 5 }
 		end,
 	},
 	{
@@ -310,6 +316,11 @@ local tests = {
 					reason = "FIELD_OUT_OF_RANGE:faceId",
 				},
 				{
+					name = "face-five",
+					value = copyWith(craft(), "faceId", 5),
+					reason = "FIELD_OUT_OF_RANGE:faceId",
+				},
+				{
 					name = "same-slot",
 					value = copyWith(craft(), "slotB", 1),
 					reason = "CRAFT_SLOTS_NOT_DISTINCT",
@@ -339,7 +350,20 @@ local tests = {
 					reason = "FIELD_OUT_OF_RANGE:sequence",
 				},
 			})
-			return { craft = craftResult, stock = stockResult }
+			local choiceResult = rejectAll(Contract.decodeCraftChoiceRequest, {
+				{ name = "missing", value = {}, reason = "MISSING_FIELD:choice" },
+				{
+					name = "unknown-choice",
+					value = copyWith(craftChoice(), "choice", "Refund"),
+					reason = "FIELD_UNKNOWN_ID:choice",
+				},
+				{
+					name = "nan-sequence",
+					value = copyWith(craftChoice(), "sequence", 0 / 0),
+					reason = "FIELD_NOT_FINITE:sequence",
+				},
+			})
+			return { craft = craftResult, choice = choiceResult, stock = stockResult }
 		end,
 	},
 }
