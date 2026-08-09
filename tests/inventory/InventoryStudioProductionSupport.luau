@@ -119,14 +119,23 @@ local function startRound(seed: number)
 end
 
 local function createCommandRemote(): (RemoteEvent, { [string]: number }, RBXScriptConnection)
-	local old = ReplicatedStorage:FindFirstChild("FoodChainTodo9InventoryClientCommand")
-	if old ~= nil then
-		old:Destroy()
+	local existing = ReplicatedStorage:FindFirstChild("FoodChainTodo9InventoryClientCommand")
+	local remote: RemoteEvent
+	if
+		existing ~= nil
+		and existing:IsA("RemoteEvent")
+		and existing:GetAttribute("OwnedBy") == "Todo9InventoryProductionTest"
+	then
+		remote = existing
+	else
+		if existing ~= nil then
+			existing:Destroy()
+		end
+		remote = Instance.new("RemoteEvent")
+		remote.Name = "FoodChainTodo9InventoryClientCommand"
+		remote:SetAttribute("OwnedBy", "Todo9InventoryProductionTest")
+		remote.Parent = ReplicatedStorage
 	end
-	local remote = Instance.new("RemoteEvent")
-	remote.Name = "FoodChainTodo9InventoryClientCommand"
-	remote:SetAttribute("OwnedBy", "Todo9InventoryProductionTest")
-	remote.Parent = ReplicatedStorage
 	local acknowledgements: { [string]: number } = {}
 	local connection = remote.OnServerEvent:Connect(function(player: Player, verb, traceId, userId)
 		if verb == "sent" and type(traceId) == "string" and userId == player.UserId then

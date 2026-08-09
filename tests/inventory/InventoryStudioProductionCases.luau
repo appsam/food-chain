@@ -233,7 +233,6 @@ local tests = {
 				return folder ~= nil and folder:FindFirstChild(expiringDrop.pickupId) == nil
 			end)
 			connection:Disconnect()
-			remote:Destroy()
 			Support.RoundService.stop()
 			return {
 				runtime = "real Roblox Studio two-client",
