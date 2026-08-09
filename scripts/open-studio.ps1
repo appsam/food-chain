@@ -33,7 +33,8 @@ if ($binding.placeSha256 -cne $placeHash) { throw "OPEN_STUDIO_BAD_PLACE_SHA: ex
 if ($binding.commitSha -cne $Commit) { throw "OPEN_STUDIO_STALE_BINDING: requested=$Commit bound=$($binding.commitSha)" }
 if ($binding.lane -cne $Lane) { throw "OPEN_STUDIO_BOUND_LANE_MISMATCH: requested=$Lane bound=$($binding.lane)" }
 
-$studioPath = Get-FoodChainStudioExecutable
+$localLaunch = Get-FoodChainLocalPlaceLaunch -Place $expectedPlace
+$studioPath = $localLaunch.executable
 $result = [ordered]@{
     schemaVersion = 1
     status = "PASS"
@@ -43,12 +44,12 @@ $result = [ordered]@{
     commitSha = $Commit
     lane = $Lane
     studioExecutable = $studioPath
-    launchCommand = @($studioPath, "--task", "EditFile", "--localPlaceFile", $expectedPlace)
+    launchCommand = @($studioPath) + @($localLaunch.arguments)
     processId = $null
     capturedAt = [DateTimeOffset]::Now.ToString("o")
 }
 if (-not $ValidateOnly) {
-    $process = Start-Process -FilePath $studioPath -ArgumentList @("--task", "EditFile", "--localPlaceFile", $expectedPlace) -PassThru
+    $process = Start-Process -FilePath $studioPath -ArgumentList $localLaunch.arguments -PassThru
     Start-Sleep -Milliseconds 750
     if ($process.HasExited) { throw "OPEN_STUDIO_PROCESS_EXITED: pid=$($process.Id) exit=$($process.ExitCode)" }
     $result.processId = $process.Id

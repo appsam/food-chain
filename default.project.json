@@ -52,6 +52,9 @@
         "Spawn": {
           "$path": "tests/spawn"
         },
+        "Inventory": {
+          "$path": "tests/inventory"
+        },
         "Support": {
           "$path": "tests/support"
         }

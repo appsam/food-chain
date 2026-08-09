@@ -43,6 +43,11 @@ return table.freeze({
 		PickupTag = "IngredientPickup",
 		AuthoredRiskAttribute = "AuthoredRiskSocket",
 	}),
-	Offer = table.freeze({ DurationTicks = 480, OwnerTicks = 180, LifetimeTicks = 1200 }),
+	Offer = table.freeze({
+		DurationTicks = 480,
+		OwnerTicks = 180,
+		LifetimeTicks = 1200,
+		PendingChoiceTicks = 600,
+	}),
 	getSpawnTarget = getSpawnTarget,
 })

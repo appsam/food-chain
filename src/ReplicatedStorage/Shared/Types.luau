@@ -44,6 +44,17 @@ export type PlayerRoundState =
 	| "DisconnectedRoster"
 	| "Waiting"
 
+export type RawItemState =
+	"Pending"
+	| "World"
+	| "Bag"
+	| "ReservedForCraft"
+	| "Consumed"
+	| "Relocating"
+export type ActiveSlotId = number
+export type RawSlotId = number
+export type PendingChoice = "Active1" | "Active2" | "New"
+
 export type RoundSnapshot = {
 	phase: GlobalPhase,
 	roundId: number,

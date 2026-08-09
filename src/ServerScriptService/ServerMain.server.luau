@@ -6,10 +6,12 @@ type WorldBuilder = { rebuild: () -> Instance }
 type InputService = { start: () -> RemoteEvent }
 type RoundService = { start: () -> () }
 type SpawnService = { start: () -> () }
+type InventoryService = { start: () -> () }
 
 local startupOrder: { string } = {
 	"Services",
 	"World",
+	"Inventory",
 	"Spawn",
 }
 
@@ -36,6 +38,18 @@ local function startBoundary(boundary: string): ()
 			error("INPUT_SERVICE_EXPORT_INVALID")
 		end
 		local service: InputService = loaded
+		service.start()
+	elseif boundary == "Inventory" then
+		local servicesFolder = ServerScriptService:WaitForChild("Services")
+		local moduleScript = servicesFolder:WaitForChild("InventoryService")
+		if not moduleScript:IsA("ModuleScript") then
+			error("INVENTORY_SERVICE_MODULE_INVALID")
+		end
+		local loaded = require(moduleScript)
+		if type(loaded) ~= "table" or type(loaded.start) ~= "function" then
+			error("INVENTORY_SERVICE_EXPORT_INVALID")
+		end
+		local service: InventoryService = loaded
 		service.start()
 	elseif boundary == "World" then
 		local worldFolder = ServerScriptService:WaitForChild("World")

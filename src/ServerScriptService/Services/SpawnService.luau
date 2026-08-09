@@ -9,6 +9,7 @@ local StudioTestService = game:GetService("StudioTestService")
 local Workspace = game:GetService("Workspace")
 
 local Items = require(ReplicatedStorage.Shared.Config.Items)
+local InventoryModel = require(ReplicatedStorage.Shared.Inventory.InventoryModel)
 local SpawnModel = require(ReplicatedStorage.Shared.Loot.SpawnModel)
 local Types = require(ReplicatedStorage.Shared.Types)
 local WorldConfig = require(ServerScriptService.World.WorldConfig)
@@ -23,11 +24,15 @@ type PickupView = SpawnModel.PickupView
 type Socket = SpawnModel.Socket
 type PlayerPosition = SpawnModel.PlayerPosition
 export type ClaimObserver = (IngredientGrantRequest, IngredientClaimReceipt) -> ()
+export type InventoryPickupHandler = (Player, string, number, number, Types.IngredientId) -> ()
+export type InventoryDropHandler = (Player, string, number) -> ()
+type InventoryDrop = InventoryModel.DropView
 
 type Runtime = {
 	model: Harness,
 	folder: Folder,
 	pickupsById: { [string]: Part },
+	inventoryDropsById: { [string]: Part },
 	heartbeat: RBXScriptConnection?,
 	roundDisconnect: (() -> ())?,
 	compassConnection: RBXScriptConnection?,
@@ -39,6 +44,8 @@ local SpawnService = {}
 local activeRuntime: Runtime? = nil
 local claimObservers: { [number]: ClaimObserver } = {}
 local nextClaimObserverId = 0
+local inventoryPickupHandler: InventoryPickupHandler? = nil
+local inventoryDropHandler: InventoryDropHandler? = nil
 
 local COMPASS_REQUEST_REMOTE_NAME = "FoodChainCompassRequest"
 local COMPASS_PING_REMOTE_NAME = "FoodChainCompassPing"
@@ -125,6 +132,7 @@ local function setPickupAttributes(part: Part, pickup: PickupView)
 	part:SetAttribute("SpawnState", "Active")
 	part:SetAttribute("PickupId", pickup.id)
 	part:SetAttribute("PickupGeneration", pickup.generation)
+	part:SetAttribute("PickupVersion", pickup.generation)
 	part:SetAttribute("IngredientId", pickup.ingredientId)
 	part:SetAttribute("SocketId", pickup.socketId)
 	part:SetAttribute("SectorId", pickup.sectorId)
@@ -169,7 +177,23 @@ local function materializePickup(runtime: Runtime, pickup: PickupView)
 		if position == nil or type(generation) ~= "number" then
 			return
 		end
-		current.model.claim(player.UserId, pickup.id, generation, position, runtimeNow(current))
+		local version = part:GetAttribute("PickupVersion")
+		local ingredient = part:GetAttribute("IngredientId")
+		if
+			inventoryPickupHandler ~= nil
+			and type(version) == "number"
+			and type(ingredient) == "string"
+		then
+			inventoryPickupHandler(
+				player,
+				pickup.id,
+				version,
+				generation,
+				ingredient :: Types.IngredientId
+			)
+		else
+			current.model.claim(player.UserId, pickup.id, generation, position, runtimeNow(current))
+		end
 		updateSupplyAttributes(current)
 	end)
 end
@@ -313,6 +337,7 @@ local function start()
 		model = model,
 		folder = folder,
 		pickupsById = {},
+		inventoryDropsById = {},
 		heartbeat = nil,
 		roundDisconnect = nil,
 		compassConnection = nil,
@@ -419,6 +444,130 @@ local function setSelectedRecipe(player: Player, recipeId: string?): SpawnModel.
 	return runtime.model.setSelectedRecipe(player.UserId, recipeId)
 end
 
+local function setInventoryPickupHandler(handler: InventoryPickupHandler?)
+	inventoryPickupHandler = handler
+end
+
+local function setInventoryDropHandler(handler: InventoryDropHandler?)
+	inventoryDropHandler = handler
+end
+
+local function claimForInventory(
+	player: Player,
+	pickupId: string,
+	generation: number
+): SpawnModel.ClaimResult
+	local runtime = activeRuntime
+	if runtime == nil or player.Parent ~= Players then
+		return { ok = false, reason = "SPAWN_SERVICE_NOT_ACTIVE" }
+	end
+	local position = getCharacterPosition(player)
+	if position == nil then
+		return { ok = false, reason = "CLAIM_POSITION_UNAVAILABLE" }
+	end
+	runtime.model.setPlayers(collectPlayerPositions())
+	local result =
+		runtime.model.claim(player.UserId, pickupId, generation, position, runtimeNow(runtime))
+	updateSupplyAttributes(runtime)
+	return result
+end
+
+local function publishInventoryDrop(player: Player, drop: InventoryDrop)
+	local runtime = activeRuntime
+	if runtime == nil or runtime.inventoryDropsById[drop.pickupId] ~= nil then
+		error("INVENTORY_DROP_PUBLISH_INVALID")
+	end
+	local position = getCharacterPosition(player)
+	if position == nil then
+		error("INVENTORY_DROP_POSITION_UNAVAILABLE")
+	end
+	local part = Instance.new("Part")
+	part.Name = drop.pickupId
+	part.Shape = Enum.PartType.Ball
+	part.Size = Vector3.new(2.4, 2.4, 2.4)
+	part.Position = position + Vector3.new(0, 2, 0)
+	part.Color = pickupColor(drop.ingredientId)
+	part.Material = Enum.Material.Neon
+	part.Anchored = true
+	part.CanCollide = false
+	part.CanTouch = false
+	part.CanQuery = true
+	part:SetAttribute("OwnedBy", "FoodChainSpawnService")
+	part:SetAttribute("SpawnState", drop.state)
+	part:SetAttribute("PickupId", drop.pickupId)
+	part:SetAttribute("PickupVersion", drop.pickupVersion)
+	part:SetAttribute("PickupGeneration", drop.pickupGeneration)
+	part:SetAttribute("IngredientId", drop.ingredientId)
+	part:SetAttribute("ReservedUserId", drop.reservedUserId)
+	part:SetAttribute("ReservedUntil", drop.reservedUntil)
+	part:SetAttribute("ExpiresAt", drop.expiresAt)
+	local prompt = Instance.new("ProximityPrompt")
+	prompt.Name = "ServerDropClaimPrompt"
+	prompt.ActionText = "Collect"
+	prompt.ObjectText = drop.ingredientId
+	prompt.MaxActivationDistance = Items.Spawn.ClaimDistance
+	prompt.RequiresLineOfSight = true
+	prompt.HoldDuration = 0
+	prompt.Parent = part
+	part.Parent = runtime.folder
+	runtime.inventoryDropsById[drop.pickupId] = part
+	prompt.Triggered:Connect(function(triggeringPlayer: Player)
+		local current = activeRuntime
+		if current == runtime and part.Parent ~= nil and inventoryDropHandler ~= nil then
+			inventoryDropHandler(triggeringPlayer, drop.pickupId, drop.pickupGeneration)
+		end
+	end)
+end
+
+local function removeInventoryDrop(pickupId: string)
+	local runtime = activeRuntime
+	if runtime == nil then
+		return
+	end
+	local part = runtime.inventoryDropsById[pickupId]
+	runtime.inventoryDropsById[pickupId] = nil
+	if part ~= nil and part.Parent ~= nil then
+		part:Destroy()
+	end
+end
+
+local function clearInventoryDrops()
+	local runtime = activeRuntime
+	if runtime == nil then
+		return
+	end
+	for pickupId in table.clone(runtime.inventoryDropsById) do
+		removeInventoryDrop(pickupId)
+	end
+end
+
+local function clearInventoryDropsForOwner(userId: number)
+	local runtime = activeRuntime
+	if runtime == nil then
+		return
+	end
+	for pickupId, part in table.clone(runtime.inventoryDropsById) do
+		if part:GetAttribute("ReservedUserId") == userId then
+			removeInventoryDrop(pickupId)
+		end
+	end
+end
+
+local function reconcileInventoryDrops(drops: { InventoryDrop })
+	local live: { [string]: boolean } = {}
+	for _, drop in drops do
+		live[drop.pickupId] = true
+	end
+	local runtime = activeRuntime
+	if runtime == nil then
+		return
+	end
+	for pickupId in table.clone(runtime.inventoryDropsById) do
+		if not live[pickupId] then
+			removeInventoryDrop(pickupId)
+		end
+	end
+end
 local function studioAccessAllowed(): boolean
 	local rawArgs: unknown = StudioTestService:GetTestArgs()
 	return RunService:IsStudio()
@@ -493,6 +642,14 @@ SpawnService.start = start
 SpawnService.stop = stop
 SpawnService.observeClaims = observeClaims
 SpawnService.setSelectedRecipe = setSelectedRecipe
+SpawnService.setInventoryPickupHandler = setInventoryPickupHandler
+SpawnService.setInventoryDropHandler = setInventoryDropHandler
+SpawnService.claimForInventory = claimForInventory
+SpawnService.publishInventoryDrop = publishInventoryDrop
+SpawnService.removeInventoryDrop = removeInventoryDrop
+SpawnService.clearInventoryDrops = clearInventoryDrops
+SpawnService.clearInventoryDropsForOwner = clearInventoryDropsForOwner
+SpawnService.reconcileInventoryDrops = reconcileInventoryDrops
 SpawnService.getActiveHarnessForStudioTests = getActiveHarnessForStudioTests
 SpawnService.advanceForStudioTests = advanceForStudioTests
 SpawnService.claimForStudioTests = claimForStudioTests

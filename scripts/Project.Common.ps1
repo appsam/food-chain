@@ -8,13 +8,26 @@ function Get-FoodChainToolPath {
     )
 
     $root = Get-FoodChainRoot
-    $relativePath = switch ($Name) {
-        "rokit" { ".tools\rokit\rokit.exe" }
-        "rojo" { ".tools\bin\rojo.exe" }
-        "stylua" { ".tools\bin\stylua.exe" }
-        "selene" { ".tools\bin\selene.exe" }
+    $relativePath = if ($IsWindows) {
+        switch ($Name) {
+            "rokit" { ".tools\rokit\rokit.exe" }
+            "rojo" { ".tools\bin\rojo.exe" }
+            "stylua" { ".tools\bin\stylua.exe" }
+            "selene" { ".tools\bin\selene.exe" }
+        }
+    } else {
+        switch ($Name) {
+            "rokit" { ".tools/rokit/rokit" }
+            "rojo" { ".tools/bin/rojo" }
+            "stylua" { ".tools/bin/stylua" }
+            "selene" { ".tools/bin/selene" }
+        }
     }
     $path = Assert-FoodChainDescendant -Root $root -Path (Join-Path $root $relativePath) -FailureName "FOOD_CHAIN_TOOL_OUTSIDE_ROOT"
+    if (-not $IsWindows -and $Name -ne "rokit" -and -not (Test-Path -LiteralPath $path -PathType Leaf)) {
+        $rokitPath = Join-Path ([Environment]::GetFolderPath("UserProfile")) ".rokit/bin/$Name"
+        if (Test-Path -LiteralPath $rokitPath -PathType Leaf) { return [IO.Path]::GetFullPath($rokitPath) }
+    }
     if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
         throw "FOOD_CHAIN_TOOL_MISSING: $Name expected at $path; run scripts/bootstrap.ps1 first"
     }
@@ -22,7 +35,9 @@ function Get-FoodChainToolPath {
 }
 
 function Get-FoodChainPowerShellPath {
-    $path = Join-Path $PSHOME "pwsh.exe"
+    $local = Join-Path (Get-FoodChainRoot) $(if ($IsWindows) { ".tools/pwsh/pwsh.exe" } else { ".tools/pwsh/pwsh" })
+    if (Test-Path -LiteralPath $local -PathType Leaf) { return [IO.Path]::GetFullPath($local) }
+    $path = Join-Path $PSHOME $(if ($IsWindows) { "pwsh.exe" } else { "pwsh" })
     if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
         throw "FOOD_CHAIN_POWERSHELL_MISSING: $path"
     }

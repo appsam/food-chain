@@ -212,14 +212,14 @@ function New-McpEnvelope {
 
 $root = Get-FoodChainRoot
 $realLocalAppData = [Environment]::GetEnvironmentVariable("LOCALAPPDATA", "Process")
-$mcpBatch = Join-Path $realLocalAppData "Roblox\mcp.bat"
-$directMcp = Join-Path (Split-Path -Parent (Get-FoodChainStudioExecutable)) "StudioMCP.exe"
-
+$mcpBatch = if ($IsWindows -and $realLocalAppData) { Join-Path $realLocalAppData "Roblox\mcp.bat" } else { $null }
+$directMcpName = if ($IsWindows) { "StudioMCP.exe" } else { "StudioMCP" }
+$directMcp = Join-Path (Split-Path -Parent (Get-FoodChainStudioExecutable)) $directMcpName
 $psi = [Diagnostics.ProcessStartInfo]::new()
 if ($AllowDirectExecutable -and (Test-Path -LiteralPath $directMcp -PathType Leaf)) {
     $psi.FileName = $directMcp
     $launcher = $directMcp
-} elseif (Test-Path -LiteralPath $mcpBatch -PathType Leaf) {
+} elseif ($mcpBatch -and (Test-Path -LiteralPath $mcpBatch -PathType Leaf)) {
     $psi.FileName = $env:ComSpec
     $psi.ArgumentList.Add("/d")
     $psi.ArgumentList.Add("/s")
@@ -227,7 +227,7 @@ if ($AllowDirectExecutable -and (Test-Path -LiteralPath $directMcp -PathType Lea
     $psi.ArgumentList.Add($mcpBatch)
     $launcher = $mcpBatch
 } else {
-    throw "ROBLOX_MCP_LAUNCHER_MISSING: expected $mcpBatch; enable 'Studio as MCP server' in Roblox Studio"
+    throw "ROBLOX_MCP_LAUNCHER_MISSING: expected direct=$directMcp batch=$mcpBatch; enable 'Studio as MCP server' in Roblox Studio"
 }
 $psi.UseShellExecute = $false
 $psi.RedirectStandardInput = $true

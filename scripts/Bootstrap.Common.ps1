@@ -2,10 +2,12 @@ Set-StrictMode -Version Latest
 
 function Get-FoodChainRoot {
     $root = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot ".."))
-    if ($root.TrimEnd("\") -cne "D:\develop\game\roblox") {
-        throw "FOOD_CHAIN_ROOT_MISMATCH: expected D:\develop\game\roblox, got $root"
+    $expected = if ($IsWindows) { "D:\develop\game\roblox" } else { "/Users/hoc/develop/game/roblox" }
+    $trimmed = $root.TrimEnd([IO.Path]::DirectorySeparatorChar, [IO.Path]::AltDirectorySeparatorChar)
+    if ($trimmed -cne $expected) {
+        throw "FOOD_CHAIN_ROOT_MISMATCH: expected $expected, got $root"
     }
-    return $root.TrimEnd("\")
+    return $trimmed
 }
 
 function Get-FoodChainSha256 {
@@ -17,14 +19,25 @@ function Get-FoodChainSha256 {
 }
 
 function Get-FoodChainGit {
-    $git = Get-Command git.exe -ErrorAction SilentlyContinue
+    $gitName = if ($IsWindows) { "git.exe" } else { "git" }
+    $git = Get-Command $gitName -ErrorAction SilentlyContinue
     if ($git) { return $git.Source }
-    $fallback = "D:\Git\cmd\git.exe"
-    if (Test-Path -LiteralPath $fallback -PathType Leaf) { return $fallback }
-    throw "FOOD_CHAIN_GIT_MISSING: git.exe was not found"
+    if ($IsWindows) {
+        $fallback = "D:\Git\cmd\git.exe"
+        if (Test-Path -LiteralPath $fallback -PathType Leaf) { return $fallback }
+    }
+    throw "FOOD_CHAIN_GIT_MISSING: git was not found"
 }
 
 function Get-FoodChainStudioExecutable {
+    if (-not $IsWindows) {
+        $application = "/Applications/RobloxStudio.app/Contents/MacOS/RobloxStudio"
+        if (-not (Test-Path -LiteralPath $application -PathType Leaf)) {
+            throw "FOOD_CHAIN_STUDIO_MISSING: expected $application"
+        }
+        return [IO.Path]::GetFullPath($application)
+    }
+
     $running = @(Get-CimInstance Win32_Process -Filter "Name='RobloxStudioBeta.exe'" -ErrorAction SilentlyContinue |
         Where-Object { $_.ExecutablePath -and (Test-Path -LiteralPath $_.ExecutablePath -PathType Leaf) } |
         Sort-Object ProcessId)
@@ -41,16 +54,34 @@ function Get-FoodChainStudioExecutable {
     return $candidates[0].FullName
 }
 
+function Get-FoodChainLocalPlaceLaunch {
+    param([Parameter(Mandatory)][ValidateNotNullOrEmpty()][string]$Place)
+
+    $root = Get-FoodChainRoot
+    $candidate = if ([IO.Path]::IsPathRooted($Place)) { $Place } else { Join-Path $root $Place }
+    $resolved = Assert-FoodChainDescendant -Root $root -Path $candidate -FailureName "LOCAL_STUDIO_PLACE_OUTSIDE_ROOT"
+    if (-not (Test-Path -LiteralPath $resolved -PathType Leaf)) { throw "LOCAL_STUDIO_PLACE_MISSING: $resolved" }
+    if ([IO.Path]::GetExtension($resolved) -cne ".rbxlx") { throw "LOCAL_STUDIO_PLACE_EXTENSION_INVALID: $resolved" }
+    return [ordered]@{
+        executable = Get-FoodChainStudioExecutable
+        arguments = @("--task", "EditFile", "--localPlaceFile", $resolved)
+        place = $resolved
+        placeSha256 = Get-FoodChainSha256 -Path $resolved
+    }
+}
+
 function Assert-FoodChainDescendant {
     param(
         [Parameter(Mandatory)][string]$Root,
         [Parameter(Mandatory)][string]$Path,
         [Parameter(Mandatory)][string]$FailureName
     )
-    $rootFull = [IO.Path]::GetFullPath($Root).TrimEnd("\") + "\"
+    $separator = [IO.Path]::DirectorySeparatorChar
+    $rootFull = [IO.Path]::GetFullPath($Root).TrimEnd($separator, [IO.Path]::AltDirectorySeparatorChar) + $separator
     $pathFull = [IO.Path]::GetFullPath($Path)
-    if (-not $pathFull.StartsWith($rootFull, [StringComparison]::OrdinalIgnoreCase)) {
-        throw "${FailureName}: path escapes D-local root: $pathFull"
+    $comparison = if ($IsWindows) { [StringComparison]::OrdinalIgnoreCase } else { [StringComparison]::Ordinal }
+    if (-not $pathFull.StartsWith($rootFull, $comparison)) {
+        throw "${FailureName}: path escapes project root: $pathFull"
     }
     return $pathFull
 }
