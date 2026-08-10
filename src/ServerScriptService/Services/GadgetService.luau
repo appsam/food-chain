@@ -40,6 +40,26 @@ type Summary = {
 	placedTriggersObserved: number,
 	zeroDamagePushes: number,
 }
+type UserDiagnostic = {
+	ready: number,
+	start: number,
+	intent: number,
+	result: number,
+	trigger: number,
+	effect: number,
+	expectedIntents: number,
+	rootPosition: string,
+	targetPosition: string,
+	placedPosition: string,
+	lastReason: string,
+}
+type LifecycleDiagnostic = {
+	readyRemoteEvents: number,
+	startRemoteFires: number,
+	requestRemoteEvents: number,
+	resultRemoteFires: number,
+	terminalResultFires: number,
+}
 type Runtime = {
 	model: GadgetModel.Harness,
 	store: any,
@@ -61,6 +81,8 @@ type Runtime = {
 	studioPrepared: boolean,
 	readyUsers: { [number]: boolean },
 	readyCount: number,
+	diagnostics: { [number]: UserDiagnostic },
+	lifecycle: LifecycleDiagnostic,
 }
 
 local GadgetService = {}
@@ -210,6 +232,35 @@ local function playerIndex(player: Player): number?
 	return nil
 end
 
+local function vectorText(value: Vector3?): string
+	if value == nil then
+		return "nil"
+	end
+	return string.format("%.2f,%.2f,%.2f", value.X, value.Y, value.Z)
+end
+
+local function userDiagnostic(runtime: Runtime, player: Player): UserDiagnostic
+	local existing = runtime.diagnostics[player.UserId]
+	if existing ~= nil then
+		return existing
+	end
+	local created: UserDiagnostic = {
+		ready = 0,
+		start = 0,
+		intent = 0,
+		result = 0,
+		trigger = 0,
+		effect = 0,
+		expectedIntents = 0,
+		rootPosition = "nil",
+		targetPosition = "nil",
+		placedPosition = "nil",
+		lastReason = "NONE",
+	}
+	runtime.diagnostics[player.UserId] = created
+	return created
+end
+
 local function serverPlacement(player: Player): (Vector3?, string?)
 	local root = roots(player)
 	if root == nil then
@@ -309,6 +360,9 @@ local function prepareStudioWorld(runtime: Runtime): boolean
 			then Vector3.new(5, 3, 0)
 			else Vector3.new(0, 3, 0)
 		root.CFrame = CFrame.new(pad.Position + offset)
+		local diagnostic = userDiagnostic(runtime, player)
+		diagnostic.expectedIntents = if index == 1 then 2 else 1
+		diagnostic.rootPosition = vectorText(root.Position)
 	end
 	runtime.model.setPhase("Phase1Main", math.floor(Workspace:GetServerTimeNow() * 60))
 	runtime.studioPrepared = true
@@ -372,6 +426,7 @@ local function createPlaced(
 	CollectionService:AddTag(part, "ServerOwnedGadget")
 	part.Parent = objectFolder()
 	runtime.placedByUser[actor.UserId] = part
+	userDiagnostic(runtime, actor).placedPosition = vectorText(position)
 	local consumed = false
 	local function trigger(other: BasePart)
 		if consumed or part.Parent == nil then
@@ -417,6 +472,8 @@ local function createPlaced(
 			end
 		end
 		runtime.summary.placedTriggersObserved += 1
+		userDiagnostic(runtime, actor).trigger += 1
+		userDiagnostic(runtime, target).rootPosition = vectorText(targetRoot.Position)
 		part:SetAttribute("TriggeredUserId", target.UserId)
 		part:SetAttribute("TriggeredAtTick", now)
 		part:Destroy()
@@ -551,6 +608,7 @@ local function activate(
 			return { ok = false, reason = failure }
 		end
 		request.placementSafe = true
+		userDiagnostic(runtime, player).placedPosition = vectorText(position)
 		if gadgetId == "PushPlate" then
 			request.pushDistance = 8
 			request.destinationSafe = true
@@ -562,6 +620,8 @@ local function activate(
 			return { ok = false, reason = failure }
 		end
 		request.targetUserId = (target :: Player).UserId
+		userDiagnostic(runtime, player).targetPosition =
+			vectorText((target :: Player).Character:GetPivot().Position)
 	elseif gadgetId == "SealCharm" then
 		request.selectedItemId = `P{player.UserId}-A`
 	end
@@ -578,9 +638,11 @@ local function activate(
 			if PREMIUM[gadgetId] then
 				runtime.summary.premiumReserved += 1
 			end
+			userDiagnostic(runtime, player).effect += 1
 		end
 	end
 	record(runtime, player, gadgetId, economySeq, result)
+	userDiagnostic(runtime, player).lastReason = result.reason or "OK"
 	return result
 end
 
@@ -588,6 +650,9 @@ local function terminalResult(runtime: Runtime, player: Player, result: GadgetMo
 	local payload = table.clone(result)
 	payload.terminal = true
 	runtime.result:FireClient(player, payload)
+	runtime.lifecycle.resultRemoteFires += 1
+	runtime.lifecycle.terminalResultFires += 1
+	userDiagnostic(runtime, player).result += 1
 	player:SetAttribute("Todo11GadgetResult", "OK")
 end
 
@@ -863,6 +928,14 @@ local function start()
 		studioPrepared = false,
 		readyUsers = {},
 		readyCount = 0,
+		diagnostics = {},
+		lifecycle = {
+			readyRemoteEvents = 0,
+			startRemoteFires = 0,
+			requestRemoteEvents = 0,
+			resultRemoteFires = 0,
+			terminalResultFires = 0,
+		},
 	}
 	active = runtime
 	for _, player in Players:GetPlayers() do
@@ -886,10 +959,14 @@ local function start()
 			end
 			runtime.readyUsers[player.UserId] = true
 			runtime.readyCount += 1
+			runtime.lifecycle.readyRemoteEvents += 1
+			userDiagnostic(runtime, player).ready += 1
 			player:SetAttribute("Todo11GadgetClientReady", true)
 			if runtime.readyCount == 6 and #Players:GetPlayers() == 6 then
 				for _, candidate in Players:GetPlayers() do
 					runtime.startRemote:FireClient(candidate)
+					runtime.lifecycle.startRemoteFires += 1
+					userDiagnostic(runtime, candidate).start += 1
 				end
 			end
 		end)
@@ -900,6 +977,8 @@ local function start()
 			-- Client-side Player attributes are local. The server boundary owns the
 			-- acknowledgement used by both gameplay telemetry and Studio QA.
 			player:SetAttribute("Todo11GadgetReady", true)
+			runtime.lifecycle.requestRemoteEvents += 1
+			userDiagnostic(runtime, player).intent += 1
 			local sequence, decodeFailure = decode(raw)
 			local result: GadgetModel.Result
 			if sequence == nil then
@@ -934,6 +1013,8 @@ local function start()
 				end
 			else
 				runtime.result:FireClient(player, result)
+				runtime.lifecycle.resultRemoteFires += 1
+				userDiagnostic(runtime, player).result += 1
 			end
 		end)
 	)
@@ -988,6 +1069,26 @@ GadgetService.getStudioTraceForStudioTests = function(): { Trace }
 end
 GadgetService.getWorldSnapshotForStudioTests = function(): Summary
 	return table.clone(studioAccess().summary)
+end
+GadgetService.getStudioDiagnosticsForStudioTests = function(): any
+	local runtime = studioAccess()
+	local users = {}
+	for userId, diagnostic in runtime.diagnostics do
+		users[tostring(userId)] = table.clone(diagnostic)
+	end
+	local playerIds = {}
+	for _, player in Players:GetPlayers() do
+		table.insert(playerIds, player.UserId)
+	end
+	table.sort(playerIds)
+	return {
+		summary = table.clone(runtime.summary),
+		readyCount = runtime.readyCount,
+		readyUserIds = table.clone(runtime.readyUsers),
+		playerIds = playerIds,
+		users = users,
+		lifecycle = table.clone(runtime.lifecycle),
+	}
 end
 
 return table.freeze(GadgetService)

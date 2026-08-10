@@ -3,6 +3,7 @@
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local ServerScriptService = game:GetService("ServerScriptService")
 local Players = game:GetService("Players")
+local HttpService = game:GetService("HttpService")
 local GadgetModel = require(ReplicatedStorage.Shared.Gadgets.GadgetModel)
 local VirtualProfileStore = require(ServerScriptService.Tests.Support.VirtualProfileStore)
 local GadgetService = require(ServerScriptService.Services.GadgetService)
@@ -44,6 +45,32 @@ local function seed(stockId: string, stock: number): (any, any)
 	return store, model
 end
 
+local function studioDiagnosticError(expectedMode: string, code: string): never
+	local diagnostics = GadgetService.getStudioDiagnosticsForStudioTests()
+	local missing = {}
+	for userId, value in diagnostics.users do
+		if value.intent < value.expectedIntents or value.result == 0 then
+			table.insert(missing, userId)
+		end
+	end
+	table.sort(missing)
+	error(
+		`{code}:{HttpService:JSONEncode({
+			expectedMode = expectedMode,
+			players = #Players:GetPlayers(),
+			missingUserIds = missing,
+			studioBoundaryObservable = diagnostics,
+		})}`,
+		2
+	)
+end
+
+local function studioExpect(expectedMode: string, condition: boolean, code: string)
+	if not condition then
+		studioDiagnosticError(expectedMode, code)
+	end
+end
+
 local function studioBoundaryObservable(expectedMode: string): any
 	local deadline = os.clock() + 45
 	repeat
@@ -66,41 +93,110 @@ local function studioBoundaryObservable(expectedMode: string): any
 			for _ in ids do
 				unique += 1
 			end
-			expect(unique == 6, "six unique Players")
-			expect(
+			studioExpect(expectedMode, unique == 6, "TODO11_SIX_CLIENT_UNIQUE_PLAYER_MISMATCH")
+			studioExpect(
+				expectedMode,
 				(ReplicatedStorage:GetAttribute("FoodChainGadgetBoundaryCalls") or 0) >= 6,
-				"at least six production remote calls"
+				"TODO11_SIX_CLIENT_BOUNDARY_CALL_MISMATCH"
 			)
 			local trace = GadgetService.getStudioTraceForStudioTests()
 			local summary = GadgetService.getWorldSnapshotForStudioTests()
 			if expectedMode == "happy" and summary.placedTriggersObserved < 3 then
 				continue
 			end
-			expect(summary.mode == expectedMode, "distinct Studio mode")
-			expect(summary.uniqueIntentUsers == 6, "six distinct client intent users")
-			expect(summary.serverAuthorityViolations == 0, "server authority held")
+			studioExpect(expectedMode, summary.mode == expectedMode, "TODO11_STUDIO_MODE_MISMATCH")
+			studioExpect(
+				expectedMode,
+				summary.uniqueIntentUsers == 6,
+				"TODO11_SIX_CLIENT_INTENT_USER_MISMATCH"
+			)
+			studioExpect(
+				expectedMode,
+				summary.serverAuthorityViolations == 0,
+				"TODO11_SERVER_AUTHORITY_VIOLATION"
+			)
 			if expectedMode == "happy" then
-				expect(summary.gadgetTypesObserved == 7, "all seven gadget types observed")
-				expect(summary.worldEffectsObserved == 7, "all seven concrete effects observed")
-				expect(summary.distinctSeqOneEffects == 6, "six per-player seq-one effects")
-				expect(summary.replayEffectDelta == 0, "same-player replay emits once")
-				expect(summary.premiumReserved == 4, "four premium reserves")
-				expect(summary.premiumFinalized == 4, "four premium finalizations")
-				expect(summary.placedTriggersObserved == 3, "three placed gadgets triggered")
-				expect(summary.zeroDamagePushes == 1, "push moved without damage")
+				studioExpect(
+					expectedMode,
+					summary.gadgetTypesObserved == 7,
+					"TODO11_GADGET_TYPE_COUNT"
+				)
+				studioExpect(
+					expectedMode,
+					summary.worldEffectsObserved == 7,
+					"TODO11_WORLD_EFFECT_COUNT"
+				)
+				studioExpect(
+					expectedMode,
+					summary.distinctSeqOneEffects == 6,
+					"TODO11_SEQ_ONE_EFFECT_COUNT"
+				)
+				studioExpect(
+					expectedMode,
+					summary.replayEffectDelta == 0,
+					"TODO11_REPLAY_EFFECT_DELTA"
+				)
+				studioExpect(
+					expectedMode,
+					summary.premiumReserved == 4,
+					"TODO11_PREMIUM_RESERVE_COUNT"
+				)
+				studioExpect(
+					expectedMode,
+					summary.premiumFinalized == 4,
+					"TODO11_PREMIUM_FINALIZE_COUNT"
+				)
+				studioExpect(
+					expectedMode,
+					summary.placedTriggersObserved == 3,
+					"TODO11_PLACED_TRIGGER_COUNT"
+				)
+				studioExpect(
+					expectedMode,
+					summary.zeroDamagePushes == 1,
+					"TODO11_ZERO_DAMAGE_PUSH_COUNT"
+				)
 			else
-				expect(summary.failureClassesObserved >= 13, "full adversarial failure surface")
-				expect(summary.unauthorizedMutations == 0, "forgeries mutate nothing")
-				expect(summary.abortRefunds >= 1, "aborted operation refunded")
-				expect(summary.finalizedRefunds == 0, "finalized operation not refunded")
+				studioExpect(
+					expectedMode,
+					summary.failureClassesObserved >= 13,
+					"TODO11_FAILURE_CLASS_COUNT"
+				)
+				studioExpect(
+					expectedMode,
+					summary.unauthorizedMutations == 0,
+					"TODO11_UNAUTHORIZED_MUTATION"
+				)
+				studioExpect(expectedMode, summary.abortRefunds >= 1, "TODO11_ABORT_REFUND_COUNT")
+				studioExpect(
+					expectedMode,
+					summary.finalizedRefunds == 0,
+					"TODO11_FINALIZED_REFUND_COUNT"
+				)
 				local reasons = {}
 				for _, entry in trace do
 					reasons[entry.reason] = true
 				end
-				expect(reasons.GADGET_TARGET_RANGE == true, "server range rejection")
-				expect(reasons.GADGET_TARGET_LOS == true, "server LOS rejection")
-				expect(reasons.GADGET_PLACEMENT_UNSAFE == true, "server route rejection")
-				expect(reasons.GADGET_PHASE_LOCKED == true, "transition rejection")
+				studioExpect(
+					expectedMode,
+					reasons.GADGET_TARGET_RANGE == true,
+					"TODO11_RANGE_REJECTION"
+				)
+				studioExpect(
+					expectedMode,
+					reasons.GADGET_TARGET_LOS == true,
+					"TODO11_LOS_REJECTION"
+				)
+				studioExpect(
+					expectedMode,
+					reasons.GADGET_PLACEMENT_UNSAFE == true,
+					"TODO11_ROUTE_REJECTION"
+				)
+				studioExpect(
+					expectedMode,
+					reasons.GADGET_PHASE_LOCKED == true,
+					"TODO11_TRANSITION_REJECTION"
+				)
 			end
 			return {
 				players = 6,
@@ -114,7 +210,7 @@ local function studioBoundaryObservable(expectedMode: string): any
 			}
 		end
 	until os.clock() >= deadline
-	error("TODO11_SIX_CLIENT_READINESS_TIMEOUT")
+	studioDiagnosticError(expectedMode, "TODO11_SIX_CLIENT_READINESS_TIMEOUT")
 end
 
 local tests = {}
