@@ -933,6 +933,42 @@ local function start()
 	mountRuntime(RoundConfig.ProductionMinimumPlayers, RoundConfig.DurationSeconds, 7302026, false)
 end
 
+local function exactTodo13RoundArgs(rawArgs: string): boolean
+	local parts = string.split(rawArgs, ":")
+	local placeBytes = tonumber(parts[9])
+	if
+		#parts ~= 11
+		or parts[1] ~= "todo13"
+		or parts[2] ~= "round"
+		or parts[3] ~= "failure"
+		or (parts[5] ~= "" and parts[5] ~= "studio-forged-intents-and-transition-drop-recover")
+		or #parts[6] ~= 40
+		or string.find(parts[6], "[^0-9a-f]") ~= nil
+		or #parts[7] ~= 40
+		or string.find(parts[7], "[^0-9a-f]") ~= nil
+		or #parts[8] ~= 64
+		or string.find(parts[8], "[^0-9a-f]") ~= nil
+		or placeBytes == nil
+		or placeBytes % 1 ~= 0
+		or placeBytes <= 0
+		or parts[10] ~= table.concat({ parts[6], parts[7], parts[8], parts[9] }, ".")
+	then
+		return false
+	end
+	local bindingModule = ReplicatedStorage:FindFirstChild("BootstrapBuildBinding")
+	if bindingModule == nil or not bindingModule:IsA("ModuleScript") then
+		return false
+	end
+	local bindingOk, bindingValue = pcall(require, bindingModule)
+	return bindingOk
+		and type(bindingValue) == "table"
+		and bindingValue.schemaVersion == 2
+		and bindingValue.projectName == "FoodChain"
+		and bindingValue.sourcesClean == true
+		and bindingValue.commitSha == parts[6]
+		and bindingValue.treeSha == parts[7]
+end
+
 local function startForStudioTests(options: {
 	seed: number,
 	durations: PhaseDurations,
@@ -945,6 +981,7 @@ local function startForStudioTests(options: {
 			string.sub(rawArgs, 1, 6) ~= "todo7:"
 			and string.sub(rawArgs, 1, 16) ~= "todo9:inventory:"
 			and string.sub(rawArgs, 1, 7) ~= "todo10:"
+			and not exactTodo13RoundArgs(rawArgs)
 		)
 	then
 		error("ROUND_STUDIO_DEBUG_INJECTION_DENIED")

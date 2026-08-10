@@ -11,7 +11,7 @@ $requirements = @(
     [ordered]@{ path = "src/ReplicatedStorage/Shared/Score/UtilityModel.luau"; tokens = @("activate", "applyPressure", "respawn") },
     [ordered]@{ path = "src/ServerScriptService/Services/ScoreService.luau"; tokens = @("RoundService.observeFixedStep", "CombatService") },
     [ordered]@{ path = "tests/match/MatchSuite.luau"; tokens = @("spawn_fallback", "score_ledger", "initial_spawn_batch", "simultaneous_respawn_batch") },
-    [ordered]@{ path = "scripts/run-todo13-studio-qa.ps1"; tokens = @("ExecuteMultiplayerTestAsync(6", "todo13:match") }
+    [ordered]@{ path = "scripts/run-todo13-studio-qa.ps1"; tokens = @("ExecuteMultiplayerTestAsync(6", 'todo13:${Suite}') }
 )
 
 $checks = foreach ($requirement in $requirements) {

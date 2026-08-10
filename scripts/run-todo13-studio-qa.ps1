@@ -2,6 +2,8 @@
 param(
     [Parameter(Mandatory)][ValidateSet("happy", "failure", "nonstudio")][string]$Mode,
     [Parameter(Mandatory)][string]$StudioId,
+    [ValidateSet("match", "round")][string]$Suite = "match",
+    [string]$TestName = "",
     [string]$Place = (Join-Path (Split-Path -Parent $PSScriptRoot) "build/food-chain.rbxlx"),
     [string]$ExpectedCommit,
     [string]$ExpectedTree,
@@ -31,10 +33,10 @@ $dirty = @(& git -C $root status --porcelain --untracked-files=all -- src tests 
 if ($dirty.Count -gt 0) { throw "TODO13_QA_TRACKED_SOURCE_DIRTY" }
 
 $testMode = if ($Mode -ceq "nonstudio") { "all" } else { $Mode }
-$testName = if ($Mode -ceq "nonstudio") { "nonstudio" } else { "" }
+$testName = if ($Mode -ceq "nonstudio") { "nonstudio" } else { $TestName }
 $players = if ($Mode -ceq "nonstudio") { 1 } else { 6 }
 $attestation = "${commit}.${tree}.${sha}.${bytes}"
-$args = "todo13:match:${testMode}:${Seed}:${testName}:${commit}:${tree}:${sha}:${bytes}:${attestation}"
+$args = "todo13:${Suite}:${testMode}:${Seed}:${testName}:${commit}:${tree}:${sha}:${bytes}:${attestation}"
 $escaped = $args.Replace("\", "\\").Replace('"', '\"')
 $code = if ($Mode -ceq "nonstudio") {
 @"
@@ -61,6 +63,7 @@ $report = [ordered]@{
     schemaVersion = 1
     status = "PASS"
     mode = $Mode
+    suite = $Suite
     commitSha = $commit
     treeSha = $tree
     placeSha256 = $sha

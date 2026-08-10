@@ -4,11 +4,38 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local StudioTestService = game:GetService("StudioTestService")
 
 local rawArgs: unknown = StudioTestService:GetTestArgs()
-if
-	type(rawArgs) ~= "string"
-	or not string.find(rawArgs, "todo7:round:failure:", 1, true)
-	or not string.find(rawArgs, "studio-forged-intents-and-transition-drop-recover", 1, true)
-then
+
+local function exactTodo13RoundFailure(args: string): boolean
+	local parts = string.split(args, ":")
+	if
+		#parts ~= 11
+		or parts[1] ~= "todo13"
+		or parts[2] ~= "round"
+		or parts[3] ~= "failure"
+		or (parts[5] ~= "" and parts[5] ~= "studio-forged-intents-and-transition-drop-recover")
+		or parts[10] ~= table.concat({ parts[6], parts[7], parts[8], parts[9] }, ".")
+	then
+		return false
+	end
+	local bindingModule = ReplicatedStorage:FindFirstChild("BootstrapBuildBinding")
+	if bindingModule == nil or not bindingModule:IsA("ModuleScript") then
+		return false
+	end
+	local bindingOk, bindingValue = pcall(require, bindingModule)
+	return bindingOk
+		and type(bindingValue) == "table"
+		and bindingValue.schemaVersion == 2
+		and bindingValue.projectName == "FoodChain"
+		and bindingValue.sourcesClean == true
+		and bindingValue.commitSha == parts[6]
+		and bindingValue.treeSha == parts[7]
+end
+
+local todo7Failure = type(rawArgs) == "string"
+	and string.find(rawArgs, "todo7:round:failure:", 1, true) ~= nil
+	and string.find(rawArgs, "studio-forged-intents-and-transition-drop-recover", 1, true)
+		~= nil
+if type(rawArgs) ~= "string" or (not todo7Failure and not exactTodo13RoundFailure(rawArgs)) then
 	return
 end
 
