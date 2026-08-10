@@ -442,14 +442,25 @@ table.insert(tests, {
 		end, 60, "COMBAT_STUDIO_FAILURE_READY_TIMEOUT")
 		equal(todo12NetworkProfile(), "0", "failure profile supplied by exact Studio wrapper")
 		truthy(CombatService.beginStudioProfile("0"), "failure profile")
-		waitUntil(function(): boolean
+		local semanticStartedAt = os.clock()
+		while true do
 			local diagnostics = CombatService.getStudioDiagnostics()
 			local state = if diagnostics == nil then nil else diagnostics.profiles["0"]
-			if state == nil then
-				return false
+			if state ~= nil and (state.semanticComplete or state.semanticInvalidReason ~= nil) then
+				break
 			end
-			return state.semanticComplete or state.semanticInvalidReason ~= nil
-		end, 30, "COMBAT_FAILURE_SEMANTIC_TIMEOUT")
+			if os.clock() - semanticStartedAt >= 30 then
+				local currentCase = if state == nil then nil else state.currentCase
+				local caseCount = if state == nil then 0 else #state.caseResults
+				local invalidReason = if state == nil then nil else state.semanticInvalidReason
+				error(
+					`COMBAT_FAILURE_SEMANTIC_TIMEOUT:currentCase={tostring(currentCase)}:caseResults={caseCount}:invalidReason={tostring(
+						invalidReason
+					)}`
+				)
+			end
+			task.wait(0.05)
+		end
 		local after = CombatService.getStudioDiagnostics()
 		local state = after.profiles["0"]
 		equal(state.semanticInvalidReason, nil, "failure semantic validity")
@@ -898,6 +909,39 @@ table.insert(tests, {
 		equal(model.rewindTicks(100), 6, "100ms rewind")
 		equal(model.rewindTicks(200), 9, "150ms cap")
 		equal(model.rewindTicks(1000), 9, "large RTT cap")
+		local boundary = fixture()
+		seedDuel(boundary, 90)
+		truthy(
+			boundary.submit(101, {
+				sequence = 1,
+				action = "Attack",
+				state = "Begin",
+				clientTick = 594,
+				cameraYaw = 0,
+				rttMs = 100,
+			}, 600).ok,
+			"six-tick rewind boundary accepted"
+		)
+		local stale = fixture()
+		seedDuel(stale, 90)
+		local staleBefore = stale.snapshot()
+		equal(
+			stale.submit(101, {
+				sequence = 1,
+				action = "Attack",
+				state = "Begin",
+				clientTick = 593,
+				cameraYaw = 0,
+				rttMs = 100,
+			}, 600).reason,
+			"COMBAT_TIMESTAMP_STALE",
+			"seven-tick rewind rejected"
+		)
+		equal(
+			stale.snapshot().players[202].healthUnits,
+			staleBefore.players[202].healthUnits,
+			"stale timestamp has no health mutation"
+		)
 		equal(
 			model.submit(101, {
 				sequence = 1,

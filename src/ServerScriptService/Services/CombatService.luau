@@ -746,23 +746,15 @@ local function start()
 			profileState.serverEvidence.remoteInboundBytes += INTENT_PAYLOAD_BYTES
 		end
 		local nowTick = forcedTick or RoundService.getFixedTick()
-		local staleScenario = profileState ~= nil
-			and profileState.currentCase == "stale-timestamp"
-			and intent.clientTick < nowTick - 9
-		local result = if staleScenario
-			then { ok = false, reason = "COMBAT_TIMESTAMP_STALE" }
-			elseif modelUserId ~= nil and runtime.seeded[player] then runtime.model.submit(
-				modelUserId,
-				{
-					sequence = intent.sequence,
-					action = intent.command,
-					state = intent.state,
-					clientTick = intent.clientTick,
-					cameraYaw = intent.cameraYaw,
-					rttMs = networkRttMs(player),
-				},
-				nowTick
-			)
+		local result = if modelUserId ~= nil and runtime.seeded[player]
+			then runtime.model.submit(modelUserId, {
+				sequence = intent.sequence,
+				action = intent.command,
+				state = intent.state,
+				clientTick = intent.clientTick,
+				cameraYaw = intent.cameraYaw,
+				rttMs = networkRttMs(player),
+			}, nowTick)
 			else { ok = false, reason = "COMBAT_CHARACTER_UNAVAILABLE" }
 		if profileState ~= nil then
 			if result.ok then
