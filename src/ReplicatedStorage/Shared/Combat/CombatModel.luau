@@ -68,6 +68,7 @@ type LedgerEntry = EffectiveDamageLedgerEntry
 local FULL_CONE_RADIANS = math.rad(Combat.Melee.ConeDegrees)
 local HALF_CONE_RADIANS = FULL_CONE_RADIANS / 2
 local EPSILON = 0.000001
+local FUTURE_TICK_TOLERANCE = 1
 
 local function finite(value: number): boolean
 	return value == value and value ~= math.huge and value ~= -math.huge
@@ -288,7 +289,8 @@ local function new(dependencies: Dependencies)
 		player: PlayerState,
 		stage: number,
 		nowTick: number,
-		intent: Intent
+		intent: Intent,
+		effectiveClientTick: number
 	): Result
 		local chainStartTick: number
 		local stageStartTick: number
@@ -304,7 +306,7 @@ local function new(dependencies: Dependencies)
 		local hitTick = stageStartTick + config.StartupTicks
 		local rewind = rewindTicks(intent.rttMs)
 		local lowerBound = nowTick - rewind
-		local rewindTick = math.max(intent.clientTick, lowerBound)
+		local rewindTick = math.max(effectiveClientTick, lowerBound)
 		local strikes = strikesByTick[hitTick]
 		if strikes == nil then
 			strikes = {}
@@ -349,10 +351,11 @@ local function new(dependencies: Dependencies)
 				return reject("CLIENT_AUTHORITY_FORGED")
 			end
 		end
-		if intent.clientTick > nowTick then
+		if intent.clientTick > nowTick + FUTURE_TICK_TOLERANCE then
 			return reject("COMBAT_TIMESTAMP_FUTURE")
 		end
-		if intent.clientTick < nowTick - rewindTicks(intent.rttMs) then
+		local effectiveClientTick = math.min(intent.clientTick, nowTick)
+		if effectiveClientTick < nowTick - rewindTicks(intent.rttMs) then
 			return reject("COMBAT_TIMESTAMP_STALE")
 		end
 		local player = players[userId]
@@ -386,7 +389,7 @@ local function new(dependencies: Dependencies)
 				if nowTick < player.actionUntilTick or nowTick < player.dashRecoveryTick then
 					return reject("ACTION_LOCKED")
 				end
-				return scheduleStrike(player, 1, nowTick, intent)
+				return scheduleStrike(player, 1, nowTick, intent, effectiveClientTick)
 			elseif stage == 1 then
 				local relative = nowTick - chainStart
 				if
@@ -395,7 +398,7 @@ local function new(dependencies: Dependencies)
 				then
 					return reject("BASIC_INPUT_WINDOW")
 				end
-				return scheduleStrike(player, 2, nowTick, intent)
+				return scheduleStrike(player, 2, nowTick, intent, effectiveClientTick)
 			elseif stage == 2 then
 				local relative = nowTick - chainStart
 				if
@@ -404,12 +407,12 @@ local function new(dependencies: Dependencies)
 				then
 					return reject("BASIC_INPUT_WINDOW")
 				end
-				return scheduleStrike(player, 3, nowTick, intent)
+				return scheduleStrike(player, 3, nowTick, intent, effectiveClientTick)
 			end
 			if nowTick < player.basicGateTick then
 				return reject("BASIC_GATE")
 			end
-			return scheduleStrike(player, 1, nowTick, intent)
+			return scheduleStrike(player, 1, nowTick, intent, effectiveClientTick)
 		end
 
 		if phase ~= "Phase1" and phase ~= "Phase2" then

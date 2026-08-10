@@ -1088,6 +1088,19 @@ table.insert(tests, {
 			staleBefore.players[202].healthUnits,
 			"stale timestamp has no health mutation"
 		)
+		local oneTickLead = fixture()
+		seedDuel(oneTickLead, 90)
+		local oneTickResult = oneTickLead.submit(101, {
+			sequence = 1,
+			action = "Attack",
+			state = "Begin",
+			clientTick = 601,
+			cameraYaw = 0,
+			rttMs = 100,
+		}, 600)
+		truthy(oneTickResult.ok, "one fixed-tick synchronized lead accepted")
+		local oneTickEvents = oneTickLead.snapshot().events
+		equal(oneTickEvents[1].rewindTick, 600, "one-tick lead clamps history to authoritative now")
 		local future = fixture()
 		seedDuel(future, 90)
 		equal(
@@ -1095,14 +1108,29 @@ table.insert(tests, {
 				sequence = 1,
 				action = "Attack",
 				state = "Begin",
-				clientTick = 601,
+				clientTick = 602,
 				cameraYaw = 0,
 				rttMs = 100,
 			}, 600).reason,
 			"COMBAT_TIMESTAMP_FUTURE",
-			"future timestamp authority rejected"
+			"two-tick future authority rejected"
 		)
 		equal(future.snapshot().players[202].healthUnits, 90, "future timestamp no mutation")
+		local farFuture = fixture()
+		seedDuel(farFuture, 90)
+		equal(
+			farFuture.submit(101, {
+				sequence = 1,
+				action = "Attack",
+				state = "Begin",
+				clientTick = 700,
+				cameraYaw = 0,
+				rttMs = 100,
+			}, 600).reason,
+			"COMBAT_TIMESTAMP_FUTURE",
+			"far-future authority rejected"
+		)
+		equal(farFuture.snapshot().players[202].healthUnits, 90, "far-future no mutation")
 		equal(
 			model.submit(101, {
 				sequence = 1,
