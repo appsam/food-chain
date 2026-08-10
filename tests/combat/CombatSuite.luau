@@ -7,6 +7,7 @@ local StudioTestService = game:GetService("StudioTestService")
 
 local Combat = require(ReplicatedStorage.Shared.Config.Combat)
 local CombatModel = require(ReplicatedStorage.Shared.Combat.CombatModel)
+local InputIntentContract = require(ReplicatedStorage.Shared.Net.InputIntentContract)
 local PerformanceSampler = require(ReplicatedStorage.Shared.Combat.PerformanceSampler)
 local CombatService = require(ServerScriptService.Services.CombatService)
 
@@ -955,6 +956,21 @@ table.insert(tests, {
 			staleBefore.players[202].healthUnits,
 			"stale timestamp has no health mutation"
 		)
+		local future = fixture()
+		seedDuel(future, 90)
+		equal(
+			future.submit(101, {
+				sequence = 1,
+				action = "Attack",
+				state = "Begin",
+				clientTick = 601,
+				cameraYaw = 0,
+				rttMs = 100,
+			}, 600).reason,
+			"COMBAT_TIMESTAMP_FUTURE",
+			"future timestamp authority rejected"
+		)
+		equal(future.snapshot().players[202].healthUnits, 90, "future timestamp no mutation")
 		equal(
 			model.submit(101, {
 				sequence = 1,
@@ -1011,27 +1027,49 @@ table.insert(tests, {
 	name = "teleport-range-first-case-enters-pending-and-resolves",
 	class = "failure",
 	run = function(_seed: number)
-		local model = fixture()
+		local absoluteTick = 107_000_000_000
+		local decoded = InputIntentContract.decode({
+			"Attack",
+			"Begin",
+			1,
+			absoluteTick,
+			0,
+			"Phase2",
+		})
+		truthy(decoded.ok, "decoder-production-absolute-tick integration")
+		if not decoded.ok then
+			error(decoded.reason)
+		end
+		local model = CombatModel.new({
+			seed = 41001,
+			phase = "Phase2",
+			initialTick = absoluteTick,
+		})
 		model.seedPlayer(101, Vector3.new(0, 0, 0), 0, 90)
 		model.seedPlayer(202, Vector3.new(0, 0, 20), math.pi, 90)
 		local accepted = model.submit(101, {
-			sequence = 1,
-			action = "Attack",
-			state = "Begin",
-			clientTick = 600,
-			cameraYaw = 0,
+			sequence = decoded.value.sequence,
+			action = decoded.value.command,
+			state = decoded.value.state,
+			clientTick = decoded.value.clientTick,
+			cameraYaw = decoded.value.cameraYaw,
 			rttMs = 100,
-		}, 600)
+		}, absoluteTick)
 		truthy(accepted.ok, "first case production intent accepted")
-		equal(accepted.hitTick, 611, "first case pending hit tick")
+		equal(accepted.hitTick, absoluteTick + 11, "first case pending hit tick")
 		equal(accepted.rewindTicks, 6, "first case rewind allowance")
-		model.step(610)
+		model.step(absoluteTick + 10)
 		equal(model.snapshot().players[202].healthUnits, 90, "no early mutation")
-		model.step(611)
+		model.step(absoluteTick + 11)
 		local resolved = model.snapshot()
 		equal(resolved.players[202].healthUnits, 90, "teleport range resolves with zero damage")
 		equal(resolved.diagnostics.damagePackets, 0, "teleport range emits no damage packet")
-		return { acceptedTick = 600, pendingUntilTick = accepted.hitTick, resolvedTick = 611 }
+		return {
+			acceptedTick = absoluteTick,
+			pendingUntilTick = accepted.hitTick,
+			resolvedTick = absoluteTick + 11,
+			decoderProductionIntegration = true,
+		}
 	end,
 })
 

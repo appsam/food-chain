@@ -37,6 +37,7 @@ local COMMANDS: { [string]: boolean } = table.freeze({
 })
 local STATES: { [string]: boolean } = table.freeze({ Begin = true, End = true, Cancel = true })
 local PHASES: { [string]: boolean } = table.freeze({ Lobby = true, Phase1 = true, Phase2 = true })
+local MAX_SAFE_INTEGER = 9_007_199_254_740_991
 
 local function finite(value: number): boolean
 	return value == value and value ~= math.huge and value ~= -math.huge
@@ -78,7 +79,7 @@ local function decode(raw: { unknown }): DecodeResult
 		or not finite(clientTick)
 		or clientTick % 1 ~= 0
 		or clientTick < 0
-		or clientTick > 2147483647
+		or clientTick > MAX_SAFE_INTEGER
 	then
 		return { ok = false, reason = "INTENT_TICK" }
 	end

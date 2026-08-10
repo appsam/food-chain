@@ -349,6 +349,9 @@ local function new(dependencies: Dependencies)
 				return reject("CLIENT_AUTHORITY_FORGED")
 			end
 		end
+		if intent.clientTick > nowTick then
+			return reject("COMBAT_TIMESTAMP_FUTURE")
+		end
 		if intent.clientTick < nowTick - rewindTicks(intent.rttMs) then
 			return reject("COMBAT_TIMESTAMP_STALE")
 		end

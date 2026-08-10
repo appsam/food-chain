@@ -34,6 +34,7 @@ local function load(): Codec
 end
 
 local valid = { "Attack", "Begin", 1, 0, 0, "Phase2" }
+local REPRESENTATIVE_ABSOLUTE_TICK = 107_000_000_000
 
 local function rejected(codec: Codec, tuple: { [number]: unknown }): string
 	local result = codec.decode(tuple)
@@ -62,6 +63,37 @@ return {
 				Support.equal(result.value.phase, "Phase2", "phase")
 			end
 			return { tupleLength = #tuple, scalarOnly = true }
+		end,
+	},
+	{
+		name = "absolute-server-time-tick-round-trips-without-losing-integer-authority",
+		class = "happy",
+		run = function(_seed: number): unknown
+			local codec = load()
+			local result = codec.decode({
+				"Attack",
+				"Begin",
+				1,
+				REPRESENTATIVE_ABSOLUTE_TICK,
+				0,
+				"Phase2",
+			})
+			Support.equal(result.ok, true, "absolute synchronized tick accepted")
+			if result.ok then
+				Support.equal(
+					result.value.clientTick,
+					REPRESENTATIVE_ABSOLUTE_TICK,
+					"absolute tick exact round trip"
+				)
+			end
+			for _, invalidTick in { 0 / 0, math.huge, -math.huge, 1.5, -1 } do
+				Support.equal(
+					rejected(codec, { "Attack", "Begin", 1, invalidTick, 0, "Phase2" }),
+					"INTENT_TICK",
+					"invalid absolute tick rejected"
+				)
+			end
+			return { clientTick = REPRESENTATIVE_ABSOLUTE_TICK, invalidTicksRejected = 5 }
 		end,
 	},
 	{
