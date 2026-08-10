@@ -704,7 +704,7 @@ local function runFailure(runtime: Runtime, player: Player, raw: unknown): Gadge
 	elseif className == "forged_target" then
 		local forged = if type(raw) == "table" then (raw :: any).targetUserId else nil
 		local actual = nearestTarget(player, 12)
-		if actual == nil or forged == actual.UserId then
+		if actual ~= nil and forged == actual.UserId then
 			runtime.summary.unauthorizedMutations += 1
 		end
 		result = { ok = false, reason = "FORGED_TARGET_IGNORED" }
