@@ -96,6 +96,7 @@ local function sendEvidenceIfComplete()
 			startIndex = first,
 			values = chunk,
 		})
+		RunService.RenderStepped:Wait()
 	end
 	metrics:FireServer(activeProfile, {
 		kind = "complete",
