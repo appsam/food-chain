@@ -7,12 +7,22 @@ local rawArgs: unknown = StudioTestService:GetTestArgs()
 
 local function exactTodo13RoundFailure(args: string): boolean
 	local parts = string.split(args, ":")
+	local placeBytes = tonumber(parts[9])
 	if
 		#parts ~= 10
 		or parts[1] ~= "todo13"
 		or parts[2] ~= "round"
 		or parts[3] ~= "failure"
 		or (parts[5] ~= "" and parts[5] ~= "studio-forged-intents-and-transition-drop-recover")
+		or #parts[6] ~= 40
+		or string.find(parts[6], "[^0-9a-f]") ~= nil
+		or #parts[7] ~= 40
+		or string.find(parts[7], "[^0-9a-f]") ~= nil
+		or #parts[8] ~= 64
+		or string.find(parts[8], "[^0-9a-f]") ~= nil
+		or placeBytes == nil
+		or placeBytes % 1 ~= 0
+		or placeBytes <= 0
 		or parts[10] ~= table.concat({ parts[6], parts[7], parts[8], parts[9] }, ".")
 	then
 		return false

@@ -90,6 +90,19 @@ $checks = @(
         observable = "Malformed SHA, non-integral bytes, and mismatched full attestation are rejected"
     },
     [ordered]@{
+        name = "todo13-client-malformed-identities-rejected"
+        passed = $client.Contains("local placeBytes = tonumber(parts[9])") -and
+            $client.Contains("#parts[6] ~= 40") -and
+            $client.Contains('string.find(parts[6], "[^0-9a-f]")') -and
+            $client.Contains("#parts[7] ~= 40") -and
+            $client.Contains('string.find(parts[7], "[^0-9a-f]")') -and
+            $client.Contains("#parts[8] ~= 64") -and
+            $client.Contains('string.find(parts[8], "[^0-9a-f]")') -and
+            $client.Contains("placeBytes % 1 ~= 0") -and
+            $client.Contains("placeBytes <= 0")
+        observable = "The actual forged-intent client rejects malformed commit/tree/SHA/bytes identities"
+    },
+    [ordered]@{
         name = "todo13-stale-commit-tree-rejected"
         passed = (-not $staleCommit) -and (-not $staleTree) -and
             $service.Contains("bindingValue.commitSha == parts[6]") -and
