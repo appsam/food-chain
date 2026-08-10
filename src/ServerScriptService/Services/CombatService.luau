@@ -268,7 +268,11 @@ local function studioNetworkProfile(): string?
 	return nil
 end
 
-local function ensureRemote(name: string, owner: string): (RemoteEvent, boolean)
+local function ensureRemote(
+	name: string,
+	owner: string,
+	deferParent: boolean?
+): (RemoteEvent, boolean)
 	local existing = ReplicatedStorage:FindFirstChild(name)
 	if existing ~= nil and not existing:IsA("RemoteEvent") then
 		error(`COMBAT_REMOTE_TYPE_INVALID:{name}`)
@@ -279,7 +283,9 @@ local function ensureRemote(name: string, owner: string): (RemoteEvent, boolean)
 	local remote = Instance.new("RemoteEvent")
 	remote.Name = name
 	remote:SetAttribute("OwnedBy", owner)
-	remote.Parent = ReplicatedStorage
+	if not deferParent then
+		remote.Parent = ReplicatedStorage
+	end
 	return remote, true
 end
 
@@ -400,7 +406,7 @@ local function start()
 		table.insert(ownedRemotes, resultRemote)
 	end
 	if isStudioMode then
-		local ready, ownsReady = ensureRemote(READY_REMOTE_NAME, "FoodChainCombatService")
+		local ready, ownsReady = ensureRemote(READY_REMOTE_NAME, "FoodChainCombatService", true)
 		local startSignal, ownsStart = ensureRemote(START_REMOTE_NAME, "FoodChainCombatService")
 		local metrics, ownsMetrics = ensureRemote(METRICS_REMOTE_NAME, "FoodChainCombatService")
 		local control, ownsControl = ensureRemote(CONTROL_REMOTE_NAME, "FoodChainCombatService")
@@ -1221,13 +1227,16 @@ local function start()
 			runtime.connections,
 			readyRemote.OnServerEvent:Connect(function(player, reportedUserId)
 				if reportedUserId == player.UserId then
-					local modelUserId = modelUserIdForPlayer(player)
+					local modelUserId = ensurePlayer(player)
 					if modelUserId ~= nil then
 						runtime.studioReady[modelUserId] = true
 					end
 				end
 			end)
 		)
+		if readyRemote.Parent == nil then
+			readyRemote.Parent = ReplicatedStorage
+		end
 	end
 	if controlRemote ~= nil then
 		table.insert(

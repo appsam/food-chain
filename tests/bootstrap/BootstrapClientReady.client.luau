@@ -5,7 +5,7 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local StudioTestService = game:GetService("StudioTestService")
 
 local args = StudioTestService:GetTestArgs()
-if type(args) == "string" and string.sub(args, 1, 7) == "todo11:" then
+if type(args) ~= "string" or string.match(args, "^bootstrap%-%d+") == nil then
 	return
 end
 

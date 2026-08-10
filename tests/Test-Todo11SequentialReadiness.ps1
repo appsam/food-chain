@@ -42,9 +42,9 @@ if ($listenerIndex -lt 0 -or $readyIndex -lt 0 -or $startGateIndex -lt 0 -or $sc
 	$failures.Add('TODO11_SEQUENTIAL_LISTENER_ORDER_INVALID')
 }
 
-$todo11Gate = $bootstrap.IndexOf('string.sub(args, 1, 7) == "todo11:"', [StringComparison]::Ordinal)
+$bootstrapScopeGate = $bootstrap.IndexOf('string.match(args, "^bootstrap%-%d+") == nil', [StringComparison]::Ordinal)
 $waitIndex = $bootstrap.IndexOf('WaitForChild("FoodChainBootstrapReady", 30)', [StringComparison]::Ordinal)
-if ($todo11Gate -lt 0 -or $waitIndex -lt 0 -or $todo11Gate -gt $waitIndex) {
+if ($bootstrapScopeGate -lt 0 -or $waitIndex -lt 0 -or $bootstrapScopeGate -gt $waitIndex) {
     $failures.Add('TODO11_BOOTSTRAP_WRAPPER_SCOPE_MISSING')
 }
 
@@ -56,7 +56,7 @@ $result = [ordered]@{
     clientReadyIndex = $readyIndex
     startGateIndex = $startGateIndex
     scheduleIndex = $scheduleIndex
-    bootstrapTodo11GateIndex = $todo11Gate
+    bootstrapScopeGateIndex = $bootstrapScopeGate
     bootstrapWaitIndex = $waitIndex
     failures = @($failures)
 }
