@@ -104,6 +104,13 @@ type StudioProfile = {
 	dashTargetReceiptTick: number?,
 	dashTargetClientTick: number?,
 	dashTargetServerTick: number?,
+	happyPlayerOutcomes: { [number]: { [string]: unknown } },
+	happyPendingCount: number,
+	happyAcceptedTick: number?,
+	happyModelTick: number?,
+	happyDeaths: number,
+	happyHealth: { [number]: number },
+	happyLedger: { [number]: { { [string]: unknown } } },
 }
 type StudioSemanticBarrier = {
 	mode: string,
@@ -640,10 +647,37 @@ local function start()
 		runtime.model.step(tick)
 		local snapshot = runtime.model.snapshot()
 		local barrier = runtime.studioSemanticBarrier
-		if barrier ~= nil and barrier.mode == "happy" and barrier.acceptedTick ~= nil then
+		if barrier ~= nil and barrier.mode == "happy" then
 			local profile = studioNetworkProfile()
 			local state = if profile == nil then nil else runtime.studioProfiles[profile]
-			if state ~= nil and not state.semanticComplete and snapshot.deaths == 2 then
+			if state ~= nil then
+				state.happyAcceptedTick = barrier.acceptedTick
+				state.happyModelTick = tick
+				state.happyDeaths = snapshot.deaths
+				table.clear(state.happyHealth)
+				table.clear(state.happyLedger)
+				local diagnosticTrace: { { [string]: unknown } } = {}
+				for userId, playerState in snapshot.players do
+					state.happyHealth[userId] = playerState.healthUnits
+					state.happyLedger[userId] = snapshot.ledger[userId]
+				end
+				for _, event in snapshot.events do
+					if
+						event.kind == "action-accepted"
+						or event.kind == "damage"
+						or event.kind == "death"
+					then
+						table.insert(diagnosticTrace, event)
+					end
+				end
+				state.tradeTrace = diagnosticTrace
+			end
+			if
+				state ~= nil
+				and barrier.acceptedTick ~= nil
+				and not state.semanticComplete
+				and snapshot.deaths == 2
+			then
 				local trace: { { [string]: unknown } } = {}
 				for _, event in snapshot.events do
 					if
@@ -827,6 +861,19 @@ local function start()
 			else
 				profileState.modelRejected += 1
 			end
+			local barrier = runtime.studioSemanticBarrier
+			if barrier ~= nil and barrier.mode == "happy" and modelUserId ~= nil then
+				local outcome = profileState.happyPlayerOutcomes[modelUserId]
+				if outcome == nil then
+					outcome = {}
+					profileState.happyPlayerOutcomes[modelUserId] = outcome
+				end
+				outcome.modelOutcome = if result.ok then "accepted" else "rejected"
+				outcome.modelReason = result.reason
+				outcome.modelServerTick = nowTick
+				outcome.hitTick = result.hitTick
+				outcome.rewindTicks = result.rewindTicks
+			end
 			if
 				profileState.currentCase == "dash-iframe"
 				and modelUserId ~= profileState.semanticDriverUserId
@@ -924,6 +971,21 @@ local function start()
 				return
 			end
 			barrier.pending[modelUserId] = intent
+			local profile = player:GetAttribute("Todo12CombatProfile")
+			local state = if type(profile) == "string" then runtime.studioProfiles[profile] else nil
+			if state ~= nil then
+				state.happyPlayerOutcomes[modelUserId] = {
+					inputOutcome = "validated",
+					sequence = intent.sequence,
+					clientTick = intent.clientTick,
+					inputServerTick = RoundService.getFixedTick(),
+				}
+				local pendingCount = 0
+				for _ in barrier.pending do
+					pendingCount += 1
+				end
+				state.happyPendingCount = pendingCount
+			end
 			local ordered = orderedStudioPlayers()
 			if #ordered == 2 then
 				local firstId = modelUserIdForPlayer(ordered[1])
@@ -936,6 +998,9 @@ local function start()
 				then
 					local acceptedTick = RoundService.getFixedTick()
 					barrier.acceptedTick = acceptedTick
+					if state ~= nil then
+						state.happyAcceptedTick = acceptedTick
+					end
 					submitProductionIntent(ordered[1], barrier.pending[firstId], acceptedTick)
 					submitProductionIntent(ordered[2], barrier.pending[secondId], acceptedTick)
 				end
@@ -953,6 +1018,19 @@ local function start()
 		local sequence = if type(tuple[3]) == "number" then tuple[3] else 0
 		publishResult(player, sequence, profile, inputResult, RoundService.getFixedTick())
 		local state = if type(profile) == "string" then runtime.studioProfiles[profile] else nil
+		local barrier = runtime.studioSemanticBarrier
+		if state ~= nil and barrier ~= nil and barrier.mode == "happy" then
+			local modelUserId = runtime.modelUserIds[player]
+			if modelUserId ~= nil then
+				state.happyPlayerOutcomes[modelUserId] = {
+					inputOutcome = "rejected",
+					inputReason = inputResult.reason,
+					sequence = sequence,
+					clientTick = if type(tuple[4]) == "number" then tuple[4] else nil,
+					inputServerTick = RoundService.getFixedTick(),
+				}
+			end
+		end
 		if state ~= nil and state.currentCase ~= nil then
 			state.lastInputOutcome = "input-rejected"
 			state.lastInputReason = inputResult.reason
@@ -1307,6 +1385,13 @@ local function beginStudioProfile(profile: string): boolean
 		dashTargetReceiptTick = nil,
 		dashTargetClientTick = nil,
 		dashTargetServerTick = nil,
+		happyPlayerOutcomes = {},
+		happyPendingCount = 0,
+		happyAcceptedTick = nil,
+		happyModelTick = nil,
+		happyDeaths = 0,
+		happyHealth = {},
+		happyLedger = {},
 	}
 	local args = exactTodo12Args()
 	local mode = if args == nil then "" else args[3]

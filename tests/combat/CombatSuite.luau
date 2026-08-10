@@ -70,6 +70,48 @@ local function failureCaseResultsDiagnostic(caseResults: { { [string]: unknown }
 	return table.concat(rows, "|")
 end
 
+local function happyPlayerOutcomesDiagnostic(value: unknown): string
+	if type(value) ~= "table" then
+		return tostring(value)
+	end
+	local rows = {}
+	for userId, outcome in value :: { [number]: { [string]: unknown } } do
+		table.insert(
+			rows,
+			`{userId}:input={tostring(outcome.inputOutcome)}/{tostring(outcome.inputReason)}:seq={tostring(
+				outcome.sequence
+			)}:clientTick={tostring(outcome.clientTick)}:inputServerTick={tostring(
+				outcome.inputServerTick
+			)}:model={tostring(outcome.modelOutcome)}/{tostring(outcome.modelReason)}:modelServerTick={tostring(
+				outcome.modelServerTick
+			)}:hitTick={tostring(outcome.hitTick)}:rewind={tostring(outcome.rewindTicks)}`
+		)
+	end
+	table.sort(rows)
+	return table.concat(rows, ",")
+end
+
+local function ledgerDiagnostic(value: unknown): string
+	if type(value) ~= "table" then
+		return tostring(value)
+	end
+	local rows = {}
+	for userId, ledger in value :: { [number]: { { [string]: unknown } } } do
+		local entries = {}
+		for _, entry in ledger do
+			table.insert(
+				entries,
+				`{tostring(entry.attackerUserId)}:{tostring(entry.damageUnits)}@{tostring(
+					entry.tick
+				)}`
+			)
+		end
+		table.insert(rows, `{userId}=[{table.concat(entries, ",")}]`)
+	end
+	table.sort(rows)
+	return table.concat(rows, ",")
+end
+
 local function fixture(phase: string?)
 	local world = {
 		historicalLos = true,
@@ -434,11 +476,38 @@ table.insert(tests, {
 			error("network profile supplied by exact Studio wrapper")
 		end
 		truthy(CombatService.beginStudioProfile(profile), `network profile {profile}`)
-		waitUntil(function(): boolean
-			local diagnostics = CombatService.getStudioDiagnostics()
-			local state = if diagnostics == nil then nil else diagnostics.profiles[profile]
-			return state ~= nil and (state.semanticComplete or state.semanticInvalidReason ~= nil)
-		end, 30, `COMBAT_SEMANTIC_PROFILE_TIMEOUT:{profile}`)
+		local semanticStartedAt = os.clock()
+		while true do
+			local currentDiagnostics = CombatService.getStudioDiagnostics()
+			local currentState = if currentDiagnostics == nil
+				then nil
+				else currentDiagnostics.profiles[profile]
+			if
+				currentState ~= nil
+				and (currentState.semanticComplete or currentState.semanticInvalidReason ~= nil)
+			then
+				break
+			end
+			if os.clock() - semanticStartedAt >= 30 then
+				if currentState == nil then
+					error(`COMBAT_SEMANTIC_PROFILE_TIMEOUT_DETAILS:{profile}:state=nil`)
+				end
+				error(
+					`COMBAT_SEMANTIC_PROFILE_TIMEOUT_DETAILS:{profile}:players=[{happyPlayerOutcomesDiagnostic(
+						currentState.happyPlayerOutcomes
+					)}]:pending={tostring(currentState.happyPendingCount)}:acceptedTick={tostring(
+						currentState.happyAcceptedTick
+					)}:modelTick={tostring(currentState.happyModelTick)}:deaths={tostring(
+						currentState.happyDeaths
+					)}:health=[{healthDiagnostic(currentState.happyHealth)}]:ledger=[{ledgerDiagnostic(
+						currentState.happyLedger
+					)}]:trace=[{traceDiagnostic(currentState.tradeTrace)}]:invalidReason={tostring(
+						currentState.semanticInvalidReason
+					)}`
+				)
+			end
+			task.wait(0.05)
+		end
 		local diagnostics = CombatService.getStudioDiagnostics()
 		local state = diagnostics.profiles[profile]
 		equal(state.semanticInvalidReason, nil, `semantic validity {profile}`)
