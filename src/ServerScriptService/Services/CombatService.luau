@@ -628,16 +628,18 @@ local function start()
 	local submitProductionIntent: (Player, Intent, number?) -> ()
 
 	runtime.disconnectFixedStep = RoundService.observeFixedStep(function(tick: number)
-		for _, player in Players:GetPlayers() do
-			local modelUserId = ensurePlayer(player)
-			if modelUserId ~= nil and runtime.seeded[player] then
-				local root = rootAndHumanoid(player)
-				if root ~= nil then
-					runtime.model.setPosition(
-						modelUserId,
-						root.Position,
-						math.atan2(root.CFrame.LookVector.X, root.CFrame.LookVector.Z)
-					)
+		if runtime.studioSemanticBarrier == nil then
+			for _, player in Players:GetPlayers() do
+				local modelUserId = ensurePlayer(player)
+				if modelUserId ~= nil and runtime.seeded[player] then
+					local root = rootAndHumanoid(player)
+					if root ~= nil then
+						runtime.model.setPosition(
+							modelUserId,
+							root.Position,
+							math.atan2(root.CFrame.LookVector.X, root.CFrame.LookVector.Z)
+						)
+					end
 				end
 			end
 		end
