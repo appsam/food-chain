@@ -64,7 +64,21 @@ local function failureCaseResultsDiagnostic(caseResults: { { [string]: unknown }
 				caseResult.unauthorizedMutation
 			)}:tick={tostring(caseResult.completionTick)}:trace[{traceDiagnostic(
 				caseResult.trace
-			)}]`
+			)}]:dashAck={tostring(caseResult.dashAck1)}/{tostring(caseResult.dashAck2)}:dashPending={tostring(
+				caseResult.dashBarrierPendingCount
+			)}:dashSent={tostring(caseResult.dashTargetDirectiveSentTick)}:dashReceived={tostring(
+				caseResult.dashTargetDirectiveReceived
+			)}@{tostring(caseResult.dashTargetDirectiveReceivedClientTick)}/{tostring(
+				caseResult.dashTargetDirectiveReceivedServerTick
+			)}:dashWaitAck={tostring(caseResult.dashTargetDirectiveAck)}:dashRequested={tostring(
+				caseResult.dashTargetRequestedTick
+			)}:dashReceipt={tostring(caseResult.dashTargetReceiptTick)}:dashInput={tostring(
+				caseResult.dashTargetInputOutcome
+			)}/{tostring(caseResult.dashTargetInputReason)}@{tostring(
+				caseResult.dashTargetClientTick
+			)}:dashModel={tostring(caseResult.dashTargetModelOutcome)}/{tostring(
+				caseResult.dashTargetModelReason
+			)}@{tostring(caseResult.dashTargetServerTick)}`
 		)
 	end
 	return table.concat(rows, "|")

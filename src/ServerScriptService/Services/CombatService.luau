@@ -100,6 +100,10 @@ type StudioProfile = {
 	dashTargetModelOutcome: string?,
 	dashTargetModelReason: string?,
 	dashTargetDirectiveAck: boolean,
+	dashTargetDirectiveSentTick: number?,
+	dashTargetDirectiveReceived: boolean,
+	dashTargetDirectiveReceivedClientTick: number?,
+	dashTargetDirectiveReceivedServerTick: number?,
 	dashTargetRequestedTick: number?,
 	dashTargetReceiptTick: number?,
 	dashTargetClientTick: number?,
@@ -597,6 +601,8 @@ local function start()
 			completionTick = RoundService.getFixedTick(),
 			trace = failureTrace,
 			dashControlAcks = table.clone(state.dashControlAcks),
+			dashAck1 = state.dashControlAcks[1],
+			dashAck2 = state.dashControlAcks[2],
 			dashBarrierPendingCount = state.dashBarrierPendingCount,
 			dashTargetInputOutcome = state.dashTargetInputOutcome,
 			dashTargetInputReason = state.dashTargetInputReason,
@@ -604,6 +610,10 @@ local function start()
 			dashTargetModelOutcome = state.dashTargetModelOutcome,
 			dashTargetModelReason = state.dashTargetModelReason,
 			dashTargetDirectiveAck = state.dashTargetDirectiveAck,
+			dashTargetDirectiveSentTick = state.dashTargetDirectiveSentTick,
+			dashTargetDirectiveReceived = state.dashTargetDirectiveReceived,
+			dashTargetDirectiveReceivedClientTick = state.dashTargetDirectiveReceivedClientTick,
+			dashTargetDirectiveReceivedServerTick = state.dashTargetDirectiveReceivedServerTick,
 			dashTargetRequestedTick = state.dashTargetRequestedTick,
 			dashTargetReceiptTick = state.dashTargetReceiptTick,
 			dashTargetClientTick = state.dashTargetClientTick,
@@ -1106,6 +1116,7 @@ local function start()
 				barrier.acceptedTick = acceptedTick
 				state.dashTargetRequestedTick = acceptedTick + 4
 				submitProductionIntent(player, intent, acceptedTick)
+				state.dashTargetDirectiveSentTick = RoundService.getFixedTick()
 				runtime.studioControlRemote:FireClient(target, {
 					kind = "dash-execute",
 					caseName = "dash-iframe",
@@ -1259,6 +1270,21 @@ local function start()
 					end
 					return
 				end
+				if payload.kind == "dash-execute-received" then
+					if
+						state ~= nil
+						and modelUserId ~= nil
+						and modelUserId ~= state.semanticDriverUserId
+						and state.currentCase == "dash-iframe"
+						and payload.targetTick == state.dashTargetRequestedTick
+						and type(payload.clientTick) == "number"
+					then
+						state.dashTargetDirectiveReceived = true
+						state.dashTargetDirectiveReceivedClientTick = payload.clientTick
+						state.dashTargetDirectiveReceivedServerTick = RoundService.getFixedTick()
+					end
+					return
+				end
 				if payload.kind ~= "prepare" then
 					return
 				end
@@ -1291,6 +1317,10 @@ local function start()
 				state.dashTargetModelOutcome = nil
 				state.dashTargetModelReason = nil
 				state.dashTargetDirectiveAck = false
+				state.dashTargetDirectiveSentTick = nil
+				state.dashTargetDirectiveReceived = false
+				state.dashTargetDirectiveReceivedClientTick = nil
+				state.dashTargetDirectiveReceivedServerTick = nil
 				state.dashTargetRequestedTick = nil
 				state.dashTargetReceiptTick = nil
 				state.dashTargetClientTick = nil
@@ -1531,6 +1561,10 @@ local function beginStudioProfile(profile: string): boolean
 		dashTargetModelOutcome = nil,
 		dashTargetModelReason = nil,
 		dashTargetDirectiveAck = false,
+		dashTargetDirectiveSentTick = nil,
+		dashTargetDirectiveReceived = false,
+		dashTargetDirectiveReceivedClientTick = nil,
+		dashTargetDirectiveReceivedServerTick = nil,
 		dashTargetRequestedTick = nil,
 		dashTargetReceiptTick = nil,
 		dashTargetClientTick = nil,

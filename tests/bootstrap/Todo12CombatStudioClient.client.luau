@@ -268,6 +268,12 @@ control.OnClientEvent:Connect(function(payload)
 		if type(targetTick) ~= "number" then
 			return
 		end
+		control:FireServer({
+			kind = "dash-execute-received",
+			caseName = "dash-iframe",
+			targetTick = targetTick,
+			clientTick = semanticClientTick(),
+		})
 		while semanticClientTick() < targetTick do
 			RunService.Heartbeat:Wait()
 		end
