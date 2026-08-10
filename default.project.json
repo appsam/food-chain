@@ -64,6 +64,9 @@
         "Match": {
           "$path": "tests/match"
         },
+        "Active": {
+          "$path": "tests/active"
+        },
         "Support": {
           "$path": "tests/support"
         }
@@ -102,6 +105,9 @@
         },
         "Todo13MatchStudioClient": {
           "$path": "tests/bootstrap/Todo13MatchStudioClient.client.luau"
+        },
+        "Todo14ActiveStudioClient": {
+          "$path": "tests/bootstrap/Todo14ActiveStudioClient.client.luau"
         }
       }
     },

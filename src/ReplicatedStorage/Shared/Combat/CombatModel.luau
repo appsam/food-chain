@@ -8,6 +8,63 @@ local Types = require(ReplicatedStorage.Shared.Types)
 export type Phase = "Lobby" | "Phase1" | "Phase2" | "Results"
 export type EffectiveDamageLedgerEntry = Types.EffectiveDamageLedgerEntry
 export type CombatScoreHandoff = Types.CombatScoreHandoff
+export type ActiveShield = {
+	kind: string,
+	units: number,
+	expiryTick: number,
+	expiryHealUnits: number,
+}
+export type ActivePoison = {
+	sourceUserId: number,
+	kind: string,
+	damageUnits: number,
+	ticksLeft: number,
+	intervalTicks: number,
+	nextTick: number,
+}
+export type ActiveMark = { sourceUserId: number, kind: string, expiryTick: number }
+export type ActiveStatus = {
+	actionUntilTick: number,
+	actionLocked: boolean,
+	shield: ActiveShield?,
+	poison: ActivePoison?,
+	marks: { [string]: ActiveMark },
+	bulwarkUntilTick: number,
+	smokeUntilTick: number,
+	dashBonus: number,
+	speedMultiplier: number,
+	cooldowns: { [string]: number },
+}
+export type PlayerSnapshot = {
+	position: Vector3,
+	yaw: number,
+	healthUnits: number,
+	maxHealthUnits: number,
+	alive: boolean,
+	deathTick: number?,
+	basicGateTick: number,
+	dashCooldownTick: number,
+	spawnProtectionEndTick: number,
+	dashIFrameEndTick: number,
+	activeStatus: ActiveStatus,
+}
+export type Snapshot = {
+	seed: number,
+	phase: Phase,
+	tick: number,
+	players: { [number]: PlayerSnapshot },
+	ledger: { [number]: { EffectiveDamageLedgerEntry } },
+	score: { [number]: number },
+	events: { { [string]: unknown } },
+	deaths: number,
+	diagnostics: {
+		accepted: number,
+		rejected: number,
+		damagePackets: number,
+		currentVetoes: number,
+		backlogMax: number,
+	},
+}
 export type Intent = {
 	sequence: number,
 	action: string,
@@ -32,6 +89,13 @@ export type Dependencies = {
 	currentLineOfSight: ((Vector3, Vector3) -> boolean)?,
 	sweep: ((Vector3, Vector3) -> Vector3)?,
 	onScoreHandoff: ((CombatScoreHandoff) -> ())?,
+	resolveActiveDamage: ((
+		number,
+		number,
+		number,
+		string,
+		number
+	) -> { hpUnits: number, shieldUnits: number })?,
 }
 
 type Geometry = { position: Vector3, yaw: number }
@@ -40,6 +104,7 @@ type PlayerState = {
 	position: Vector3,
 	yaw: number,
 	healthUnits: number,
+	maxHealthUnits: number,
 	alive: boolean,
 	lastSequence: number,
 	chainStartTick: number?,
@@ -54,6 +119,7 @@ type PlayerState = {
 	dashStep: Vector3?,
 	spawnProtectionEndTick: number,
 	deathTick: number?,
+	activeStatus: ActiveStatus,
 }
 type Strike = {
 	attackerUserId: number,
@@ -62,6 +128,12 @@ type Strike = {
 	hitTick: number,
 	rewindTick: number,
 	cameraYaw: number,
+}
+type DamagePacket = {
+	attackerUserId: number,
+	targetUserId: number,
+	damageUnits: number,
+	shieldUnits: number,
 }
 type LedgerEntry = EffectiveDamageLedgerEntry
 
@@ -77,6 +149,98 @@ end
 
 local function integer(value: number): boolean
 	return finite(value) and value % 1 == 0
+end
+
+local function nonNegativeInteger(value: number): boolean
+	return integer(value) and value >= 0
+end
+
+local function validActiveStatus(status: ActiveStatus): boolean
+	if
+		type(status.actionUntilTick) ~= "number"
+		or not nonNegativeInteger(status.actionUntilTick)
+		or type(status.actionLocked) ~= "boolean"
+		or type(status.bulwarkUntilTick) ~= "number"
+		or not nonNegativeInteger(status.bulwarkUntilTick)
+		or type(status.smokeUntilTick) ~= "number"
+		or not nonNegativeInteger(status.smokeUntilTick)
+		or type(status.dashBonus) ~= "number"
+		or not finite(status.dashBonus)
+		or status.dashBonus < 0
+		or type(status.speedMultiplier) ~= "number"
+		or not finite(status.speedMultiplier)
+		or status.speedMultiplier < 0
+		or type(status.cooldowns) ~= "table"
+		or type(status.marks) ~= "table"
+	then
+		return false
+	end
+	for id, deadline in status.cooldowns do
+		if
+			type(id) ~= "string"
+			or id == ""
+			or type(deadline) ~= "number"
+			or not nonNegativeInteger(deadline)
+		then
+			return false
+		end
+	end
+	local shield = status.shield
+	if
+		shield ~= nil
+		and (
+			type(shield) ~= "table"
+			or type(shield.kind) ~= "string"
+			or shield.kind == ""
+			or type(shield.units) ~= "number"
+			or not nonNegativeInteger(shield.units)
+			or type(shield.expiryTick) ~= "number"
+			or not nonNegativeInteger(shield.expiryTick)
+			or type(shield.expiryHealUnits) ~= "number"
+			or not nonNegativeInteger(shield.expiryHealUnits)
+		)
+	then
+		return false
+	end
+	local poison = status.poison
+	if
+		poison ~= nil
+		and (
+			type(poison) ~= "table"
+			or type(poison.sourceUserId) ~= "number"
+			or not integer(poison.sourceUserId)
+			or poison.sourceUserId <= 0
+			or type(poison.kind) ~= "string"
+			or poison.kind == ""
+			or type(poison.damageUnits) ~= "number"
+			or not nonNegativeInteger(poison.damageUnits)
+			or type(poison.ticksLeft) ~= "number"
+			or not nonNegativeInteger(poison.ticksLeft)
+			or type(poison.intervalTicks) ~= "number"
+			or not nonNegativeInteger(poison.intervalTicks)
+			or type(poison.nextTick) ~= "number"
+			or not nonNegativeInteger(poison.nextTick)
+		)
+	then
+		return false
+	end
+	for id, mark in status.marks do
+		if
+			type(id) ~= "string"
+			or id == ""
+			or type(mark) ~= "table"
+			or type(mark.sourceUserId) ~= "number"
+			or not integer(mark.sourceUserId)
+			or mark.sourceUserId <= 0
+			or type(mark.kind) ~= "string"
+			or mark.kind == ""
+			or type(mark.expiryTick) ~= "number"
+			or not nonNegativeInteger(mark.expiryTick)
+		then
+			return false
+		end
+	end
+	return true
 end
 
 local function normalizeAngle(angle: number): number
@@ -150,6 +314,7 @@ local function new(dependencies: Dependencies)
 			position = copyPosition(position),
 			yaw = normalizeAngle(yaw),
 			healthUnits = healthUnits,
+			maxHealthUnits = healthUnits,
 			alive = true,
 			lastSequence = 0,
 			chainStartTick = nil,
@@ -164,6 +329,18 @@ local function new(dependencies: Dependencies)
 			dashStep = nil,
 			spawnProtectionEndTick = 0,
 			deathTick = nil,
+			activeStatus = {
+				actionUntilTick = 0,
+				actionLocked = false,
+				shield = nil,
+				poison = nil,
+				marks = {},
+				bulwarkUntilTick = 0,
+				smokeUntilTick = 0,
+				dashBonus = 0,
+				speedMultiplier = 1,
+				cooldowns = {},
+			},
 		}
 		ledger[userId] = {}
 		score[userId] = 0
@@ -453,9 +630,18 @@ local function new(dependencies: Dependencies)
 		end
 		player.spawnProtectionEndTick = nowTick
 		local direction = Vector3.new(math.sin(intent.cameraYaw), 0, math.cos(intent.cameraYaw))
+		local activeDashBonus = player.activeStatus.dashBonus
+		local dashDistance = Combat.Dash.Distance
+		if
+			type(activeDashBonus) == "number"
+			and finite(activeDashBonus)
+			and activeDashBonus > 0
+		then
+			dashDistance += activeDashBonus
+		end
 		player.dashStartTick = nowTick
 		player.dashEndTick = nowTick + Combat.Dash.DurationTicks
-		player.dashStep = direction * (Combat.Dash.Distance / Combat.Dash.DurationTicks)
+		player.dashStep = direction * (dashDistance / Combat.Dash.DurationTicks)
 		player.dashCooldownTick = nowTick + Combat.Dash.CooldownTicks
 		player.dashRecoveryTick = nowTick + Combat.Dash.DurationTicks + Combat.Dash.RecoveryTicks
 		player.actionUntilTick = player.dashRecoveryTick
@@ -493,6 +679,7 @@ local function new(dependencies: Dependencies)
 		end
 		player.position = copyPosition(position)
 		player.healthUnits = healthUnits
+		player.maxHealthUnits = healthUnits
 		player.alive = true
 		player.chainStartTick = nil
 		player.chainStage = 0
@@ -506,6 +693,152 @@ local function new(dependencies: Dependencies)
 		player.deathTick = nil
 		ledger[userId] = {}
 		addEvent("respawn", nowTick, { userId = userId, protectionTicks = protectionTicks })
+		return { ok = true }
+	end
+
+	local function resolveDeath(targetUserId: number, dealerUserId: number?, tick: number)
+		local target = players[targetUserId]
+		if target == nil or not target.alive or target.healthUnits > 0 then
+			return
+		end
+		target.alive = false
+		target.deathTick = tick
+		deaths += 1
+		if dealerUserId ~= nil then
+			score[dealerUserId] = (score[dealerUserId] or 0) + Combat.Score.KnockoutPoints
+		end
+		local handoff = {
+			tick = tick,
+			victimUserId = targetUserId,
+			dealerUserId = dealerUserId or 0,
+			ledger = table.clone(ledger[targetUserId]),
+			lethalSource = if dealerUserId == nil then "Environment" else "Player",
+			score = if dealerUserId == nil then 0 else Combat.Score.KnockoutPoints,
+			rewardLedgerIncrement = if dealerUserId == nil then 0 else 1,
+		}
+		addEvent("death", tick, handoff)
+		if dependencies.onScoreHandoff ~= nil then
+			dependencies.onScoreHandoff(handoff)
+		end
+	end
+
+	local function applyExternalDamage(
+		targetUserId: number,
+		attackerUserId: number,
+		damageUnits: number,
+		shieldUnits: number,
+		source: string,
+		tick: number
+	): Result
+		local target = players[targetUserId]
+		if target == nil or not target.alive or not integer(tick) or tick < currentTick then
+			return reject("COMBAT_EXTERNAL_DAMAGE_INVALID")
+		end
+		if
+			not integer(damageUnits)
+			or damageUnits < 0
+			or not integer(shieldUnits)
+			or shieldUnits < 0
+			or type(source) ~= "string"
+			or source == ""
+		then
+			return reject("COMBAT_EXTERNAL_DAMAGE_INVALID")
+		end
+		local effectiveHp = math.min(damageUnits, target.healthUnits)
+		local effective = effectiveHp + shieldUnits
+		target.healthUnits -= effectiveHp
+		if effective > 0 then
+			if attackerUserId > 0 then
+				table.insert(ledger[targetUserId], {
+					attackerUserId = attackerUserId,
+					damageUnits = effective,
+					tick = tick,
+				})
+			end
+			diagnostics.damagePackets += 1
+			addEvent("damage", tick, {
+				attackerUserId = attackerUserId,
+				targetUserId = targetUserId,
+				damageUnits = effectiveHp,
+				shieldUnits = shieldUnits,
+				source = source,
+			})
+		end
+		if target.healthUnits <= 0 then
+			resolveDeath(targetUserId, if attackerUserId > 0 then attackerUserId else nil, tick)
+		end
+		return { ok = true }
+	end
+
+	local function applyExternalHeal(
+		userId: number,
+		healUnits: number,
+		source: string,
+		tick: number
+	): Result
+		local player = players[userId]
+		if
+			player == nil
+			or not player.alive
+			or not integer(healUnits)
+			or healUnits < 0
+			or not integer(tick)
+			or tick < currentTick
+			or source == ""
+		then
+			return reject("COMBAT_EXTERNAL_HEAL_INVALID")
+		end
+		local applied = math.min(healUnits, player.maxHealthUnits - player.healthUnits)
+		player.healthUnits += applied
+		addEvent("heal", tick, { userId = userId, healUnits = applied, source = source })
+		return { ok = true }
+	end
+
+	local function applyExternalMovement(
+		userId: number,
+		position: Vector3,
+		yaw: number,
+		tick: number
+	): Result
+		local player = players[userId]
+		if
+			player == nil
+			or not player.alive
+			or not finite(yaw)
+			or not integer(tick)
+			or tick < currentTick
+		then
+			return reject("COMBAT_EXTERNAL_MOVEMENT_INVALID")
+		end
+		player.position = copyPosition(position)
+		player.yaw = normalizeAngle(yaw)
+		addEvent("active-movement", tick, { userId = userId, position = copyPosition(position) })
+		return { ok = true }
+	end
+
+	local function setActiveStatus(userId: number, status: ActiveStatus, tick: number): Result
+		local player = players[userId]
+		if
+			player == nil
+			or not integer(tick)
+			or tick < currentTick
+			or not validActiveStatus(status)
+		then
+			return reject("COMBAT_ACTIVE_STATUS_INVALID")
+		end
+		player.activeStatus = {
+			actionUntilTick = status.actionUntilTick,
+			actionLocked = status.actionLocked,
+			shield = status.shield,
+			poison = status.poison,
+			marks = table.clone(status.marks),
+			bulwarkUntilTick = status.bulwarkUntilTick,
+			smokeUntilTick = status.smokeUntilTick,
+			dashBonus = status.dashBonus,
+			speedMultiplier = status.speedMultiplier,
+			cooldowns = table.clone(status.cooldowns),
+		}
+		player.actionUntilTick = math.max(player.actionUntilTick, status.actionUntilTick)
 		return { ok = true }
 	end
 
@@ -551,8 +884,7 @@ local function new(dependencies: Dependencies)
 			aliveSnapshot[userId] = player.alive
 			healthSnapshot[userId] = player.healthUnits
 		end
-		local packets: { { attackerUserId: number, targetUserId: number, damageUnits: number } } =
-			{}
+		local packets: { DamagePacket } = {}
 		for _, strike in strikes do
 			if aliveSnapshot[strike.attackerUserId] then
 				local targetUserId =
@@ -564,10 +896,20 @@ local function new(dependencies: Dependencies)
 						and tick >= target.spawnProtectionEndTick
 						and tick >= target.dashIFrameEndTick
 					if currentPass then
+						local resolved = if dependencies.resolveActiveDamage == nil
+							then { hpUnits = strike.damageUnits, shieldUnits = 0 }
+							else dependencies.resolveActiveDamage(
+								targetUserId :: number,
+								strike.attackerUserId,
+								strike.damageUnits,
+								if strike.stage == 3 then "B3" else "Basic",
+								tick
+							)
 						table.insert(packets, {
 							attackerUserId = strike.attackerUserId,
 							targetUserId = targetUserId :: number,
-							damageUnits = strike.damageUnits,
+							damageUnits = resolved.hpUnits,
+							shieldUnits = resolved.shieldUnits,
 						})
 					else
 						diagnostics.currentVetoes += 1
@@ -591,6 +933,7 @@ local function new(dependencies: Dependencies)
 		for _, packet in packets do
 			local available = remainingHealth[packet.targetUserId] or 0
 			local effective = math.min(packet.damageUnits, available)
+			local ledgerDamage = effective + packet.shieldUnits
 			if effective > 0 then
 				remainingHealth[packet.targetUserId] = available - effective
 				totals[packet.targetUserId] = (totals[packet.targetUserId] or 0) + effective
@@ -599,7 +942,7 @@ local function new(dependencies: Dependencies)
 				end
 				table.insert(ledger[packet.targetUserId], {
 					attackerUserId = packet.attackerUserId,
-					damageUnits = effective,
+					damageUnits = ledgerDamage,
 					tick = tick,
 				})
 				diagnostics.damagePackets += 1
@@ -607,6 +950,20 @@ local function new(dependencies: Dependencies)
 					attackerUserId = packet.attackerUserId,
 					targetUserId = packet.targetUserId,
 					damageUnits = effective,
+					shieldUnits = packet.shieldUnits,
+				})
+			elseif packet.shieldUnits > 0 then
+				table.insert(ledger[packet.targetUserId], {
+					attackerUserId = packet.attackerUserId,
+					damageUnits = packet.shieldUnits,
+					tick = tick,
+				})
+				diagnostics.damagePackets += 1
+				addEvent("damage", tick, {
+					attackerUserId = packet.attackerUserId,
+					targetUserId = packet.targetUserId,
+					damageUnits = 0,
+					shieldUnits = packet.shieldUnits,
 				})
 			end
 		end
@@ -623,26 +980,7 @@ local function new(dependencies: Dependencies)
 			local wasAlive = aliveSnapshot[targetUserId]
 			local target = players[targetUserId]
 			if wasAlive and target.healthUnits <= 0 then
-				target.alive = false
-				target.deathTick = tick
-				deaths += 1
-				local dealer = lethalDealer[targetUserId]
-				if dealer ~= nil then
-					score[dealer] = (score[dealer] or 0) + Combat.Score.KnockoutPoints
-				end
-				local handoff = {
-					tick = tick,
-					victimUserId = targetUserId,
-					dealerUserId = dealer or 0,
-					ledger = table.clone(ledger[targetUserId]),
-					lethalSource = if dealer == nil then "Environment" else "Player",
-					score = if dealer == nil then 0 else Combat.Score.KnockoutPoints,
-					rewardLedgerIncrement = if dealer == nil then 0 else 1,
-				}
-				addEvent("death", tick, handoff)
-				if dependencies.onScoreHandoff ~= nil then
-					dependencies.onScoreHandoff(handoff)
-				end
+				resolveDeath(targetUserId, lethalDealer[targetUserId], tick)
 			end
 		end
 	end
@@ -676,18 +1014,21 @@ local function new(dependencies: Dependencies)
 		end
 	end
 
-	local function snapshot()
-		local playerCopies: { [number]: { [string]: unknown } } = {}
+	local function snapshot(): Snapshot
+		local playerCopies: { [number]: PlayerSnapshot } = {}
 		for userId, player in players do
 			playerCopies[userId] = {
 				position = copyPosition(player.position),
 				yaw = player.yaw,
 				healthUnits = player.healthUnits,
+				maxHealthUnits = player.maxHealthUnits,
 				alive = player.alive,
 				deathTick = player.deathTick,
 				basicGateTick = player.basicGateTick,
 				dashCooldownTick = player.dashCooldownTick,
 				spawnProtectionEndTick = player.spawnProtectionEndTick,
+				dashIFrameEndTick = player.dashIFrameEndTick,
+				activeStatus = table.clone(player.activeStatus),
 			}
 		end
 		local ledgerCopies: { [number]: { LedgerEntry } } = {}
@@ -718,6 +1059,10 @@ local function new(dependencies: Dependencies)
 		step = step,
 		setPhase = setPhase,
 		respawn = respawn,
+		applyExternalDamage = applyExternalDamage,
+		applyExternalHeal = applyExternalHeal,
+		applyExternalMovement = applyExternalMovement,
+		setActiveStatus = setActiveStatus,
 		snapshot = snapshot,
 	})
 end

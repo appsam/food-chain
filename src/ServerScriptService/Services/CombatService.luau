@@ -12,6 +12,7 @@ local PerformanceSampler = require(ReplicatedStorage.Shared.Combat.PerformanceSa
 local Types = require(ReplicatedStorage.Shared.Types)
 local InputService = require(script.Parent.InputService)
 local RoundService = require(script.Parent.RoundService)
+local ActiveAbilityService = require(script.Parent.ActiveAbilityService)
 
 type Phase = CombatModel.Phase
 type CombatScoreHandoff = Types.CombatScoreHandoff
@@ -291,8 +292,56 @@ local function exactTodo12Args(): { string }?
 	return parts
 end
 
+local function exactTodo14Args(): { string }?
+	local args: unknown = StudioTestService:GetTestArgs()
+	if not RunService:IsStudio() or type(args) ~= "string" then
+		return nil
+	end
+	local parts = string.split(args, ":")
+	local mode = parts[3]
+	local bytes = tonumber(parts[9])
+	local bindingModule = ReplicatedStorage:FindFirstChild("BootstrapBuildBinding")
+	if
+		#parts ~= 10
+		or parts[1] ~= "todo14"
+		or parts[2] ~= "ability_pipeline"
+		or (mode ~= "happy" and mode ~= "failure")
+		or parts[5] ~= ""
+		or parts[6] == nil
+		or not string.match(parts[6], "^[0-9a-f]+$")
+		or #parts[6] ~= 40
+		or parts[7] == nil
+		or not string.match(parts[7], "^[0-9a-f]+$")
+		or #parts[7] ~= 40
+		or parts[8] == nil
+		or not string.match(parts[8], "^[0-9a-f]+$")
+		or #parts[8] ~= 64
+		or bytes == nil
+		or bytes <= 0
+		or bytes % 1 ~= 0
+		or parts[10] ~= table.concat({ parts[6], parts[7], parts[8], parts[9] }, ".")
+		or bindingModule == nil
+		or not bindingModule:IsA("ModuleScript")
+	then
+		return nil
+	end
+	local bindingOk, binding = pcall(require, bindingModule)
+	if
+		not bindingOk
+		or type(binding) ~= "table"
+		or binding.schemaVersion ~= 2
+		or binding.projectName ~= "FoodChain"
+		or binding.sourcesClean ~= true
+		or binding.commitSha ~= parts[6]
+		or binding.treeSha ~= parts[7]
+	then
+		return nil
+	end
+	return parts
+end
+
 local function studioMode(): boolean
-	return exactTodo12Args() ~= nil
+	return exactTodo12Args() ~= nil or exactTodo14Args() ~= nil
 end
 
 local function studioNetworkProfile(): string?
@@ -413,6 +462,7 @@ local function stop()
 	activeRuntime = nil
 	InputService.setValidatedIntentHandler(nil)
 	InputService.setIntentResultHandler(nil)
+	ActiveAbilityService.stop()
 	if runtime == nil then
 		return
 	end
@@ -434,6 +484,7 @@ local function start()
 	if activeRuntime ~= nil then
 		return
 	end
+	ActiveAbilityService.start()
 	local isStudioMode = studioMode()
 	local resultRemote, ownsResult = ensureRemote(RESULT_REMOTE_NAME, "FoodChainCombatService")
 	local readyRemote: RemoteEvent? = nil
@@ -481,6 +532,7 @@ local function start()
 		end,
 		sweep = sweepCharacterVolume,
 		onScoreHandoff = notifyDeathHandoff,
+		resolveActiveDamage = ActiveAbilityService.resolveCombatDamage,
 	})
 	local runtime: Runtime = {
 		model = model,
@@ -550,6 +602,7 @@ local function start()
 		return resolved
 	end
 	runtime.semanticModelUserId = modelUserIdForPlayer
+	ActiveAbilityService.bindCombatAuthority(runtime.model, modelUserIdForPlayer)
 
 	local function ensurePlayer(player: Player): number?
 		local modelUserId = modelUserIdForPlayer(player)
@@ -594,7 +647,9 @@ local function start()
 			end,
 			sweep = sweepCharacterVolume,
 			onScoreHandoff = notifyDeathHandoff,
+			resolveActiveDamage = ActiveAbilityService.resolveCombatDamage,
 		})
+		ActiveAbilityService.bindCombatAuthority(runtime.model, modelUserIdForPlayer)
 		local ordered = orderedStudioPlayers()
 		for index, player in ordered do
 			local modelUserId = modelUserIdForPlayer(player)
@@ -826,6 +881,7 @@ local function start()
 			scheduledBarrier.scheduledIntentReceivedTick = nil
 			submitProductionIntent(scheduledPlayer, scheduledIntent, tick, receivedTick)
 		end
+		ActiveAbilityService.stepAuthoritative(tick)
 		runtime.model.step(tick)
 		local snapshot = runtime.model.snapshot()
 		local barrier = runtime.studioSemanticBarrier
@@ -1161,15 +1217,26 @@ local function start()
 			profileState.serverEvidence.remoteInboundBytes += INTENT_PAYLOAD_BYTES
 		end
 		local nowTick = forcedTick or RoundService.getFixedTick()
-		local result = if modelUserId ~= nil and runtime.seeded[player]
-			then runtime.model.submit(modelUserId, {
-				sequence = intent.sequence,
-				action = intent.command,
-				state = intent.state,
-				clientTick = intent.clientTick,
-				cameraYaw = intent.cameraYaw,
-				rttMs = networkRttMs(player),
-			}, nowTick, receivedTick)
+		local result = if intent.command == "Active1" or intent.command == "Active2"
+			then ActiveAbilityService.handleIntent(
+				player,
+				if intent.command == "Active1" then 1 else 2,
+				nowTick,
+				intent.state
+			)
+			elseif modelUserId ~= nil and runtime.seeded[player] then runtime.model.submit(
+				modelUserId,
+				{
+					sequence = intent.sequence,
+					action = intent.command,
+					state = intent.state,
+					clientTick = intent.clientTick,
+					cameraYaw = intent.cameraYaw,
+					rttMs = networkRttMs(player),
+				},
+				nowTick,
+				receivedTick
+			)
 			else { ok = false, reason = "COMBAT_CHARACTER_UNAVAILABLE" }
 		if profileState ~= nil then
 			profileState.lastInputOutcome = if result.ok then "model-accepted" else "model-rejected"
@@ -1863,6 +1930,22 @@ local function getStudioDiagnostics()
 	}
 end
 
+local function getTodo14IngressDiagnosticsForStudioTests(player: Player)
+	local runtime = activeRuntime
+	if runtime == nil or exactTodo14Args() == nil then
+		error("TODO14_COMBAT_INGRESS_DIAGNOSTICS_DENIED")
+	end
+	local modelUserId = runtime.semanticModelUserId(player)
+	local root, humanoid = rootAndHumanoid(player)
+	return {
+		modelUserId = modelUserId,
+		model = runtime.model.snapshot(),
+		rootPosition = if root == nil then nil else root.Position,
+		humanoidHealth = if humanoid == nil then nil else humanoid.Health,
+		walkSpeed = if humanoid == nil then nil else humanoid.WalkSpeed,
+	}
+end
+
 return table.freeze({
 	start = start,
 	stop = stop,
@@ -1871,5 +1954,6 @@ return table.freeze({
 	sweepCharacterVolume = sweepCharacterVolume,
 	beginStudioProfile = beginStudioProfile,
 	getStudioDiagnostics = getStudioDiagnostics,
+	getTodo14IngressDiagnosticsForStudioTests = getTodo14IngressDiagnosticsForStudioTests,
 	observeDeathHandoff = observeDeathHandoff,
 })

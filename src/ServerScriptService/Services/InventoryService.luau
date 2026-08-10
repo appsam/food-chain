@@ -474,6 +474,25 @@ local function getActiveHarness(): Harness?
 	return if activeRuntime == nil then nil else activeRuntime.model
 end
 
+local function getActiveLoadout(userId: number): { string }
+	local runtime = activeRuntime
+	if runtime == nil then
+		return {}
+	end
+	for _, player in runtime.model.snapshot().players do
+		if player.userId == userId then
+			local result: { string } = {}
+			for _, activeId in player.active do
+				if activeId ~= nil then
+					table.insert(result, activeId)
+				end
+			end
+			return result
+		end
+	end
+	return {}
+end
+
 local function sealRawForGadget(
 	player: Player,
 	reference: GadgetRawRef,
@@ -695,6 +714,7 @@ InventoryService.stop = stop
 InventoryService.confirmReplacement = confirmReplacement
 InventoryService.getActiveHarnessForStudioTests = getActiveHarnessForStudioTests
 InventoryService.getActiveHarness = getActiveHarness
+InventoryService.getActiveLoadout = getActiveLoadout
 InventoryService.sealRawForGadget = sealRawForGadget
 InventoryService.transferRawForGadget = transferRawForGadget
 InventoryService.sealCandidateForGadget = sealCandidateForGadget
