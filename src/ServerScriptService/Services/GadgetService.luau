@@ -46,6 +46,8 @@ type Runtime = {
 	roundId: number,
 	remote: RemoteEvent,
 	result: RemoteEvent,
+	readyRemote: RemoteEvent,
+	startRemote: RemoteEvent,
 	connections: { RBXScriptConnection },
 	roundDisconnect: (() -> ())?,
 	placedByUser: { [number]: BasePart },
@@ -57,12 +59,16 @@ type Runtime = {
 	summary: Summary,
 	studioCounts: { [number]: number },
 	studioPrepared: boolean,
+	readyUsers: { [number]: boolean },
+	readyCount: number,
 }
 
 local GadgetService = {}
 local active: Runtime? = nil
 local REQUEST_REMOTE = "FoodChainGadgetRequest"
 local RESULT_REMOTE = "FoodChainGadgetResult"
+local CLIENT_READY_REMOTE = "FoodChainGadgetClientReady"
+local START_REMOTE = "FoodChainGadgetStart"
 local OBJECT_FOLDER = "FoodChainGadgetObjects"
 local PREMIUM = { SealCharm = true, ThiefGlove = true, DecoyOffering = true, PushPlate = true }
 local PLACED = { VineSnare = true, DecoyOffering = true, PushPlate = true }
@@ -93,10 +99,14 @@ local function ownedRemote(name: string): RemoteEvent
 		if not found:IsA("RemoteEvent") then
 			error(`GADGET_REMOTE_INVALID:{name}`)
 		end
+		if found:GetAttribute("OwnedBy") ~= "FoodChainGadgetService" then
+			error(`GADGET_REMOTE_OWNERSHIP_INVALID:{name}`)
+		end
 		return found
 	end
 	local remote = Instance.new("RemoteEvent")
 	remote.Name = name
+	remote:SetAttribute("OwnedBy", "FoodChainGadgetService")
 	remote.Parent = ReplicatedStorage
 	return remote
 end
@@ -818,6 +828,8 @@ local function start()
 		roundId = 1,
 		remote = ownedRemote(REQUEST_REMOTE),
 		result = ownedRemote(RESULT_REMOTE),
+		readyRemote = ownedRemote(CLIENT_READY_REMOTE),
+		startRemote = ownedRemote(START_REMOTE),
 		connections = {},
 		roundDisconnect = nil,
 		placedByUser = {},
@@ -845,6 +857,8 @@ local function start()
 		},
 		studioCounts = {},
 		studioPrepared = false,
+		readyUsers = {},
+		readyCount = 0,
 	}
 	active = runtime
 	for _, player in Players:GetPlayers() do
@@ -854,6 +868,26 @@ local function start()
 		runtime.connections,
 		Players.PlayerAdded:Connect(function(player)
 			seedPlayer(runtime, player, nil)
+		end)
+	)
+	table.insert(
+		runtime.connections,
+		runtime.readyRemote.OnServerEvent:Connect(function(player)
+			if
+				active ~= runtime
+				or player.Parent ~= Players
+				or runtime.readyUsers[player.UserId]
+			then
+				return
+			end
+			runtime.readyUsers[player.UserId] = true
+			runtime.readyCount += 1
+			player:SetAttribute("Todo11GadgetClientReady", true)
+			if runtime.readyCount == 6 and #Players:GetPlayers() == 6 then
+				for _, candidate in Players:GetPlayers() do
+					runtime.startRemote:FireClient(candidate)
+				end
+			end
 		end)
 	)
 	table.insert(

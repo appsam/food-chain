@@ -4,6 +4,11 @@ local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local StudioTestService = game:GetService("StudioTestService")
 
+local args = StudioTestService:GetTestArgs()
+if type(args) == "string" and string.sub(args, 1, 7) == "todo11:" then
+	return
+end
+
 local player = Players.LocalPlayer
 local readyEvent = ReplicatedStorage:WaitForChild("FoodChainBootstrapReady", 30) :: RemoteEvent?
 if readyEvent == nil then

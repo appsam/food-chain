@@ -18,6 +18,8 @@ end
 local player = Players.LocalPlayer
 local resultRemote = ReplicatedStorage:WaitForChild("FoodChainGadgetResult") :: RemoteEvent
 local requestRemote = ReplicatedStorage:WaitForChild("FoodChainGadgetRequest") :: RemoteEvent
+local readyRemote = ReplicatedStorage:WaitForChild("FoodChainGadgetClientReady") :: RemoteEvent
+local startRemote = ReplicatedStorage:WaitForChild("FoodChainGadgetStart") :: RemoteEvent
 while #Players:GetPlayers() < 6 or player.Character == nil do
 	task.wait(0.1)
 end
@@ -29,6 +31,7 @@ local playerIndex = table.find(ordered, player) or 0
 local received = 0
 local sent = 0
 local terminal = false
+local started = false
 
 local function sendNext()
 	if terminal then
@@ -60,7 +63,14 @@ resultRemote.OnClientEvent:Connect(function(result)
 		end
 	end
 end)
+startRemote.OnClientEvent:Connect(function()
+	started = true
+end)
 player:SetAttribute("Todo11GadgetReady", true)
+readyRemote:FireServer()
+while not started do
+	task.wait()
+end
 if mode == "failure" then
 	for attempt = 1, 3 do
 		task.delay(playerIndex * 0.08 + (attempt - 1) * 0.7, sendNext)
