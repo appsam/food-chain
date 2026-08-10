@@ -302,8 +302,12 @@ local function prepareStudioWorld(runtime: Runtime): boolean
 		if root == nil then
 			return false
 		end
-		local pad = if index == 6 then pads[5] else pads[index]
-		local offset = if index == 6 then Vector3.new(5, 3, 0) else Vector3.new(0, 3, 0)
+		local pad = if index == 2 or index == 6
+			then pads[if index == 2 then 1 else 5]
+			else pads[index]
+		local offset = if index == 2 or index == 6
+			then Vector3.new(5, 3, 0)
+			else Vector3.new(0, 3, 0)
 		root.CFrame = CFrame.new(pad.Position + offset)
 	end
 	runtime.model.setPhase("Phase1Main", math.floor(Workspace:GetServerTimeNow() * 60))

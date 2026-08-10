@@ -23,6 +23,14 @@ foreach ($token in @(
         $failures.Add("TODO11_SEQUENTIAL_SERVER_BARRIER_MISSING:$token")
     }
 }
+foreach ($token in @(
+    'then pads[if index == 2 then 1 else 5]',
+    'then Vector3.new(5, 3, 0)'
+)) {
+    if (-not $service.Contains($token, [StringComparison]::Ordinal)) {
+        $failures.Add("TODO11_HAPPY_TRIGGER_GEOMETRY_MISSING:$token")
+    }
+}
 
 $listenerIndex = $client.IndexOf('startRemote.OnClientEvent:Connect', [StringComparison]::Ordinal)
 $readyIndex = $client.IndexOf('readyRemote:FireServer()', [StringComparison]::Ordinal)
