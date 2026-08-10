@@ -10,6 +10,7 @@ type RoundService = { start: () -> () }
 type SpawnService = { start: () -> () }
 type InventoryService = { start: () -> () }
 type CraftingService = { start: () -> () }
+type CombatService = { start: () -> () }
 type ProfileBinding = { key: string, ownerToken: string }
 type GadgetOperation = {
 	opId: string,
@@ -49,6 +50,7 @@ type GadgetService = { start: (GadgetDependencies) -> () }
 local startupOrder: { string } = {
 	"Services",
 	"World",
+	"Combat",
 	"Inventory",
 	"Spawn",
 	"Crafting",
@@ -162,6 +164,18 @@ local function startBoundary(boundary: string): ()
 		end
 		local builder: WorldBuilder = loaded
 		builder.rebuild()
+	elseif boundary == "Combat" then
+		local servicesFolder = ServerScriptService:WaitForChild("Services")
+		local moduleScript = servicesFolder:WaitForChild("CombatService")
+		if not moduleScript:IsA("ModuleScript") then
+			error("COMBAT_SERVICE_MODULE_INVALID")
+		end
+		local loaded = require(moduleScript)
+		if type(loaded) ~= "table" or type(loaded.start) ~= "function" then
+			error("COMBAT_SERVICE_EXPORT_INVALID")
+		end
+		local service: CombatService = loaded
+		service.start()
 	elseif boundary == "Spawn" then
 		local servicesFolder = ServerScriptService:WaitForChild("Services")
 		local moduleScript = servicesFolder:WaitForChild("SpawnService")

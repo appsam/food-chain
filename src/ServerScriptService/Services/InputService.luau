@@ -8,7 +8,9 @@ local InputIntentContract = require(ReplicatedStorage.Shared.Net.InputIntentCont
 local REMOTE_NAME = "FoodChainInputIntent"
 local PHASE_ATTRIBUTE = "FoodChainPhase"
 
-type Result = { ok: boolean, reason: string? }
+type Intent = InputIntentContract.Intent
+type Result = { ok: boolean, reason: string?, intent: Intent? }
+type ValidatedIntentHandler = (Player, Intent) -> ()
 export type Harness = {
 	handle: (playerKey: string, tuple: { unknown }) -> Result,
 	resetPlayer: (playerKey: string) -> (),
@@ -18,6 +20,7 @@ local activeRemote: RemoteEvent? = nil
 local activeHarness: Harness? = nil
 local connections: { RBXScriptConnection } = {}
 local ownsRemote = false
+local validatedIntentHandler: ValidatedIntentHandler? = nil
 
 local function newHarness(getPhase: (string) -> string): Harness
 	local lastSequence: { [string]: number } = {}
@@ -41,7 +44,7 @@ local function newHarness(getPhase: (string) -> string): Harness
 				return { ok = false, reason = "INTENT_SEQUENCE_STALE" }
 			end
 			lastSequence[playerKey] = intent.sequence
-			return { ok = true }
+			return { ok = true, intent = intent }
 		end,
 		resetPlayer = function(playerKey: string)
 			lastSequence[playerKey] = nil
@@ -108,7 +111,11 @@ local function start(): RemoteEvent
 		remote.OnServerEvent:Connect(function(player: Player, ...: unknown)
 			local mounted = activeHarness
 			if mounted ~= nil then
-				mounted.handle(tostring(player.UserId), { ... })
+				local result = mounted.handle(tostring(player.UserId), { ... })
+				local handler = validatedIntentHandler
+				if result.ok and result.intent ~= nil and handler ~= nil then
+					handler(player, result.intent)
+				end
 			end
 		end)
 	)
@@ -124,4 +131,13 @@ local function start(): RemoteEvent
 	return remote
 end
 
-return table.freeze({ newHarness = newHarness, start = start, stop = stop })
+local function setValidatedIntentHandler(handler: ValidatedIntentHandler?)
+	validatedIntentHandler = handler
+end
+
+return table.freeze({
+	newHarness = newHarness,
+	start = start,
+	stop = stop,
+	setValidatedIntentHandler = setValidatedIntentHandler,
+})

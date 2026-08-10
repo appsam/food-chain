@@ -1,0 +1,46 @@
+[CmdletBinding()]
+param([string]$ReportPath)
+
+Set-StrictMode -Version Latest
+$ErrorActionPreference = "Stop"
+. (Join-Path (Split-Path -Parent $PSScriptRoot) "scripts\Project.Common.ps1")
+
+$root = Get-FoodChainRoot
+$checks = [System.Collections.Generic.List[object]]::new()
+function Add-Check([string]$Name, [bool]$Passed, [string]$Observable) {
+    $checks.Add([ordered]@{ name = $Name; passed = $Passed; observable = $Observable })
+}
+function Read-Source([string]$Path) {
+    return Get-Content -LiteralPath (Join-Path $root $Path) -Raw
+}
+
+$config = Read-Source "src/ReplicatedStorage/Shared/Config/Combat.luau"
+$model = Read-Source "src/ReplicatedStorage/Shared/Combat/CombatModel.luau"
+$service = Read-Source "src/ServerScriptService/Services/CombatService.luau"
+$round = Read-Source "src/ServerScriptService/Services/RoundService.luau"
+$input = Read-Source "src/ServerScriptService/Services/InputService.luau"
+$runner = Read-Source "tests/TestRunner.server.luau"
+$suite = Read-Source "tests/combat/CombatSuite.luau"
+
+Add-Check "combat-config" ($config -match 'Damage = 9' -and $config -match 'Damage = 14' -and $config -match 'CooldownTicks = 360') "9/9/14 and dash360"
+Add-Check "authoritative-model" ($model -match 'CLIENT_AUTHORITY_FORGED' -and $model -match 'selectTarget' -and $model -match 'resolveStrikes') "forged authority, selector, batch resolver"
+$roundHeartbeatCount = [regex]::Matches($round, 'RunService\.Heartbeat:Connect').Count
+$combatHeartbeatCount = [regex]::Matches($service, 'RunService\.Heartbeat:Connect').Count
+Add-Check "single-heartbeat-owner" ($roundHeartbeatCount -eq 1 -and $combatHeartbeatCount -eq 0) "RoundService=$roundHeartbeatCount CombatService=$combatHeartbeatCount"
+Add-Check "validated-intent-boundary" ($input -match 'setValidatedIntentHandler' -and $service -match 'InputService\.setValidatedIntentHandler') "InputService->CombatService"
+Add-Check "todo12-runner" ($runner -match 'todo12:' -and $runner -match 'name = "combat"') "runner prefix+suite"
+Add-Check "deterministic-matrix" ($suite -match 'for acceptedTick = 17, 30' -and $suite -match 'for acceptedTick = 48, 63' -and $suite -match 'ttkTicks = 497') "all window ticks and TTK497"
+Add-Check "trade-rewind" ($suite -match 'rewind ticks' -and $suite -match 'two deaths' -and $suite -match 'dash iframe veto') "rewind6 trade iframe"
+Add-Check "studio-boundary" ($suite -match 'studio-two-client-production-combat-happy' -and $suite -match 'state.validated == 2000') "2 clients x1000/profile"
+
+$failed = @($checks | Where-Object { -not $_.passed })
+$report = [ordered]@{
+    schemaVersion = 1
+    status = if ($failed.Count -eq 0) { "PASS" } else { "FAIL" }
+    checks = @($checks)
+    failures = @($failed | ForEach-Object { $_.name })
+    capturedAt = [DateTimeOffset]::Now.ToString("o")
+}
+if ($ReportPath) { Write-FoodChainJson -Value $report -Path (Assert-FoodChainDescendant -Root $root -Path $ReportPath -FailureName "TODO12_REPORT_OUTSIDE_ROOT") -Depth 20 }
+$report | ConvertTo-Json -Depth 20
+if ($failed.Count -gt 0) { exit 1 }

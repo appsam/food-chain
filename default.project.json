@@ -58,6 +58,9 @@
         "Gadgets": {
           "$path": "tests/gadgets"
         },
+        "Combat": {
+          "$path": "tests/combat"
+        },
         "Support": {
           "$path": "tests/support"
         }
@@ -90,6 +93,9 @@
         },
         "Todo11GadgetStudioClient": {
           "$path": "tests/bootstrap/Todo11GadgetStudioClient.client.luau"
+        },
+        "Todo12CombatStudioClient": {
+          "$path": "tests/bootstrap/Todo12CombatStudioClient.client.luau"
         }
       }
     },

@@ -23,6 +23,26 @@ export type RecipeId =
 	| "Stalker"
 	| "Swift"
 export type ActionId = "Basic" | "Dash" | "Active1" | "Active2" | "Utility"
+export type CombatActionIntent = {
+	sequence: number,
+	action: "Attack" | "Dash",
+	state: "Begin" | "End" | "Cancel",
+	clientTick: number,
+	cameraYaw: number,
+	rttMs: number,
+}
+export type EffectiveDamageLedgerEntry = {
+	attackerUserId: number,
+	damageUnits: number,
+	tick: number,
+}
+export type CombatScoreHandoff = {
+	tick: number,
+	victimUserId: number,
+	dealerUserId: number,
+	score: number,
+	rewardLedgerIncrement: number,
+}
 export type StockSku =
 	"SealCharmStock1"
 	| "ThiefGloveStock1"

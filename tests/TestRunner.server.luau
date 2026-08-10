@@ -26,6 +26,7 @@ if
 		and string.sub(rawArgs, 1, 6) ~= "todo9:"
 		and string.sub(rawArgs, 1, 7) ~= "todo10:"
 		and string.sub(rawArgs, 1, 7) ~= "todo11:"
+		and string.sub(rawArgs, 1, 7) ~= "todo12:"
 	)
 then
 	return
@@ -39,6 +40,7 @@ local requestedTest = parts[5]
 local nonStudioRoundMatrix = requestedSuite == "round" and requestedTest == "nonstudio"
 local nonStudioSpawnMatrix = requestedSuite == "spawn" and requestedTest == "nonstudio"
 local nonStudioCraftingMatrix = requestedSuite == "crafting" and requestedTest == "nonstudio"
+local nonStudioCombatMatrix = requestedSuite == "combat" and requestedTest == "nonstudio"
 
 local function selectedByNonStudioMatrix(testName: string): boolean
 	if nonStudioRoundMatrix then
@@ -50,6 +52,9 @@ local function selectedByNonStudioMatrix(testName: string): boolean
 	elseif nonStudioCraftingMatrix then
 		return testName ~= "studio-four-client-production-crafting-boundary"
 			and testName ~= "studio-four-client-production-crafting-failure-surfaces"
+	elseif nonStudioCombatMatrix then
+		return testName ~= "studio-two-client-production-combat-happy"
+			and testName ~= "studio-two-client-production-combat-failure"
 	end
 	return false
 end
@@ -67,7 +72,11 @@ local function finishEarly(reason: string)
 	})
 end
 
-if string.sub(rawArgs, 1, 7) == "todo10:" or string.sub(rawArgs, 1, 7) == "todo11:" then
+if
+	string.sub(rawArgs, 1, 7) == "todo10:"
+	or string.sub(rawArgs, 1, 7) == "todo11:"
+	or string.sub(rawArgs, 1, 7) == "todo12:"
+then
 	local expectedCommit = parts[6]
 	local expectedTree = parts[7]
 	local expectedPlaceSha = parts[8]
@@ -154,6 +163,7 @@ local suiteModules = {
 	{ name = "inventory", parent = "Inventory", module = "InventorySuite" },
 	{ name = "crafting", parent = "Inventory", module = "CraftingSuite" },
 	{ name = "gadget-transactions", parent = "Gadgets", module = "GadgetSuite" },
+	{ name = "combat", parent = "Combat", module = "CombatSuite" },
 }
 
 local results: { unknown } = {}

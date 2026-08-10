@@ -1,0 +1,681 @@
+--!strict
+
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local Players = game:GetService("Players")
+local ServerScriptService = game:GetService("ServerScriptService")
+local StudioTestService = game:GetService("StudioTestService")
+
+local Combat = require(ReplicatedStorage.Shared.Config.Combat)
+local CombatModel = require(ReplicatedStorage.Shared.Combat.CombatModel)
+local CombatService = require(ServerScriptService.Services.CombatService)
+
+type TestCase = { name: string, class: "happy" | "failure", run: (number) -> unknown }
+
+local function equal(actual: unknown, expected: unknown, label: string)
+	if actual ~= expected then
+		error(`{label}: expected={tostring(expected)} actual={tostring(actual)}`)
+	end
+end
+
+local function truthy(value: unknown, label: string)
+	if not value then
+		error(label)
+	end
+end
+
+local function fixture(phase: string?)
+	local world = {
+		historicalLos = true,
+		currentLos = true,
+		wallX = nil :: number?,
+	}
+	local model = CombatModel.new({
+		seed = 41001,
+		phase = phase or "Phase2",
+		historicalLineOfSight = function(_from: Vector3, _to: Vector3, _tick: number): boolean
+			return world.historicalLos
+		end,
+		currentLineOfSight = function(_from: Vector3, _to: Vector3): boolean
+			return world.currentLos
+		end,
+		sweep = function(from: Vector3, to: Vector3): Vector3
+			local wallX = world.wallX
+			if wallX ~= nil and from.X < wallX and to.X >= wallX then
+				return Vector3.new(wallX - 0.25, to.Y, to.Z)
+			end
+			return to
+		end,
+	})
+	return model, world
+end
+
+local function seedDuel(model: any, health: number?)
+	model.seedPlayer(101, Vector3.new(0, 0, 0), 0, health or 1000)
+	model.seedPlayer(202, Vector3.new(0, 0, 6), math.pi, health or 1000)
+	model.recordGeometry(594)
+end
+
+local tests: { TestCase } = {}
+
+local function todo12Mode(expected: string): boolean
+	local args = StudioTestService:GetTestArgs()
+	if type(args) ~= "string" or string.sub(args, 1, 7) ~= "todo12:" then
+		return false
+	end
+	return string.split(args, ":")[3] == expected
+end
+
+local function waitUntil(predicate: () -> boolean, timeoutSeconds: number, reason: string)
+	local startedAt = os.clock()
+	while not predicate() do
+		if os.clock() - startedAt >= timeoutSeconds then
+			error(reason)
+		end
+		task.wait(0.05)
+	end
+end
+
+local function countMap(values: { [number]: unknown }): number
+	local count = 0
+	for _ in values do
+		count += 1
+	end
+	return count
+end
+
+table.insert(tests, {
+	name = "integer-tick-chain-contract",
+	class = "happy",
+	run = function(_seed: number)
+		equal(Combat.BasicChain[1].StartupTicks, 11, "B1 startup")
+		equal(Combat.BasicChain[1].ActiveTicks, 6, "B1 active")
+		equal(Combat.BasicChain[2].StartTicks, 30, "B2 start")
+		equal(Combat.BasicChain[2].StartupTicks, 12, "B2 startup")
+		equal(Combat.BasicChain[3].StartTicks, 63, "B3 start")
+		equal(Combat.BasicChain[3].StartupTicks, 15, "B3 startup")
+		equal(Combat.BasicResetTicks[1], 54, "B1 reset")
+		equal(Combat.BasicResetTicks[2], 108, "B2 reset")
+		equal(Combat.BasicResetTicks[3], 162, "B3 reset")
+		for acceptedTick = 17, 30 do
+			local model = fixture()
+			seedDuel(model)
+			truthy(
+				model.submit(101, {
+					sequence = 1,
+					action = "Attack",
+					state = "Begin",
+					clientTick = 0,
+					cameraYaw = 0,
+					rttMs = 100,
+				}, 0).ok,
+				"B1"
+			)
+			local result = model.submit(101, {
+				sequence = 2,
+				action = "Attack",
+				state = "Begin",
+				clientTick = acceptedTick,
+				cameraYaw = 0,
+				rttMs = 100,
+			}, acceptedTick)
+			truthy(
+				result.ok and result.stage == 2 and result.hitTick == 42,
+				`B2 tick {acceptedTick}`
+			)
+		end
+		for acceptedTick = 48, 63 do
+			local model = fixture()
+			seedDuel(model)
+			truthy(
+				model.submit(101, {
+					sequence = 1,
+					action = "Attack",
+					state = "Begin",
+					clientTick = 0,
+					cameraYaw = 0,
+					rttMs = 100,
+				}, 0).ok,
+				"B1"
+			)
+			truthy(
+				model.submit(101, {
+					sequence = 2,
+					action = "Attack",
+					state = "Begin",
+					clientTick = 17,
+					cameraYaw = 0,
+					rttMs = 100,
+				}, 17).ok,
+				"B2"
+			)
+			local result = model.submit(101, {
+				sequence = 3,
+				action = "Attack",
+				state = "Begin",
+				clientTick = acceptedTick,
+				cameraYaw = 0,
+				rttMs = 100,
+			}, acceptedTick)
+			truthy(
+				result.ok and result.stage == 3 and result.hitTick == 78,
+				`B3 tick {acceptedTick}`
+			)
+		end
+		return { b2Ticks = 14, b3Ticks = 16, resetTicks = Combat.BasicResetTicks }
+	end,
+})
+
+table.insert(tests, {
+	name = "studio-two-client-production-combat-happy",
+	class = "happy",
+	run = function(_seed: number)
+		if not todo12Mode("happy") then
+			return { skipped = "non-todo12-happy" }
+		end
+		waitUntil(function(): boolean
+			local diagnostics = CombatService.getStudioDiagnostics()
+			return #Players:GetPlayers() == 2 and diagnostics ~= nil and diagnostics.ready == 2
+		end, 60, "COMBAT_STUDIO_READY_TIMEOUT")
+		local evidence: { [string]: unknown } = {}
+		for _, profile in { "0", "50", "150" } do
+			truthy(CombatService.beginStudioProfile(profile), `network profile {profile}`)
+			waitUntil(function(): boolean
+				local diagnostics = CombatService.getStudioDiagnostics()
+				local state = if diagnostics == nil then nil else diagnostics.profiles[profile]
+				return state ~= nil
+					and state.validated == 2000
+					and countMap(state.clientSummaries) == 2
+			end, 90, `COMBAT_PROFILE_TIMEOUT:{profile}`)
+			local diagnostics = CombatService.getStudioDiagnostics()
+			local state = diagnostics.profiles[profile]
+			equal(state.validated, 2000, `validated intents {profile}`)
+			truthy(state.modelAccepted > 0, `production model boundary {profile}`)
+			for userId, summary in state.clientSummaries do
+				equal(summary.samples, 1000, `samples {profile}:{userId}`)
+				local ackLimit = if profile == "150" then 380 else 180
+				truthy(summary.ackP95Ms <= ackLimit, `ack p95 {profile}:{userId}`)
+				truthy(summary.convergenceP99Ms <= 700, `convergence p99 {profile}:{userId}`)
+			end
+			evidence[profile] = state
+		end
+		return evidence
+	end,
+})
+
+table.insert(tests, {
+	name = "studio-two-client-production-combat-failure",
+	class = "failure",
+	run = function(_seed: number)
+		if not todo12Mode("failure") then
+			return { skipped = "non-todo12-failure" }
+		end
+		waitUntil(function(): boolean
+			local diagnostics = CombatService.getStudioDiagnostics()
+			return #Players:GetPlayers() == 2 and diagnostics ~= nil and diagnostics.ready == 2
+		end, 60, "COMBAT_STUDIO_FAILURE_READY_TIMEOUT")
+		local before = CombatService.getStudioDiagnostics().model
+		truthy(CombatService.beginStudioProfile("0"), "failure profile")
+		waitUntil(function(): boolean
+			local diagnostics = CombatService.getStudioDiagnostics()
+			local state = if diagnostics == nil then nil else diagnostics.profiles["0"]
+			return state ~= nil and state.validated == 2000 and countMap(state.clientSummaries) == 2
+		end, 90, "COMBAT_FAILURE_PROFILE_TIMEOUT")
+		local after = CombatService.getStudioDiagnostics()
+		local state = after.profiles["0"]
+		truthy(state.modelRejected > 0, "attack-rate/replay boundary rejected")
+		truthy(
+			after.model.diagnostics.damagePackets >= before.diagnostics.damagePackets,
+			"damage ledger monotonic"
+		)
+		return {
+			validated = state.validated,
+			modelAccepted = state.modelAccepted,
+			modelRejected = state.modelRejected,
+			diagnostics = after.model.diagnostics,
+		}
+	end,
+})
+
+table.insert(tests, {
+	name = "chain-boundaries-distinct-taps-and-gates",
+	class = "failure",
+	run = function(_seed: number)
+		local model = fixture()
+		seedDuel(model)
+		truthy(
+			model.submit(101, {
+				sequence = 1,
+				action = "Attack",
+				state = "Begin",
+				clientTick = 0,
+				cameraYaw = 0,
+				rttMs = 100,
+			}, 0).ok,
+			"B1 accepted"
+		)
+		equal(
+			model.submit(101, {
+				sequence = 2,
+				action = "Attack",
+				state = "End",
+				clientTick = 17,
+				cameraYaw = 0,
+				rttMs = 100,
+			}, 17).reason,
+			"ATTACK_DISTINCT_BEGIN_REQUIRED",
+			"held/end"
+		)
+		equal(
+			model.submit(101, {
+				sequence = 3,
+				action = "Attack",
+				state = "Begin",
+				clientTick = 16,
+				cameraYaw = 0,
+				rttMs = 100,
+			}, 16).reason,
+			"BASIC_INPUT_WINDOW",
+			"B2 early"
+		)
+		truthy(
+			model.submit(101, {
+				sequence = 4,
+				action = "Attack",
+				state = "Begin",
+				clientTick = 30,
+				cameraYaw = 0,
+				rttMs = 100,
+			}, 30).ok,
+			"B2 last tick"
+		)
+		equal(
+			model.submit(101, {
+				sequence = 5,
+				action = "Attack",
+				state = "Begin",
+				clientTick = 47,
+				cameraYaw = 0,
+				rttMs = 100,
+			}, 47).reason,
+			"BASIC_INPUT_WINDOW",
+			"B3 early"
+		)
+		truthy(
+			model.submit(101, {
+				sequence = 6,
+				action = "Attack",
+				state = "Begin",
+				clientTick = 63,
+				cameraYaw = 0,
+				rttMs = 100,
+			}, 63).ok,
+			"B3 last tick"
+		)
+		equal(
+			model.submit(101, {
+				sequence = 7,
+				action = "Attack",
+				state = "Begin",
+				clientTick = 161,
+				cameraYaw = 0,
+				rttMs = 100,
+			}, 161).reason,
+			"BASIC_GATE",
+			"restart before B3 gate"
+		)
+		truthy(
+			model.submit(101, {
+				sequence = 8,
+				action = "Attack",
+				state = "Begin",
+				clientTick = 162,
+				cameraYaw = 0,
+				rttMs = 100,
+			}, 162).ok,
+			"restart at gate"
+		)
+		return model.snapshot()
+	end,
+})
+
+table.insert(tests, {
+	name = "active-windows-single-hit-on-every-integer-tick",
+	class = "happy",
+	run = function(_seed: number)
+		for stage = 1, 3 do
+			local model = fixture()
+			seedDuel(model, 2000)
+			model.submit(101, {
+				sequence = 1,
+				action = "Attack",
+				state = "Begin",
+				clientTick = 0,
+				cameraYaw = 0,
+				rttMs = 100,
+			}, 0)
+			if stage >= 2 then
+				model.submit(101, {
+					sequence = 2,
+					action = "Attack",
+					state = "Begin",
+					clientTick = 17,
+					cameraYaw = 0,
+					rttMs = 100,
+				}, 17)
+			end
+			if stage >= 3 then
+				model.submit(101, {
+					sequence = 3,
+					action = "Attack",
+					state = "Begin",
+					clientTick = 48,
+					cameraYaw = 0,
+					rttMs = 100,
+				}, 48)
+			end
+			local startTick = if stage == 1 then 11 elseif stage == 2 then 42 else 78
+			local activeTicks = Combat.BasicChain[stage].ActiveTicks
+			model.step(startTick - 1)
+			local before = model.snapshot().players[202].healthUnits
+			for tick = startTick, startTick + activeTicks - 1 do
+				model.step(tick)
+				local expected = before - Combat.BasicChain[stage].Damage * 10
+				equal(
+					model.snapshot().players[202].healthUnits,
+					expected,
+					`stage {stage} tick {tick}`
+				)
+			end
+		end
+		return { b1 = 6, b2 = 6, b3 = 8 }
+	end,
+})
+
+table.insert(tests, {
+	name = "selector-yaw-distance-userid-and-geometry-vetoes",
+	class = "failure",
+	run = function(_seed: number)
+		local model, world = fixture()
+		model.seedPlayer(101, Vector3.new(0, 0, 0), 0, 1000)
+		model.seedPlayer(202, Vector3.new(0.5, 0, 6), math.pi, 1000)
+		model.seedPlayer(303, Vector3.new(-0.5, 0, 6), math.pi, 1000)
+		model.recordGeometry(0)
+		local selected = model.selectTarget(101, 0, 0)
+		equal(selected, 202, "yaw/distance/UserId tie")
+		model.setPosition(202, Vector3.new(0, 5, 6), math.pi)
+		model.setPosition(303, Vector3.new(0, 0, 8), math.pi)
+		model.recordGeometry(1)
+		equal(model.selectTarget(101, 0, 1), nil, "range and vertical")
+		model.setPosition(303, Vector3.new(6, 0, 0), math.pi)
+		model.recordGeometry(2)
+		equal(model.selectTarget(101, 0, 2), nil, "70 degree full cone")
+		model.setPosition(303, Vector3.new(0, 0, 6), math.pi)
+		model.recordGeometry(3)
+		world.historicalLos = false
+		equal(model.selectTarget(101, 0, 3), nil, "historical LOS")
+		return { selectorOrder = { "yaw", "distance", "UserId" } }
+	end,
+})
+
+table.insert(tests, {
+	name = "dash-sweep-iframe-cooldown-and-phase1",
+	class = "failure",
+	run = function(_seed: number)
+		local model, world = fixture()
+		seedDuel(model)
+		world.wallX = 5
+		local dash = model.submit(101, {
+			sequence = 1,
+			action = "Dash",
+			state = "Begin",
+			clientTick = 0,
+			cameraYaw = math.pi / 2,
+			rttMs = 100,
+		}, 0)
+		truthy(dash.ok, "dash accepted")
+		equal(dash.iframeEndTick, 8, "iframe end")
+		model.step(15)
+		truthy(model.snapshot().players[101].position.X < 5, "swept collision stops before wall")
+		equal(
+			model.submit(101, {
+				sequence = 2,
+				action = "Dash",
+				state = "Begin",
+				clientTick = 359,
+				cameraYaw = 0,
+				rttMs = 100,
+			}, 359).reason,
+			"DASH_COOLDOWN",
+			"cooldown 359"
+		)
+		truthy(
+			model.submit(101, {
+				sequence = 3,
+				action = "Dash",
+				state = "Begin",
+				clientTick = 360,
+				cameraYaw = 0,
+				rttMs = 100,
+			}, 360).ok,
+			"cooldown 360"
+		)
+		local phase1 = fixture("Phase1")
+		seedDuel(phase1)
+		local phaseDash = phase1.submit(101, {
+			sequence = 1,
+			action = "Dash",
+			state = "Begin",
+			clientTick = 0,
+			cameraYaw = 0,
+			rttMs = 100,
+		}, 0)
+		truthy(phaseDash.ok, "Phase1 movement dash")
+		equal(phaseDash.iframeEndTick, nil, "Phase1 no iframe")
+		equal(
+			phase1.submit(101, {
+				sequence = 2,
+				action = "Attack",
+				state = "Begin",
+				clientTick = 20,
+				cameraYaw = 0,
+				rttMs = 100,
+			}, 20).reason,
+			"COMBAT_PHASE_REQUIRED",
+			"Phase1 attack"
+		)
+		equal(phase1.snapshot().players[202].healthUnits, 1000, "Phase1 zero health change")
+		return { distance = Combat.Dash.Distance, duration = Combat.Dash.DurationTicks }
+	end,
+})
+
+table.insert(tests, {
+	name = "combat-trade-rewind-current-veto-and-ledger-expiry",
+	class = "happy",
+	run = function(_seed: number)
+		local model = fixture()
+		seedDuel(model, 90)
+		local a = model.submit(101, {
+			sequence = 1,
+			action = "Attack",
+			state = "Begin",
+			clientTick = 594,
+			cameraYaw = 0,
+			rttMs = 100,
+		}, 600)
+		local b = model.submit(202, {
+			sequence = 1,
+			action = "Attack",
+			state = "Begin",
+			clientTick = 594,
+			cameraYaw = math.pi,
+			rttMs = 100,
+		}, 600)
+		truthy(a.ok and b.ok, "trade accepted")
+		equal(a.rewindTicks, 6, "rewind ticks")
+		model.step(611)
+		local snapshot = model.snapshot()
+		equal(snapshot.players[101].healthUnits, 0, "A lethal")
+		equal(snapshot.players[202].healthUnits, 0, "B lethal")
+		equal(snapshot.deaths, 2, "two deaths")
+		equal(snapshot.score[101], 2, "A score")
+		equal(snapshot.score[202], 2, "B score")
+		equal(#snapshot.ledger[101], 1, "A victim ledger")
+		model.step(1091)
+		equal(#model.snapshot().ledger[101], 0, "ledger expires after 480 ticks")
+
+		local blocked, blockedWorld = fixture()
+		seedDuel(blocked, 90)
+		blocked.submit(101, {
+			sequence = 1,
+			action = "Attack",
+			state = "Begin",
+			clientTick = 594,
+			cameraYaw = 0,
+			rttMs = 100,
+		}, 600)
+		blockedWorld.currentLos = false
+		blocked.step(611)
+		equal(blocked.snapshot().players[202].healthUnits, 90, "current LOS veto")
+
+		local iframe = fixture()
+		seedDuel(iframe, 90)
+		iframe.submit(101, {
+			sequence = 1,
+			action = "Attack",
+			state = "Begin",
+			clientTick = 594,
+			cameraYaw = 0,
+			rttMs = 100,
+		}, 600)
+		iframe.submit(202, {
+			sequence = 1,
+			action = "Dash",
+			state = "Begin",
+			clientTick = 598,
+			cameraYaw = math.pi,
+			rttMs = 100,
+		}, 604)
+		iframe.step(611)
+		equal(iframe.snapshot().players[202].healthUnits, 90, "dash iframe veto")
+		return snapshot.events
+	end,
+})
+
+table.insert(tests, {
+	name = "rewind-clamp-authority-and-malformed-intents",
+	class = "failure",
+	run = function(_seed: number)
+		local model = fixture()
+		seedDuel(model)
+		equal(model.rewindTicks(0), 6, "minimum rewind")
+		equal(model.rewindTicks(100), 6, "100ms rewind")
+		equal(model.rewindTicks(200), 9, "150ms cap")
+		equal(model.rewindTicks(1000), 9, "large RTT cap")
+		equal(
+			model.submit(101, {
+				sequence = 1,
+				action = "Attack",
+				state = "Begin",
+				clientTick = 0,
+				cameraYaw = 0 / 0,
+				rttMs = 100,
+			}, 0).reason,
+			"COMBAT_INTENT_INVALID",
+			"NaN yaw"
+		)
+		equal(
+			model.submit(101, {
+				sequence = 1,
+				action = "Attack",
+				state = "Begin",
+				clientTick = 0,
+				cameraYaw = 0,
+				rttMs = 100,
+				targetUserId = 202,
+			}, 0).reason,
+			"CLIENT_AUTHORITY_FORGED",
+			"forged target"
+		)
+		truthy(
+			model.submit(101, {
+				sequence = 2,
+				action = "Attack",
+				state = "Begin",
+				clientTick = 0,
+				cameraYaw = 0,
+				rttMs = 100,
+			}, 0).ok,
+			"valid after forged reject"
+		)
+		equal(
+			model.submit(101, {
+				sequence = 2,
+				action = "Attack",
+				state = "Begin",
+				clientTick = 0,
+				cameraYaw = 0,
+				rttMs = 100,
+			}, 0).reason,
+			"COMBAT_SEQUENCE_STALE",
+			"replay"
+		)
+		return model.snapshot().diagnostics
+	end,
+})
+
+table.insert(tests, {
+	name = "perfect-basic-ttk-and-active-window-ledger",
+	class = "happy",
+	run = function(_seed: number)
+		local model = fixture()
+		seedDuel(model, 1000)
+		local sequence = 0
+		for chainStart = 0, 486, 162 do
+			sequence += 1
+			truthy(
+				model.submit(101, {
+					sequence = sequence,
+					action = "Attack",
+					state = "Begin",
+					clientTick = chainStart,
+					cameraYaw = 0,
+					rttMs = 100,
+				}, chainStart).ok,
+				"chain B1"
+			)
+			if chainStart < 486 then
+				sequence += 1
+				truthy(
+					model.submit(101, {
+						sequence = sequence,
+						action = "Attack",
+						state = "Begin",
+						clientTick = chainStart + 17,
+						cameraYaw = 0,
+						rttMs = 100,
+					}, chainStart + 17).ok,
+					"chain B2"
+				)
+				sequence += 1
+				truthy(
+					model.submit(101, {
+						sequence = sequence,
+						action = "Attack",
+						state = "Begin",
+						clientTick = chainStart + 48,
+						cameraYaw = 0,
+						rttMs = 100,
+					}, chainStart + 48).ok,
+					"chain B3"
+				)
+			end
+		end
+		model.step(497)
+		equal(model.snapshot().players[202].healthUnits, 0, "100 HP defeated")
+		equal(model.snapshot().players[202].deathTick, 497, "TTK hit tick")
+		truthy(497 / 60 > 8.2 and 497 / 60 < 8.4, "TTK about 8.3 seconds")
+		return { ttkTicks = 497, ttkSeconds = 497 / 60 }
+	end,
+})
+
+return table.freeze({ name = "combat", tests = tests })

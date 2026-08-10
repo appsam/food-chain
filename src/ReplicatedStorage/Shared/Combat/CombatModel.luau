@@ -1,0 +1,628 @@
+--!strict
+
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+
+local Combat = require(ReplicatedStorage.Shared.Config.Combat)
+local Types = require(ReplicatedStorage.Shared.Types)
+
+export type Phase = "Lobby" | "Phase1" | "Phase2" | "Results"
+export type EffectiveDamageLedgerEntry = Types.EffectiveDamageLedgerEntry
+export type CombatScoreHandoff = Types.CombatScoreHandoff
+export type Intent = {
+	sequence: number,
+	action: string,
+	state: string,
+	clientTick: number,
+	cameraYaw: number,
+	rttMs: number,
+}
+export type Result = {
+	ok: boolean,
+	reason: string?,
+	stage: number?,
+	hitTick: number?,
+	rewindTicks: number?,
+	iframeEndTick: number?,
+}
+export type Dependencies = {
+	seed: number,
+	phase: Phase?,
+	initialTick: number?,
+	historicalLineOfSight: ((Vector3, Vector3, number) -> boolean)?,
+	currentLineOfSight: ((Vector3, Vector3) -> boolean)?,
+	sweep: ((Vector3, Vector3) -> Vector3)?,
+	onScoreHandoff: ((CombatScoreHandoff) -> ())?,
+}
+
+type Geometry = { position: Vector3, yaw: number }
+type PlayerState = {
+	userId: number,
+	position: Vector3,
+	yaw: number,
+	healthUnits: number,
+	alive: boolean,
+	lastSequence: number,
+	chainStartTick: number?,
+	chainStage: number,
+	basicGateTick: number,
+	actionUntilTick: number,
+	dashCooldownTick: number,
+	dashRecoveryTick: number,
+	dashIFrameEndTick: number,
+	dashStartTick: number?,
+	dashEndTick: number?,
+	dashStep: Vector3?,
+	spawnProtectionEndTick: number,
+	deathTick: number?,
+}
+type Strike = {
+	attackerUserId: number,
+	stage: number,
+	damageUnits: number,
+	hitTick: number,
+	rewindTick: number,
+	cameraYaw: number,
+}
+type LedgerEntry = EffectiveDamageLedgerEntry
+
+local FULL_CONE_RADIANS = math.rad(Combat.Melee.ConeDegrees)
+local HALF_CONE_RADIANS = FULL_CONE_RADIANS / 2
+local EPSILON = 0.000001
+
+local function finite(value: number): boolean
+	return value == value and value ~= math.huge and value ~= -math.huge
+end
+
+local function integer(value: number): boolean
+	return finite(value) and value % 1 == 0
+end
+
+local function normalizeAngle(angle: number): number
+	return math.atan2(math.sin(angle), math.cos(angle))
+end
+
+local function yawError(from: Vector3, to: Vector3, yaw: number): number
+	local direction = to - from
+	local targetYaw = math.atan2(direction.X, direction.Z)
+	return math.abs(normalizeAngle(targetYaw - yaw))
+end
+
+local function planarDistance(from: Vector3, to: Vector3): number
+	local x = to.X - from.X
+	local z = to.Z - from.Z
+	return math.sqrt(x * x + z * z)
+end
+
+local function copyPosition(position: Vector3): Vector3
+	return Vector3.new(position.X, position.Y, position.Z)
+end
+
+local function new(dependencies: Dependencies)
+	local phase: Phase = dependencies.phase or "Phase2"
+	local currentTick = dependencies.initialTick or 0
+	local players: { [number]: PlayerState } = {}
+	local geometryHistory: { [number]: { [number]: Geometry } } = {}
+	local strikesByTick: { [number]: { Strike } } = {}
+	local ledger: { [number]: { LedgerEntry } } = {}
+	local score: { [number]: number } = {}
+	local events: { { [string]: unknown } } = {}
+	local deaths = 0
+	local diagnostics = {
+		accepted = 0,
+		rejected = 0,
+		damagePackets = 0,
+		currentVetoes = 0,
+		backlogMax = 0,
+	}
+
+	local historicalLineOfSight = dependencies.historicalLineOfSight
+		or function(_from: Vector3, _to: Vector3, _tick: number): boolean
+			return true
+		end
+	local currentLineOfSight = dependencies.currentLineOfSight
+		or function(_from: Vector3, _to: Vector3): boolean
+			return true
+		end
+	local sweep = dependencies.sweep
+		or function(_from: Vector3, to: Vector3): Vector3
+			return to
+		end
+
+	local function addEvent(kind: string, tick: number, fields: { [string]: unknown }?)
+		local event: { [string]: unknown } = { kind = kind, tick = tick }
+		if fields ~= nil then
+			for key, value in fields do
+				event[key] = value
+			end
+		end
+		table.insert(events, event)
+	end
+
+	local function seedPlayer(userId: number, position: Vector3, yaw: number, healthUnits: number)
+		assert(integer(userId) and userId > 0, "COMBAT_USER_ID_INVALID")
+		assert(finite(yaw), "COMBAT_YAW_INVALID")
+		assert(integer(healthUnits) and healthUnits > 0, "COMBAT_HEALTH_INVALID")
+		players[userId] = {
+			userId = userId,
+			position = copyPosition(position),
+			yaw = normalizeAngle(yaw),
+			healthUnits = healthUnits,
+			alive = true,
+			lastSequence = 0,
+			chainStartTick = nil,
+			chainStage = 0,
+			basicGateTick = 0,
+			actionUntilTick = 0,
+			dashCooldownTick = 0,
+			dashRecoveryTick = 0,
+			dashIFrameEndTick = 0,
+			dashStartTick = nil,
+			dashEndTick = nil,
+			dashStep = nil,
+			spawnProtectionEndTick = 0,
+			deathTick = nil,
+		}
+		ledger[userId] = {}
+		score[userId] = 0
+	end
+
+	local function setPosition(userId: number, position: Vector3, yaw: number)
+		local player = players[userId]
+		assert(player ~= nil, "COMBAT_PLAYER_UNKNOWN")
+		player.position = copyPosition(position)
+		player.yaw = normalizeAngle(yaw)
+	end
+
+	local function recordGeometry(tick: number)
+		assert(integer(tick) and tick >= 0, "COMBAT_HISTORY_TICK_INVALID")
+		local frame: { [number]: Geometry } = {}
+		for userId, player in players do
+			frame[userId] = { position = copyPosition(player.position), yaw = player.yaw }
+		end
+		geometryHistory[tick] = frame
+	end
+
+	local function geometryAt(userId: number, tick: number): Geometry?
+		local exact = geometryHistory[tick]
+		if exact ~= nil then
+			return exact[userId]
+		end
+		local bestTick = -1
+		local best: Geometry? = nil
+		for recordedTick, frame in geometryHistory do
+			if recordedTick <= tick and recordedTick > bestTick and frame[userId] ~= nil then
+				bestTick = recordedTick
+				best = frame[userId]
+			end
+		end
+		if best ~= nil then
+			return best
+		end
+		local player = players[userId]
+		if player == nil then
+			return nil
+		end
+		return { position = player.position, yaw = player.yaw }
+	end
+
+	local function selectTarget(
+		attackerUserId: number,
+		cameraYaw: number,
+		historyTick: number
+	): number?
+		local attacker = players[attackerUserId]
+		local attackerGeometry = geometryAt(attackerUserId, historyTick)
+		if attacker == nil or not attacker.alive or attackerGeometry == nil then
+			return nil
+		end
+		local candidates: { { userId: number, yaw: number, distance: number } } = {}
+		for userId, target in players do
+			if userId ~= attackerUserId and target.alive then
+				local targetGeometry = geometryAt(userId, historyTick)
+				if targetGeometry ~= nil then
+					local vertical =
+						math.abs(targetGeometry.position.Y - attackerGeometry.position.Y)
+					local distance =
+						planarDistance(attackerGeometry.position, targetGeometry.position)
+					local errorRadians =
+						yawError(attackerGeometry.position, targetGeometry.position, cameraYaw)
+					if
+						vertical <= Combat.Melee.VerticalTolerance + EPSILON
+						and distance <= Combat.Melee.Range + EPSILON
+						and errorRadians <= HALF_CONE_RADIANS + EPSILON
+						and historicalLineOfSight(
+							attackerGeometry.position,
+							targetGeometry.position,
+							historyTick
+						)
+					then
+						table.insert(candidates, {
+							userId = userId,
+							yaw = errorRadians,
+							distance = distance,
+						})
+					end
+				end
+			end
+		end
+		table.sort(candidates, function(left, right)
+			if math.abs(left.yaw - right.yaw) > EPSILON then
+				return left.yaw < right.yaw
+			end
+			if math.abs(left.distance - right.distance) > EPSILON then
+				return left.distance < right.distance
+			end
+			return left.userId < right.userId
+		end)
+		return if candidates[1] == nil then nil else candidates[1].userId
+	end
+
+	local function rewindTicks(rttMs: number): number
+		if not finite(rttMs) or rttMs < 0 then
+			return 6
+		end
+		local allowanceMs = math.clamp(rttMs / 2 + 50, 100, 150)
+		return math.ceil(allowanceMs * 60 / 1000 - EPSILON)
+	end
+
+	local function reject(reason: string): Result
+		diagnostics.rejected += 1
+		return { ok = false, reason = reason }
+	end
+
+	local function validIntent(intent: Intent, nowTick: number): boolean
+		return integer(intent.sequence)
+			and intent.sequence >= 1
+			and integer(intent.clientTick)
+			and intent.clientTick >= 0
+			and finite(intent.cameraYaw)
+			and math.abs(intent.cameraYaw) <= math.pi
+			and finite(intent.rttMs)
+			and intent.rttMs >= 0
+			and integer(nowTick)
+			and nowTick >= 0
+	end
+
+	local function scheduleStrike(
+		player: PlayerState,
+		stage: number,
+		nowTick: number,
+		intent: Intent
+	): Result
+		local chainStartTick: number
+		local stageStartTick: number
+		if stage == 1 then
+			chainStartTick = nowTick
+			stageStartTick = nowTick
+			player.chainStartTick = chainStartTick
+		else
+			chainStartTick = player.chainStartTick :: number
+			stageStartTick = chainStartTick + (Combat.BasicChain[stage].StartTicks :: number)
+		end
+		local config = Combat.BasicChain[stage]
+		local hitTick = stageStartTick + config.StartupTicks
+		local rewind = rewindTicks(intent.rttMs)
+		local lowerBound = nowTick - rewind
+		local rewindTick = math.max(intent.clientTick, lowerBound)
+		local strikes = strikesByTick[hitTick]
+		if strikes == nil then
+			strikes = {}
+			strikesByTick[hitTick] = strikes
+		end
+		table.insert(strikes, {
+			attackerUserId = player.userId,
+			stage = stage,
+			damageUnits = config.Damage * 10,
+			hitTick = hitTick,
+			rewindTick = rewindTick,
+			cameraYaw = intent.cameraYaw,
+		})
+		player.chainStage = stage
+		player.basicGateTick = chainStartTick + Combat.BasicResetTicks[stage]
+		player.actionUntilTick = stageStartTick + config.StartupTicks + config.ActiveTicks
+		addEvent("action-accepted", nowTick, {
+			userId = player.userId,
+			action = "Attack",
+			stage = stage,
+			hitTick = hitTick,
+			rewindTick = rewindTick,
+		})
+		diagnostics.accepted += 1
+		return { ok = true, stage = stage, hitTick = hitTick, rewindTicks = rewind }
+	end
+
+	local function submit(userId: number, intent: Intent, nowTick: number): Result
+		if not validIntent(intent, nowTick) then
+			return reject("COMBAT_INTENT_INVALID")
+		end
+		local raw = intent :: { [string]: unknown }
+		for key in raw do
+			if
+				key ~= "sequence"
+				and key ~= "action"
+				and key ~= "state"
+				and key ~= "clientTick"
+				and key ~= "cameraYaw"
+				and key ~= "rttMs"
+			then
+				return reject("CLIENT_AUTHORITY_FORGED")
+			end
+		end
+		local player = players[userId]
+		if player == nil or not player.alive then
+			return reject("COMBAT_PLAYER_UNAVAILABLE")
+		end
+		if intent.sequence <= player.lastSequence then
+			return reject("COMBAT_SEQUENCE_STALE")
+		end
+		player.lastSequence = intent.sequence
+		if intent.action ~= "Attack" and intent.action ~= "Dash" then
+			return reject("COMBAT_ACTION_UNSUPPORTED")
+		end
+		if intent.state ~= "Begin" then
+			return reject(
+				if intent.action == "Attack"
+					then "ATTACK_DISTINCT_BEGIN_REQUIRED"
+					else "DASH_BEGIN_REQUIRED"
+			)
+		end
+		if intent.action == "Attack" then
+			if phase ~= "Phase2" then
+				return reject("COMBAT_PHASE_REQUIRED")
+			end
+			local chainStart = player.chainStartTick
+			local stage = player.chainStage
+			if stage == 0 or chainStart == nil or nowTick > chainStart + 63 then
+				if nowTick < player.basicGateTick then
+					return reject("BASIC_GATE")
+				end
+				if nowTick < player.actionUntilTick or nowTick < player.dashRecoveryTick then
+					return reject("ACTION_LOCKED")
+				end
+				return scheduleStrike(player, 1, nowTick, intent)
+			elseif stage == 1 then
+				local relative = nowTick - chainStart
+				if
+					relative < Combat.BasicChain[1].NextMinTicks
+					or relative > Combat.BasicChain[1].NextMaxTicks
+				then
+					return reject("BASIC_INPUT_WINDOW")
+				end
+				return scheduleStrike(player, 2, nowTick, intent)
+			elseif stage == 2 then
+				local relative = nowTick - chainStart
+				if
+					relative < Combat.BasicChain[2].NextMinTicks
+					or relative > Combat.BasicChain[2].NextMaxTicks
+				then
+					return reject("BASIC_INPUT_WINDOW")
+				end
+				return scheduleStrike(player, 3, nowTick, intent)
+			end
+			if nowTick < player.basicGateTick then
+				return reject("BASIC_GATE")
+			end
+			return scheduleStrike(player, 1, nowTick, intent)
+		end
+
+		if phase ~= "Phase1" and phase ~= "Phase2" then
+			return reject("DASH_PHASE_REQUIRED")
+		end
+		if nowTick < player.dashCooldownTick then
+			return reject("DASH_COOLDOWN")
+		end
+		if nowTick < player.actionUntilTick or nowTick < player.dashRecoveryTick then
+			return reject("ACTION_LOCKED")
+		end
+		local direction = Vector3.new(math.sin(intent.cameraYaw), 0, math.cos(intent.cameraYaw))
+		player.dashStartTick = nowTick
+		player.dashEndTick = nowTick + Combat.Dash.DurationTicks
+		player.dashStep = direction * (Combat.Dash.Distance / Combat.Dash.DurationTicks)
+		player.dashCooldownTick = nowTick + Combat.Dash.CooldownTicks
+		player.dashRecoveryTick = nowTick + Combat.Dash.DurationTicks + Combat.Dash.RecoveryTicks
+		player.actionUntilTick = player.dashRecoveryTick
+		player.dashIFrameEndTick = if phase == "Phase2"
+			then nowTick + Combat.Dash.InvulnerabilityTicks
+			else 0
+		player.chainStartTick = nil
+		player.chainStage = 0
+		addEvent("action-accepted", nowTick, { userId = userId, action = "Dash" })
+		diagnostics.accepted += 1
+		return {
+			ok = true,
+			iframeEndTick = if phase == "Phase2" then player.dashIFrameEndTick else nil,
+		}
+	end
+
+	local function advanceMovement(tick: number)
+		for _, player in players do
+			local dashStart = player.dashStartTick
+			local dashEnd = player.dashEndTick
+			local dashStep = player.dashStep
+			if
+				dashStart ~= nil
+				and dashEnd ~= nil
+				and dashStep ~= nil
+				and tick > dashStart
+				and tick <= dashEnd
+			then
+				local nextPosition = player.position + dashStep
+				player.position = sweep(player.position, nextPosition)
+			end
+		end
+	end
+
+	local function pruneLedger(tick: number)
+		for victimUserId, entries in ledger do
+			local retained: { LedgerEntry } = {}
+			for _, entry in entries do
+				if tick < entry.tick + Combat.Score.DamageLedgerTicks then
+					table.insert(retained, entry)
+				end
+			end
+			ledger[victimUserId] = retained
+		end
+	end
+
+	local function resolveStrikes(tick: number)
+		local strikes = strikesByTick[tick]
+		if strikes == nil then
+			return
+		end
+		strikesByTick[tick] = nil
+		local aliveSnapshot: { [number]: boolean } = {}
+		local healthSnapshot: { [number]: number } = {}
+		for userId, player in players do
+			aliveSnapshot[userId] = player.alive
+			healthSnapshot[userId] = player.healthUnits
+		end
+		local packets: { { attackerUserId: number, targetUserId: number, damageUnits: number } } =
+			{}
+		for _, strike in strikes do
+			if aliveSnapshot[strike.attackerUserId] then
+				local targetUserId =
+					selectTarget(strike.attackerUserId, strike.cameraYaw, strike.rewindTick)
+				local attacker = players[strike.attackerUserId]
+				local target = if targetUserId == nil then nil else players[targetUserId]
+				if target ~= nil and attacker ~= nil and aliveSnapshot[targetUserId :: number] then
+					local currentPass = currentLineOfSight(attacker.position, target.position)
+						and tick >= target.spawnProtectionEndTick
+						and tick >= target.dashIFrameEndTick
+					if currentPass then
+						table.insert(packets, {
+							attackerUserId = strike.attackerUserId,
+							targetUserId = targetUserId :: number,
+							damageUnits = strike.damageUnits,
+						})
+					else
+						diagnostics.currentVetoes += 1
+						addEvent("damage-vetoed", tick, {
+							attackerUserId = strike.attackerUserId,
+							targetUserId = targetUserId,
+						})
+					end
+				end
+			end
+		end
+		local totals: { [number]: number } = {}
+		local lethalDealer: { [number]: number } = {}
+		for _, packet in packets do
+			local effective = math.min(packet.damageUnits, healthSnapshot[packet.targetUserId] or 0)
+			if effective > 0 then
+				totals[packet.targetUserId] = (totals[packet.targetUserId] or 0) + effective
+				lethalDealer[packet.targetUserId] = packet.attackerUserId
+				table.insert(ledger[packet.targetUserId], {
+					attackerUserId = packet.attackerUserId,
+					damageUnits = effective,
+					tick = tick,
+				})
+				diagnostics.damagePackets += 1
+				addEvent("damage", tick, {
+					attackerUserId = packet.attackerUserId,
+					targetUserId = packet.targetUserId,
+					damageUnits = effective,
+				})
+			end
+		end
+		for targetUserId, total in totals do
+			local target = players[targetUserId]
+			target.healthUnits = math.max(0, target.healthUnits - total)
+		end
+		for targetUserId, wasAlive in aliveSnapshot do
+			local target = players[targetUserId]
+			if wasAlive and target.healthUnits <= 0 then
+				target.alive = false
+				target.deathTick = tick
+				deaths += 1
+				local dealer = lethalDealer[targetUserId]
+				if dealer ~= nil then
+					score[dealer] = (score[dealer] or 0) + Combat.Score.KnockoutPoints
+				end
+				local handoff = {
+					tick = tick,
+					victimUserId = targetUserId,
+					dealerUserId = dealer or 0,
+					score = if dealer == nil then 0 else Combat.Score.KnockoutPoints,
+					rewardLedgerIncrement = if dealer == nil then 0 else 1,
+				}
+				addEvent("death", tick, handoff)
+				if dependencies.onScoreHandoff ~= nil then
+					dependencies.onScoreHandoff(handoff)
+				end
+			end
+		end
+	end
+
+	local function step(toTick: number): Result
+		if not integer(toTick) or toTick < currentTick then
+			return reject("COMBAT_STEP_INVALID")
+		end
+		local backlog = toTick - currentTick
+		diagnostics.backlogMax = math.max(diagnostics.backlogMax, backlog)
+		for tick = currentTick + 1, toTick do
+			advanceMovement(tick)
+			recordGeometry(tick)
+			resolveStrikes(tick)
+			pruneLedger(tick)
+		end
+		currentTick = toTick
+		return { ok = true }
+	end
+
+	local function setPhase(nextPhase: Phase)
+		phase = nextPhase
+		if nextPhase ~= "Phase2" then
+			for _, player in players do
+				player.chainStartTick = nil
+				player.chainStage = 0
+			end
+			if nextPhase ~= "Phase1" then
+				table.clear(strikesByTick)
+			end
+		end
+	end
+
+	local function snapshot()
+		local playerCopies: { [number]: { [string]: unknown } } = {}
+		for userId, player in players do
+			playerCopies[userId] = {
+				position = copyPosition(player.position),
+				yaw = player.yaw,
+				healthUnits = player.healthUnits,
+				alive = player.alive,
+				deathTick = player.deathTick,
+				basicGateTick = player.basicGateTick,
+				dashCooldownTick = player.dashCooldownTick,
+			}
+		end
+		local ledgerCopies: { [number]: { LedgerEntry } } = {}
+		for userId, entries in ledger do
+			ledgerCopies[userId] = table.clone(entries)
+		end
+		return {
+			seed = dependencies.seed,
+			phase = phase,
+			tick = currentTick,
+			players = playerCopies,
+			ledger = ledgerCopies,
+			score = table.clone(score),
+			events = table.clone(events),
+			deaths = deaths,
+			diagnostics = table.clone(diagnostics),
+		}
+	end
+
+	return table.freeze({
+		seedPlayer = seedPlayer,
+		setPosition = setPosition,
+		recordGeometry = recordGeometry,
+		selectTarget = selectTarget,
+		rewindTicks = rewindTicks,
+		submit = submit,
+		step = step,
+		setPhase = setPhase,
+		snapshot = snapshot,
+	})
+end
+
+return table.freeze({ new = new })

@@ -16,6 +16,7 @@ type PlayerRoundState = Types.PlayerRoundState
 type RoundSnapshot = Types.RoundSnapshot
 type RoundTransition = Types.RoundTransition
 export type Observer = (RoundSnapshot) -> ()
+export type FixedStepObserver = (number) -> ()
 
 type PhaseDurations = {
 	Intermission: number,
@@ -96,6 +97,9 @@ local activeRuntime: Runtime? = nil
 local activeStudioHarness: Harness? = nil
 local observers: { [number]: Observer } = {}
 local nextObserverId = 0
+local fixedStepObservers: { [number]: FixedStepObserver } = {}
+local nextFixedStepObserverId = 0
+local latestFixedTick = 0
 
 local function finite(value: number): boolean
 	return value == value and value ~= math.huge and value ~= -math.huge
@@ -787,10 +791,22 @@ local function mountRuntime(
 		end)
 	)
 	local heartbeatStep = harness.makeStepCallback()
+	latestFixedTick = math.floor(Workspace:GetServerTimeNow() * RoundConfig.TicksPerSecond)
 	table.insert(
 		connections,
 		RunService.Heartbeat:Connect(function()
-			heartbeatStep(Workspace:GetServerTimeNow())
+			local serverNow = Workspace:GetServerTimeNow()
+			heartbeatStep(serverNow)
+			local targetTick = math.floor(serverNow * RoundConfig.TicksPerSecond)
+			for tick = latestFixedTick + 1, targetTick do
+				for observerId = 1, nextFixedStepObserverId do
+					local observer = fixedStepObservers[observerId]
+					if observer ~= nil then
+						observer(tick)
+					end
+				end
+			end
+			latestFixedTick = targetTick
 		end)
 	)
 	local existingUserIds: { number } = {}
@@ -871,6 +887,23 @@ local function observe(observer: Observer): () -> ()
 	end
 end
 
+local function observeFixedStep(observer: FixedStepObserver): () -> ()
+	nextFixedStepObserverId += 1
+	local observerId = nextFixedStepObserverId
+	fixedStepObservers[observerId] = observer
+	local disconnected = false
+	return function()
+		if not disconnected then
+			disconnected = true
+			fixedStepObservers[observerId] = nil
+		end
+	end
+end
+
+local function getFixedTick(): number
+	return latestFixedTick
+end
+
 local function start()
 	if activeRuntime ~= nil then
 		return
@@ -916,4 +949,6 @@ return table.freeze({
 	startForStudioTests = startForStudioTests,
 	getActiveHarnessForStudioTests = getActiveHarnessForStudioTests,
 	observe = observe,
+	observeFixedStep = observeFixedStep,
+	getFixedTick = getFixedTick,
 })
