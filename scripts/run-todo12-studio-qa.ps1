@@ -35,7 +35,14 @@ $testName = if ($Mode -ceq "nonstudio") { "nonstudio" } else { "" }
 $players = if ($Mode -ceq "nonstudio") { 1 } else { 2 }
 $attestation = "${commit}.${tree}.${sha}.${bytes}"
 $startedAt = [DateTimeOffset]::UtcNow
-$profiles = if ($Mode -ceq "happy") { @("0", "50", "150") } elseif ($Mode -ceq "failure") { @("0") } else { @($null) }
+$profiles = [System.Collections.Generic.List[object]]::new()
+if ($Mode -ceq "happy") {
+    foreach ($profileName in @("0", "50", "150")) { $profiles.Add($profileName) }
+} elseif ($Mode -ceq "failure") {
+    $profiles.Add("0")
+} else {
+    $profiles.Add($null)
+}
 $profileResults = [System.Collections.Generic.List[object]]::new()
 $testArguments = [System.Collections.Generic.List[string]]::new()
 foreach ($profile in $profiles) {
@@ -114,6 +121,9 @@ return HttpService:JSONEncode({ test = testResult, networkProfile = $networkEvid
     $text = ($result | Out-String).Trim()
     if ($text -notmatch 'FOOD_CHAIN_TESTS_OK') { throw "TODO12_QA_TESTS_NOT_OK: profile=$profile result=$text" }
     $profileResults.Add([ordered]@{ profile = $profile; mcp = $text })
+}
+if ($Mode -ceq "nonstudio" -and ($testArguments.Count -ne 1 -or $profileResults.Count -ne 1)) {
+    throw "TODO12_NONSTUDIO_EXECUTION_COUNT"
 }
 $report = [ordered]@{
     schemaVersion = 1

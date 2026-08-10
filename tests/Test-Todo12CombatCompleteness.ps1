@@ -36,6 +36,7 @@ Add-Check "trade-rewind" ($suite -match 'rewind ticks' -and $suite -match 'two d
 Add-Check "studio-boundary" ($suite -match 'studio-two-client-production-combat-happy' -and $suite -match 'state.validated == 2000') "2 clients x1000/profile"
 Add-Check "studio-user-id-authority" ($service -match 'resolveAuthoritativeUserId' -and $service -match 'modelUserIds: \{ \[Player\]: number \}' -and $model -match 'COMBAT_USER_ID_DUPLICATE' -and $suite -match 'studio-surrogates-preserve-production-user-id-authority') "Studio 0/-1/-2 surrogate only; production zero/noninteger/duplicate rejected"
 Add-Check "studio-network-profile" ($wrapper -match 'InboundNetworkMinDelayMs' -and $wrapper -match 'OutboundNetworkMinDelayMs' -and $wrapper -match 'TimeoutSeconds 300' -and $client -match 'StudioNetworkSettings' -and $suite -match 'todo12NetworkProfile') "Plugin-security symmetric profiles, readback, <=300s per case"
+Add-Check "nonstudio-executes-once" ($wrapper -match '\$profiles\.Add\(\$null\)' -and $wrapper -match 'TODO12_NONSTUDIO_EXECUTION_COUNT') "nonstudio preserves one null profile and rejects zero/multiple executions"
 
 $failed = @($checks | Where-Object { -not $_.passed })
 $report = [ordered]@{
