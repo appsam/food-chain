@@ -54,17 +54,20 @@ resultRemote.OnClientEvent:Connect(function(result)
 		terminal = result.terminal == true
 		player:SetAttribute("Todo11GadgetResult", if terminal then "OK" else "RUNNING")
 		if not terminal then
-			if
-				(mode == "happy" and playerIndex == 1 and sent < 2)
-				or (mode == "failure" and sent < 3)
-			then
+			if mode == "happy" and playerIndex == 1 and sent < 2 then
 				task.delay(0.65, sendNext)
 			end
 		end
 	end
 end)
 player:SetAttribute("Todo11GadgetReady", true)
-task.delay(playerIndex * 0.08, sendNext)
+if mode == "failure" then
+	for attempt = 1, 3 do
+		task.delay(playerIndex * 0.08 + (attempt - 1) * 0.7, sendNext)
+	end
+else
+	task.delay(playerIndex * 0.08, sendNext)
+end
 task.delay(30, function()
 	if received == 0 then
 		player:SetAttribute("Todo11GadgetResult", "TIMEOUT")
