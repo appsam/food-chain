@@ -4,6 +4,8 @@ local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
 
+local CombatModel = require(ReplicatedStorage.Shared.Combat.CombatModel)
+local Combat = require(ReplicatedStorage.Shared.Config.Combat)
 local RespawnModel = require(ReplicatedStorage.Shared.Score.RespawnModel)
 local ScoreModel = require(ReplicatedStorage.Shared.Score.ScoreModel)
 local UtilityModel = require(ReplicatedStorage.Shared.Score.UtilityModel)
@@ -33,6 +35,16 @@ end
 local function noLos(_from: Vector3, _to: Vector3): boolean
 	return false
 end
+
+local function utilityConfig(utilityId: string)
+	for _, config in Combat.Utilities do
+		if config.Id == utilityId then
+			return config
+		end
+	end
+	error(`utility config missing: {utilityId}`)
+end
+
 local tests: { TestCase } = {}
 
 table.insert(tests, {
@@ -78,6 +90,7 @@ table.insert(tests, {
 		local expected =
 			{ "A01", "A07", "A04", "A10", "A02", "A03", "A05", "A06", "A08", "A09", "A11", "A12" }
 		local users = { 101, 202, 303, 404, 505, 606, 707, 808, 909, 1010, 1111, 1212 }
+		local spawnPositions = {}
 		for _, count in { 6, 8, 12 } do
 			local roster = {}
 			for index = 1, count do
@@ -89,8 +102,25 @@ table.insert(tests, {
 				equal(allocation.id, expected[index], `prefix {count}:{index}`)
 			end
 			equal(allocations[1].minimumDistance, math.huge, `empty minimum {count}`)
+			if count == 12 then
+				for _, allocation in allocations do
+					table.insert(spawnPositions, {
+						userId = allocation.userId,
+						anchorId = allocation.id,
+						position = {
+							allocation.position.X,
+							allocation.position.Y,
+							allocation.position.Z,
+						},
+					})
+				end
+			end
 		end
-		return { prefix = table.concat(expected, ","), zeroEnemyMinimum = "infinity" }
+		return {
+			prefix = table.concat(expected, ","),
+			zeroEnemyMinimum = "infinity",
+			spawnPositions = spawnPositions,
+		}
 	end,
 })
 
@@ -219,18 +249,73 @@ table.insert(tests, {
 			loadout = { "Turtle", "Swift" },
 			cooldowns = { Active1 = 999 },
 		})
-		model.respawn(101, 100, 180)
 		local before = model.snapshot(101)
-		equal(before.healthUnits, 1250, "current max health")
-		equal(before.loadout[2], "Swift", "loadout preserved")
-		equal(before.cooldowns.Active1, 999, "absolute cooldown preserved")
+		local respawnTick = 100
+		model.respawn(101, respawnTick, Combat.Spawn.ProtectionTicks)
+		local after = model.snapshot(101)
+		equal(after.healthUnits, 1250, "current max health")
+		equal(after.loadout[2], "Swift", "loadout preserved")
+		equal(after.cooldowns.Active1, 999, "absolute cooldown preserved")
 		equal(model.applyPressure(101, true), 0, "protected pressure")
-		model.step(280)
-		equal(model.applyPressure(101, true), 2, "pressure units per tick")
-		local accepted = model.activate(101, 281)
+
+		local combat = CombatModel.new({ seed = 41004 })
+		combat.seedPlayer(101, Vector3.zero, 0, 1250)
+		local dash = combat.submit(101, {
+			sequence = 1,
+			action = "Dash",
+			state = "Begin",
+			clientTick = 90,
+			cameraYaw = 0,
+			rttMs = 0,
+		}, 90)
+		equal(dash.ok, true, "dash accepted")
+		local dashBefore = combat.snapshot().players[101]
+		combat.respawn(101, Vector3.zero, 1250, Combat.Spawn.ProtectionTicks, respawnTick)
+		local dashAfter = combat.snapshot().players[101]
+		equal(dashBefore.dashCooldownTick, dashAfter.dashCooldownTick, "dash cooldown preserved")
+
+		model.step(after.spawnProtectionEndTick)
+		local pressureHealthBefore = model.snapshot(101).healthUnits
+		local pressureUnitsPerTick = 0
+		for tick = after.spawnProtectionEndTick + 1, after.spawnProtectionEndTick + 60 do
+			model.step(tick)
+			pressureUnitsPerTick = model.applyPressure(101, true)
+			equal(pressureUnitsPerTick, 2, `pressure units per tick {tick}`)
+		end
+		local pressureHealthAfter = model.snapshot(101).healthUnits
+		local pressureHealthDelta = pressureHealthBefore - pressureHealthAfter
+		equal(pressureHealthDelta, 120, "pressure sixty tick delta")
+		local actionTick = after.spawnProtectionEndTick + 61
+		local accepted = model.activate(101, actionTick)
 		equal(accepted.ok, true, "utility accepted")
-		equal(model.snapshot(101).spawnProtectionEndTick, 281, "accepted breaks protection")
-		return { maxHealthUnits = 1250, pressureUnits = 2, respawnTicks = 210 }
+		equal(model.snapshot(101).spawnProtectionEndTick, actionTick, "accepted breaks protection")
+		return {
+			respawn = {
+				dueTick = respawnTick,
+				actualTick = respawnTick,
+				maxHealthUnits = after.maxHealthUnits,
+				protectionStartTick = respawnTick,
+				protectionEndTick = after.spawnProtectionEndTick,
+				protectionTicks = after.spawnProtectionEndTick - respawnTick,
+			},
+			loadout = { before = before.loadout, after = after.loadout },
+			activeCooldown = {
+				beforeTick = before.cooldowns.Active1,
+				afterTick = after.cooldowns.Active1,
+			},
+			dashCooldown = {
+				beforeTick = dashBefore.dashCooldownTick,
+				afterTick = dashAfter.dashCooldownTick,
+			},
+			pressure = {
+				ticks = 60,
+				damageUnitsPerTick = pressureUnitsPerTick,
+				healthUnitsBefore = pressureHealthBefore,
+				healthUnitsAfter = pressureHealthAfter,
+				healthUnitsDelta = pressureHealthDelta,
+				hpPerSecond = pressureHealthDelta / 10,
+			},
+		}
 	end,
 })
 
@@ -239,13 +324,15 @@ table.insert(tests, {
 	class = "happy",
 	run = function(_seed)
 		local expected = {
-			RushBoots = { cooldown = 2100, field = "speedEndTick", deadline = 240 },
-			GuardShell = { cooldown = 2400, field = "shieldEndTick", deadline = 240 },
-			CleanseHerb = { cooldown = 2700, field = "cleanseEndTick", deadline = 120 },
-			RecoveryMeat = { cooldown = 2700, field = "recoveryEndTick", deadline = 90 },
-			SmokeVeil = { cooldown = 2400, field = "smokeEndTick", deadline = 180 },
+			RushBoots = { cooldown = 2100, field = "speedEndTick", duration = 240 },
+			GuardShell = { cooldown = 2400, field = "shieldEndTick", duration = 240 },
+			CleanseHerb = { cooldown = 2700, field = "cleanseEndTick", duration = 120 },
+			RecoveryMeat = { cooldown = 2700, field = "recoveryEndTick", duration = 90 },
+			SmokeVeil = { cooldown = 2400, field = "smokeEndTick", duration = 180 },
 		}
+		local utilities = {}
 		for utilityId, oracle in expected do
+			local config = utilityConfig(utilityId)
 			local model = UtilityModel.new()
 			model.seed({
 				userId = 101,
@@ -255,13 +342,52 @@ table.insert(tests, {
 				loadout = {},
 				cooldowns = {},
 			})
-			local result = model.activate(101, 0)
+			model.respawn(101, 10, Combat.Spawn.ProtectionTicks)
+			local activationTick = 20
+			local result = model.activate(101, activationTick)
 			equal(result.ok, true, `{utilityId} accepted`)
 			local snapshot = model.snapshot(101)
-			equal(snapshot.cooldowns.Utility, oracle.cooldown, `{utilityId} cooldown`)
-			equal(snapshot[oracle.field], oracle.deadline, `{utilityId} duration`)
+			equal(
+				snapshot.cooldowns.Utility - activationTick,
+				oracle.cooldown,
+				`{utilityId} cooldown`
+			)
+			local deadlineTick = snapshot[oracle.field]
+			equal(deadlineTick - activationTick, oracle.duration, `{utilityId} duration`)
+			local effect = {}
+			if utilityId == "RushBoots" then
+				effect = { speedBonus = snapshot.speedBonus }
+			elseif utilityId == "GuardShell" then
+				effect = { shieldUnits = snapshot.shieldUnits }
+			elseif utilityId == "CleanseHerb" then
+				effect = {
+					slowMultiplier = config.Values.slowMultiplier,
+					poison = snapshot.poison,
+					tracked = snapshot.tracked,
+					slowStrength = snapshot.slowStrength,
+				}
+			elseif utilityId == "RecoveryMeat" then
+				model.step(deadlineTick)
+				local healed = model.snapshot(101)
+				effect = {
+					healthUnitsDelta = healed.healthUnits - snapshot.healthUnits,
+					speedMultiplier = config.Values.speedMultiplier,
+				}
+			elseif utilityId == "SmokeVeil" then
+				effect = { tracked = snapshot.tracked }
+			end
+			table.insert(utilities, {
+				id = utilityId,
+				activationTick = activationTick,
+				cooldownEndTick = snapshot.cooldowns.Utility,
+				cooldownTicks = snapshot.cooldowns.Utility - activationTick,
+				effect = effect,
+				deadlineTick = deadlineTick,
+				durationTicks = deadlineTick - activationTick,
+				protectionEndTick = snapshot.spawnProtectionEndTick,
+			})
 		end
-		return { count = 5, paidPower = false, cooldowns = "2100,2400,2700,2700,2400" }
+		return { count = #utilities, paidPower = false, utilities = utilities }
 	end,
 })
 
