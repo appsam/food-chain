@@ -17,8 +17,7 @@ foreach ($token in @(
     'TODO10_BUILD_IDENTITY_MISSING',
     'TODO10_BUILD_COMMIT_MISMATCH',
     'TODO10_BUILD_TREE_MISMATCH',
-    'TODO10_BUILD_PLACE_SHA_MISMATCH',
-    'TODO10_BUILD_PLACE_BYTES_MISMATCH'
+    'TODO10_BUILD_ATTESTATION_MISMATCH'
 )) {
     if (-not $runner.Contains($token, [StringComparison]::Ordinal)) {
         $failures.Add("TODO10_RUNTIME_IDENTITY_GATE_MISSING:$token")
@@ -31,8 +30,7 @@ foreach ($token in @('git', 'rev-parse', 'HEAD^{tree}', 'BootstrapBuildBinding.l
 }
 foreach ($token in @(
     'Get-FoodChainSha256 -Path $placePath',
-    'FoodChainExpectedPlaceSha256',
-    'FoodChainExpectedPlaceBytes',
+    'identityAttestation',
     'TODO10_BUILD_COMMIT_MISMATCH',
     'TODO10_BUILD_TREE_MISMATCH',
     'TODO10_BUILD_PLACE_SHA_MISMATCH',

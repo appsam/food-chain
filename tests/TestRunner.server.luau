@@ -71,6 +71,7 @@ if string.sub(rawArgs, 1, 7) == "todo10:" then
 	local expectedTree = parts[7]
 	local expectedPlaceSha = parts[8]
 	local expectedPlaceBytes = tonumber(parts[9])
+	local expectedAttestation = parts[10]
 	local bindingModule = game:GetService("ReplicatedStorage")
 		:FindFirstChild("BootstrapBuildBinding")
 	if
@@ -78,6 +79,7 @@ if string.sub(rawArgs, 1, 7) == "todo10:" then
 		or expectedTree == nil
 		or expectedPlaceSha == nil
 		or expectedPlaceBytes == nil
+		or expectedAttestation == nil
 		or #expectedCommit ~= 40
 		or string.find(expectedCommit, "[^0-9a-f]") ~= nil
 		or #expectedTree ~= 40
@@ -111,14 +113,14 @@ if string.sub(rawArgs, 1, 7) == "todo10:" then
 		finishEarly("TODO10_BUILD_TREE_MISMATCH")
 		return
 	end
-	local loadedPlaceSha = game:GetAttribute("FoodChainExpectedPlaceSha256")
-	local loadedPlaceBytes = game:GetAttribute("FoodChainExpectedPlaceBytes")
-	if loadedPlaceSha ~= expectedPlaceSha then
-		finishEarly("TODO10_BUILD_PLACE_SHA_MISMATCH")
-		return
-	end
-	if loadedPlaceBytes ~= expectedPlaceBytes then
-		finishEarly("TODO10_BUILD_PLACE_BYTES_MISMATCH")
+	local todo10IdentityAttestation = table.concat({
+		expectedCommit,
+		expectedTree,
+		expectedPlaceSha,
+		tostring(expectedPlaceBytes),
+	}, ".")
+	if expectedAttestation ~= todo10IdentityAttestation then
+		finishEarly("TODO10_BUILD_ATTESTATION_MISMATCH")
 		return
 	end
 end

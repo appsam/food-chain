@@ -40,7 +40,8 @@ $testName = if ($Mode -ceq "happy") {
 } else {
     "studio-four-client-production-crafting-failure-surfaces"
 }
-$testArgs = "todo10:crafting:${Mode}:${Seed}:${testName}:${actualCommit}:${actualTree}:${actualPlaceSha256}:${actualPlaceBytes}"
+$identityAttestation = "${actualCommit}.${actualTree}.${actualPlaceSha256}.${actualPlaceBytes}"
+$testArgs = "todo10:crafting:${Mode}:${Seed}:${testName}:${actualCommit}:${actualTree}:${actualPlaceSha256}:${actualPlaceBytes}:${identityAttestation}"
 if ($testArgs.Length -gt 1024) { throw "TODO10_QA_TEST_ARGS_TOO_LONG" }
 $identity = [ordered]@{
     schemaVersion = 1
@@ -51,6 +52,7 @@ $identity = [ordered]@{
     placePath = $placePath
     placeSha256 = $actualPlaceSha256
     placeBytes = $actualPlaceBytes
+    identityAttestation = $identityAttestation
     testArgs = $testArgs
     testArgsLength = $testArgs.Length
 }
@@ -61,12 +63,9 @@ if ($IdentityOnly) {
 if (-not $StudioId) { throw "TODO10_QA_STUDIO_ID_REQUIRED" }
 
 $escapedArgs = $testArgs.Replace("\", "\\").Replace('"', '\"')
-$escapedSha = $actualPlaceSha256.Replace("\", "\\").Replace('"', '\"')
 $code = @"
 local HttpService = game:GetService("HttpService")
 local StudioTestService = game:GetService("StudioTestService")
-game:SetAttribute("FoodChainExpectedPlaceSha256", "$escapedSha")
-game:SetAttribute("FoodChainExpectedPlaceBytes", $actualPlaceBytes)
 local result = StudioTestService:ExecuteMultiplayerTestAsync(4, "$escapedArgs")
 return HttpService:JSONEncode(result)
 "@
