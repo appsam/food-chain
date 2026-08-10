@@ -40,14 +40,11 @@ try {
         $provided = @($Inject -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
         $missing = @($required | Where-Object { $_ -notin $provided })
         Add-QACheck "gadget-injection-matrix" ($missing.Count -eq 0) "provided=$($provided -join ',') missing=$($missing -join ',')"
-        $suitePath = Join-Path $root "tests\gadgets\GadgetSuite.luau"
-        $suiteText = Get-Content -LiteralPath $suitePath -Raw
-        foreach ($marker in @("before_reserve", "after_reserve", "response_loss", "replay", "dnf", "reconcileAbortedRound", "PUSH_ROUTE_INVALID", "THEFT_TARGET_INVALID")) {
-            Add-QACheck "gadget-contract-$marker" ($suiteText.Contains($marker, [StringComparison]::Ordinal)) "path=$suitePath marker=$marker"
-        }
         if ($StudioId) {
             $studio = Invoke-QAScript -Name "gadget-studio-failure" -ScriptPath (Join-Path $root "scripts\run-todo11-studio-qa.ps1") -Arguments @("-Mode", "failure", "-StudioId", $StudioId)
             if (-not $studio) { throw "GADGET_STUDIO_RESULT_MISSING" }
+        } else {
+            Add-QACheck "gadget-studio-required" $false "StudioId is mandatory; source-marker inspection is not a runtime test"
         }
     }
 

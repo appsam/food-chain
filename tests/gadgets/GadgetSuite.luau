@@ -180,9 +180,9 @@ table.insert(tests, {
 		expect(first.ok and replay.ok and replay.replay == true, "effect replay contract")
 		expect(snap.profile.namedStock.PushPlate == 1, "one stock reserved")
 		expect(snap.profile.gadgetCooldowns.PushPlate == 3700, "absolute cooldown")
-		expect(snap.profile.pendingGadgetOps["41:1"].status == "PENDING", "pending op")
+		expect(snap.profile.pendingGadgetOps["1:41:1"].status == "PENDING", "pending op")
 		expect(model.snapshot().effectCount == 1, "effect once")
-		return { stock = 1, cooldown = 3700, opId = "41:1", effects = 1 }
+		return { stock = 1, cooldown = 3700, opId = "1:41:1", effects = 1 }
 	end,
 })
 table.insert(tests, {
@@ -341,7 +341,7 @@ table.insert(tests, {
 		local snap = store:read("p1")
 		expect(snap.profile.namedStock.ThiefGlove == 2, "stock refunded")
 		expect(snap.profile.gadgetCooldowns.ThiefGlove == 0, "prior cooldown restored")
-		expect(snap.profile.pendingGadgetOps["41:1"].status == "ABORT_REFUNDED", "op marked")
+		expect(snap.profile.pendingGadgetOps["1:41:1"].status == "ABORT_REFUNDED", "op marked")
 		return { stock = 2, cooldown = 0, status = "ABORT_REFUNDED" }
 	end,
 })

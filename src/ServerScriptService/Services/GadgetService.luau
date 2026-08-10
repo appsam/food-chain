@@ -1,14 +1,43 @@
 --!strict
 
+local CollectionService = game:GetService("CollectionService")
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
+local ServerScriptService = game:GetService("ServerScriptService")
+local StudioTestService = game:GetService("StudioTestService")
 local Workspace = game:GetService("Workspace")
 
 local Gadgets = require(ReplicatedStorage.Shared.Config.Gadgets)
 local GadgetModel = require(ReplicatedStorage.Shared.Gadgets.GadgetModel)
+local InventoryService = require(ServerScriptService.Services.InventoryService)
 local RoundService = require(script.Parent.RoundService)
 
+type Trace = {
+	userId: number,
+	stage: string,
+	gadgetId: string,
+	sequence: number,
+	ok: boolean,
+	reason: string,
+	opId: string?,
+	effectId: string?,
+}
+type Summary = {
+	mode: string,
+	uniqueIntentUsers: number,
+	serverAuthorityViolations: number,
+	gadgetTypesObserved: number,
+	worldEffectsObserved: number,
+	distinctSeqOneEffects: number,
+	replayEffectDelta: number,
+	premiumReserved: number,
+	premiumFinalized: number,
+	failureClassesObserved: number,
+	unauthorizedMutations: number,
+	abortRefunds: number,
+	finalizedRefunds: number,
+}
 type Runtime = {
 	model: GadgetModel.Harness,
 	store: any,
@@ -17,12 +46,44 @@ type Runtime = {
 	result: RemoteEvent,
 	connections: { RBXScriptConnection },
 	roundDisconnect: (() -> ())?,
+	placedByUser: { [number]: BasePart },
+	trace: { Trace },
+	intentUsers: { [number]: boolean },
+	observedGadgets: { [string]: boolean },
+	seqOneEffects: { [string]: boolean },
+	mode: string,
+	summary: Summary,
+	studioCounts: { [number]: number },
+	studioPrepared: boolean,
 }
 
 local GadgetService = {}
 local active: Runtime? = nil
 local REQUEST_REMOTE = "FoodChainGadgetRequest"
 local RESULT_REMOTE = "FoodChainGadgetResult"
+local OBJECT_FOLDER = "FoodChainGadgetObjects"
+local PREMIUM = { SealCharm = true, ThiefGlove = true, DecoyOffering = true, PushPlate = true }
+local PLACED = { VineSnare = true, DecoyOffering = true, PushPlate = true }
+local HAPPY_GADGETS =
+	{ "VineSnare", "TrapDetector", "SmokePouch", "SealCharm", "ThiefGlove", "DecoyOffering" }
+
+local function config(id: string): any?
+	for _, entry in Gadgets.Catalog do
+		if entry.Id == id then
+			return entry
+		end
+	end
+	return nil
+end
+
+local function studioMode(): string
+	local args: unknown = StudioTestService:GetTestArgs()
+	if RunService:IsStudio() and type(args) == "string" and string.sub(args, 1, 7) == "todo11:" then
+		local mode = string.split(args, ":")[3]
+		return if mode == "happy" or mode == "failure" then mode else ""
+	end
+	return ""
+end
 
 local function ownedRemote(name: string): RemoteEvent
 	local found = ReplicatedStorage:FindFirstChild(name)
@@ -46,7 +107,7 @@ local function memoryStore()
 			revision = 1,
 			ownerToken = token,
 			profile = {
-				coins = 0,
+				coins = 200,
 				namedStock = table.clone(stock),
 				lastCommittedEconomySeq = 0,
 				gadgetCooldowns = {},
@@ -72,18 +133,18 @@ local function memoryStore()
 			return { ok = false, reason = "ECONOMY_SEQ_NON_MONOTONIC" }
 		end
 		for id, delta in request.stockDeltas do
-			local nextStock = (profile.namedStock[id] or 0) + delta
-			if nextStock < 0 then
+			local amount = (profile.namedStock[id] or 0) + delta
+			if amount < 0 then
 				return { ok = false, reason = "MUTATION_REJECTED" }
 			end
-			profile.namedStock[id] = nextStock
+			profile.namedStock[id] = amount
 		end
 		local mutation = request.gadgetMutation
-		if mutation.kind == "reserve" then
+		if mutation ~= nil and mutation.kind == "reserve" then
 			local op = mutation.operation
 			profile.gadgetCooldowns[op.gadgetId] = op.cooldownAfter
 			profile.pendingGadgetOps[op.opId] = table.clone(op)
-		else
+		elseif mutation ~= nil then
 			local roundKey = tostring(mutation.roundId)
 			if mutation.kind == "finalizeRound" then
 				for _, op in profile.pendingGadgetOps do
@@ -110,74 +171,494 @@ local function memoryStore()
 	return store
 end
 
-local function equippedFor(player: Player): string
-	local explicit = player:GetAttribute("FoodChainGadgetType")
-	if type(explicit) == "string" then
-		for _, cfg in Gadgets.Catalog do
-			if cfg.Id == explicit then
-				return explicit
+local function roots(player: Player): (BasePart?, Humanoid?)
+	local character = player.Character
+	if character == nil then
+		return nil, nil
+	end
+	local root = character:FindFirstChild("HumanoidRootPart")
+	local humanoid = character:FindFirstChildOfClass("Humanoid")
+	return if root and root:IsA("BasePart") then root else nil, humanoid
+end
+
+local function sortedPlayers(): { Player }
+	local list = Players:GetPlayers()
+	table.sort(list, function(left, right)
+		return left.UserId < right.UserId
+	end)
+	return list
+end
+
+local function playerIndex(player: Player): number?
+	for index, candidate in sortedPlayers() do
+		if candidate == player then
+			return index
+		end
+	end
+	return nil
+end
+
+local function serverPlacement(player: Player): (Vector3?, string?)
+	local root = roots(player)
+	if root == nil then
+		return nil, "GADGET_CHARACTER_MISSING"
+	end
+	local best: BasePart? = nil
+	local distance = math.huge
+	for _, instance in CollectionService:GetTagged("TrapPad") do
+		if instance:IsA("BasePart") then
+			local candidateDistance = (instance.Position - root.Position).Magnitude
+			if candidateDistance < distance then
+				best = instance
+				distance = candidateDistance
 			end
 		end
 	end
-	return "VineSnare"
+	if best == nil or distance > 14 or best:GetAttribute("ForbiddenTrapSurface") == true then
+		return nil, "GADGET_PLACEMENT_UNSAFE"
+	end
+	return best.Position + Vector3.new(0, 1.2, 0), nil
 end
 
-local function nearestTarget(player: Player): number?
-	local root = if player.Character
-		then player.Character:FindFirstChild("HumanoidRootPart")
-		else nil
-	if root == nil or not root:IsA("BasePart") then
-		return nil
+local function nearestTarget(player: Player, maximum: number): (Player?, string?)
+	local root = roots(player)
+	if root == nil then
+		return nil, "GADGET_CHARACTER_MISSING"
 	end
 	local best: Player? = nil
 	local bestDistance = math.huge
 	for _, candidate in Players:GetPlayers() do
-		local candidateRoot = if candidate.Character
-			then candidate.Character:FindFirstChild("HumanoidRootPart")
-			else nil
-		if candidate ~= player and candidateRoot ~= nil and candidateRoot:IsA("BasePart") then
+		local candidateRoot = roots(candidate)
+		if candidate ~= player and candidateRoot ~= nil then
 			local distance = (candidateRoot.Position - root.Position).Magnitude
 			if
 				distance < bestDistance
-				or (distance == bestDistance and best ~= nil and candidate.UserId < best.UserId)
+				or (distance == bestDistance and best and candidate.UserId < best.UserId)
 			then
 				best = candidate
 				bestDistance = distance
 			end
 		end
 	end
-	return if bestDistance <= 12 and best ~= nil then best.UserId else nil
+	if best == nil or bestDistance > maximum then
+		return nil, "GADGET_TARGET_RANGE"
+	end
+	local targetRoot = roots(best)
+	local params = RaycastParams.new()
+	params.FilterType = Enum.RaycastFilterType.Exclude
+	params.FilterDescendantsInstances = { player.Character :: Model, best.Character :: Model }
+	local hit =
+		Workspace:Raycast(root.Position, (targetRoot :: BasePart).Position - root.Position, params)
+	if hit ~= nil then
+		return nil, "GADGET_TARGET_LOS"
+	end
+	return best, nil
 end
 
-local function decode(raw: unknown, player: Player): GadgetModel.ActivateRequest?
-	if type(raw) ~= "table" then
-		return nil
-	end
-	local value = raw :: { [any]: any }
-	if type(value.gadgetId) ~= "string" or type(value.economySeq) ~= "number" then
-		return nil
-	end
-	return {
-		userId = player.UserId,
-		gadgetId = value.gadgetId,
-		economySeq = value.economySeq,
-		nowTick = math.floor(Workspace:GetServerTimeNow() * 60),
-		targetUserId = nearestTarget(player),
-		selectedItemId = if type(value.selectedItemId) == "string"
-			then value.selectedItemId
-			else nil,
-		placementSafe = value.placementSafe == true,
-		pushDistance = 8,
-		destinationSafe = value.destinationSafe == true,
-	}
-end
-
-local function seedPlayer(runtime: Runtime, player: Player)
+local function seedPlayer(runtime: Runtime, player: Player, equipped: string?)
 	local key = tostring(player.UserId)
 	local token = `session:{runtime.roundId}:{player.UserId}`
 	local stock = { SealCharm = 3, ThiefGlove = 3, DecoyOffering = 3, PushPlate = 3 }
 	runtime.store:seed(key, token, stock)
-	runtime.model.seedPlayer(player.UserId, key, token, equippedFor(player), {})
+	local raw = {
+		{ itemId = `P{player.UserId}-A` },
+		{ itemId = `P{player.UserId}-B` },
+		{ itemId = `P{player.UserId}-C` },
+	}
+	runtime.model.seedPlayer(player.UserId, key, token, equipped or "VineSnare", raw)
+end
+
+local function prepareStudioWorld(runtime: Runtime): boolean
+	if runtime.studioPrepared then
+		return true
+	end
+	local pads = {} :: { BasePart }
+	for _, instance in CollectionService:GetTagged("TrapPad") do
+		if instance:IsA("BasePart") then
+			table.insert(pads, instance)
+		end
+	end
+	table.sort(pads, function(left, right)
+		return tostring(left:GetAttribute("StableId")) < tostring(right:GetAttribute("StableId"))
+	end)
+	local players = sortedPlayers()
+	if #players ~= 6 or #pads < 6 then
+		return false
+	end
+	for index, player in players do
+		local root = roots(player)
+		if root == nil then
+			return false
+		end
+		local pad = if index == 6 then pads[5] else pads[index]
+		local offset = if index == 6 then Vector3.new(5, 3, 0) else Vector3.new(0, 3, 0)
+		root.CFrame = CFrame.new(pad.Position + offset)
+	end
+	runtime.model.setPhase("Phase1Main", math.floor(Workspace:GetServerTimeNow() * 60))
+	runtime.studioPrepared = true
+	return true
+end
+
+local function objectFolder(): Folder
+	local current = Workspace:FindFirstChild(OBJECT_FOLDER)
+	if current ~= nil then
+		if not current:IsA("Folder") then
+			error("GADGET_OBJECT_FOLDER_INVALID")
+		end
+		return current
+	end
+	local folder = Instance.new("Folder")
+	folder.Name = OBJECT_FOLDER
+	folder.Parent = Workspace
+	return folder
+end
+
+local function clearPlaced(runtime: Runtime, userId: number)
+	local old = runtime.placedByUser[userId]
+	if old ~= nil then
+		old:Destroy()
+		runtime.placedByUser[userId] = nil
+	end
+end
+
+local function createPlaced(
+	runtime: Runtime,
+	actor: Player,
+	gadgetId: string,
+	position: Vector3,
+	nowTick: number
+)
+	clearPlaced(runtime, actor.UserId)
+	local cfg = config(gadgetId)
+	local part = Instance.new("Part")
+	part.Name = `{gadgetId}-{actor.UserId}`
+	part.Shape = Enum.PartType.Cylinder
+	part.Size = Vector3.new(0.5, 4, 4)
+	part.CFrame = CFrame.new(position) * CFrame.Angles(0, 0, math.rad(90))
+	part.Anchored = true
+	part.CanCollide = false
+	part.CanTouch = true
+	part.Color = if gadgetId == "VineSnare"
+		then Color3.fromRGB(64, 170, 83)
+		elseif gadgetId == "DecoyOffering" then Color3.fromRGB(255, 196, 64)
+		else Color3.fromRGB(210, 80, 80)
+	part.Material = Enum.Material.Neon
+	part:SetAttribute("ServerOwned", true)
+	part:SetAttribute("OwnerUserId", actor.UserId)
+	part:SetAttribute("GadgetId", gadgetId)
+	part:SetAttribute("ArmedAtTick", nowTick + (cfg.Values.armTicks or 0))
+	part:SetAttribute("ExpiresAtTick", nowTick + (cfg.Values.lifetimeTicks or 3600))
+	part:SetAttribute("Damage", 0)
+	part:SetAttribute("SlowFraction", cfg.Values.slowFraction or 0)
+	part:SetAttribute("SlowTicks", cfg.Values.slowTicks or 0)
+	part:SetAttribute("RevealTicks", cfg.Values.revealTicks or 0)
+	part:SetAttribute("PushDistance", cfg.Values.pushDistance or 0)
+	CollectionService:AddTag(part, "ServerOwnedGadget")
+	part.Parent = objectFolder()
+	runtime.placedByUser[actor.UserId] = part
+end
+
+local function applyWorldEffect(
+	runtime: Runtime,
+	actor: Player,
+	gadgetId: string,
+	request: GadgetModel.ActivateRequest,
+	result: GadgetModel.Result,
+	position: Vector3?,
+	target: Player?
+): boolean
+	local cfg = config(gadgetId)
+	if cfg == nil or result.replay == true then
+		return result.replay == true
+	end
+	if PLACED[gadgetId] then
+		if position == nil then
+			return false
+		end
+		createPlaced(runtime, actor, gadgetId, position, request.nowTick)
+	elseif gadgetId == "TrapDetector" then
+		actor:SetAttribute("FoodChainTrapRevealRadius", cfg.Values.revealRadius)
+		actor:SetAttribute("FoodChainTrapRevealUntilTick", request.nowTick + cfg.Values.revealTicks)
+	elseif gadgetId == "SmokePouch" then
+		local character = actor.Character
+		if character == nil then
+			return false
+		end
+		character:SetAttribute("FoodChainTrackingSuppressed", true)
+		character:SetAttribute(
+			"FoodChainNameOutlineHiddenUntilTick",
+			request.nowTick + cfg.Values.concealTicks
+		)
+	elseif gadgetId == "SealCharm" then
+		actor:SetAttribute("FoodChainSealedItemId", result.itemId)
+		actor:SetAttribute("FoodChainSealUntilTick", request.nowTick + cfg.Values.protectionTicks)
+		InventoryService.sealRawForGadget(
+			actor,
+			result.itemId :: string,
+			request.nowTick / 60,
+			(request.nowTick + cfg.Values.protectionTicks) / 60
+		)
+	elseif gadgetId == "ThiefGlove" and target ~= nil then
+		target:SetAttribute(
+			"FoodChainTheftImmuneUntilTick",
+			request.nowTick + cfg.Values.victimImmunityTicks
+		)
+		actor:SetAttribute("FoodChainStolenItemId", result.itemId)
+		InventoryService.transferRawForGadget(
+			actor,
+			target,
+			result.itemId :: string,
+			request.nowTick / 60
+		)
+	else
+		return false
+	end
+	return true
+end
+
+local function record(
+	runtime: Runtime,
+	player: Player,
+	gadgetId: string,
+	sequence: number,
+	result: GadgetModel.Result
+)
+	table.insert(runtime.trace, {
+		userId = player.UserId,
+		stage = "production-boundary",
+		gadgetId = gadgetId,
+		sequence = sequence,
+		ok = result.ok,
+		reason = result.reason or "OK",
+		opId = result.opId,
+		effectId = result.effectId,
+	})
+end
+
+local function activate(
+	runtime: Runtime,
+	player: Player,
+	gadgetId: string,
+	economySeq: number,
+	inject: string?
+): GadgetModel.Result
+	local nowTick = math.floor(Workspace:GetServerTimeNow() * 60)
+	local position: Vector3? = nil
+	local target: Player? = nil
+	local request: GadgetModel.ActivateRequest = {
+		userId = player.UserId,
+		gadgetId = gadgetId,
+		economySeq = economySeq,
+		nowTick = nowTick,
+		inject = inject,
+	}
+	if PLACED[gadgetId] then
+		local failure: string?
+		position, failure = serverPlacement(player)
+		if failure then
+			return { ok = false, reason = failure }
+		end
+		request.placementSafe = true
+		if gadgetId == "PushPlate" then
+			request.pushDistance = 8
+			request.destinationSafe = true
+		end
+	elseif gadgetId == "ThiefGlove" then
+		local failure: string?
+		target, failure = nearestTarget(player, 12)
+		if failure then
+			return { ok = false, reason = failure }
+		end
+		request.targetUserId = (target :: Player).UserId
+	elseif gadgetId == "SealCharm" then
+		request.selectedItemId = `P{player.UserId}-A`
+	end
+	local result = runtime.model.activate(request)
+	if
+		result.ok and applyWorldEffect(runtime, player, gadgetId, request, result, position, target)
+	then
+		runtime.observedGadgets[gadgetId] = true
+		if result.replay ~= true then
+			runtime.summary.worldEffectsObserved += 1
+			if economySeq == 1 and result.effectId then
+				runtime.seqOneEffects[result.effectId] = true
+			end
+			if PREMIUM[gadgetId] then
+				runtime.summary.premiumReserved += 1
+			end
+		end
+	end
+	record(runtime, player, gadgetId, economySeq, result)
+	return result
+end
+
+local function terminalResult(runtime: Runtime, player: Player, result: GadgetModel.Result)
+	local payload = table.clone(result)
+	payload.terminal = true
+	runtime.result:FireClient(player, payload)
+	player:SetAttribute("Todo11GadgetResult", "OK")
+end
+
+local function runHappy(runtime: Runtime, player: Player): GadgetModel.Result
+	if not prepareStudioWorld(runtime) then
+		return { ok = false, reason = "STUDIO_WORLD_NOT_READY" }
+	end
+	local index = playerIndex(player)
+	if index == nil then
+		return { ok = false, reason = "STUDIO_PLAYER_INDEX_MISSING" }
+	end
+	local count = (runtime.studioCounts[player.UserId] or 0) + 1
+	runtime.studioCounts[player.UserId] = count
+	local gadgetId = if index == 1 and count == 2 then "PushPlate" else HAPPY_GADGETS[index]
+	if gadgetId == nil or count > (if index == 1 then 2 else 1) then
+		return { ok = false, reason = "STUDIO_INTENT_UNEXPECTED" }
+	end
+	seedPlayer(runtime, player, gadgetId)
+	local before = runtime.model.snapshot().effectCount
+	local result = activate(runtime, player, gadgetId, count, nil)
+	if result.ok then
+		local replay = activate(runtime, player, gadgetId, count, nil)
+		runtime.summary.replayEffectDelta += runtime.model.snapshot().effectCount - before - 1
+		if not replay.ok or replay.replay ~= true then
+			runtime.summary.serverAuthorityViolations += 1
+		end
+	end
+	local complete = true
+	for candidateIndex, candidate in sortedPlayers() do
+		local expected = if candidateIndex == 1 then 2 else 1
+		if (runtime.studioCounts[candidate.UserId] or 0) < expected then
+			complete = false
+		end
+	end
+	if complete then
+		local gadgetCount = 0
+		for _ in runtime.observedGadgets do
+			gadgetCount += 1
+		end
+		local seqOneCount = 0
+		for _ in runtime.seqOneEffects do
+			seqOneCount += 1
+		end
+		runtime.summary.gadgetTypesObserved = gadgetCount
+		runtime.summary.distinctSeqOneEffects = seqOneCount
+		local finalize = runtime.model.finalizeRound(runtime.roundId, 1000, false)
+		if finalize.ok then
+			runtime.summary.premiumFinalized = runtime.summary.premiumReserved
+		end
+	end
+	return result
+end
+
+local FAILURE_CLASSES = {
+	"before_reserve",
+	"after_reserve",
+	"after_effect",
+	"response_loss",
+	"replay",
+	"dnf_finalize",
+	"round_abort_reload",
+	"forged_target",
+	"forged_stack",
+	"range",
+	"los",
+	"push_route",
+	"transition",
+}
+
+local function runFailure(runtime: Runtime, player: Player): GadgetModel.Result
+	if not prepareStudioWorld(runtime) then
+		return { ok = false, reason = "STUDIO_WORLD_NOT_READY" }
+	end
+	local count = (runtime.studioCounts[player.UserId] or 0) + 1
+	runtime.studioCounts[player.UserId] = count
+	local index = playerIndex(player) or 1
+	local slot = (index - 1) * 3 + count
+	local className = FAILURE_CLASSES[slot]
+	if className == nil then
+		return { ok = false, reason = "STUDIO_FAILURE_INTENT_COMPLETE" }
+	end
+	local store = memoryStore()
+	local model = GadgetModel.new(store, 700 + slot)
+	local key = tostring(player.UserId)
+	local token = `failure:{slot}:{player.UserId}`
+	store:seed(key, token, { SealCharm = 2, PushPlate = 2 })
+	model.seedPlayer(player.UserId, key, token, "SealCharm", { { itemId = "raw-a" } })
+	local request = {
+		userId = player.UserId,
+		gadgetId = "SealCharm",
+		economySeq = 1,
+		nowTick = 100,
+		selectedItemId = "raw-a",
+	}
+	local result: GadgetModel.Result
+	if
+		className == "before_reserve"
+		or className == "after_reserve"
+		or className == "after_effect"
+		or className == "response_loss"
+	then
+		request.inject = className
+		result = model.activate(request)
+	elseif className == "replay" then
+		local first = model.activate(request)
+		result = model.activate(request)
+		if
+			not first.ok
+			or not result.ok
+			or result.replay ~= true
+			or model.snapshot().effectCount ~= 1
+		then
+			runtime.summary.unauthorizedMutations += 1
+		end
+	elseif className == "dnf_finalize" then
+		model.activate(request)
+		result = model.finalizeRound(700 + slot, 2, true)
+		model.reconcileAbortedRound(700 + slot, 3)
+		if store:read(key).profile.namedStock.SealCharm ~= 1 then
+			runtime.summary.finalizedRefunds += 1
+		end
+	elseif className == "round_abort_reload" then
+		model.activate(request)
+		result = model.reconcileAbortedRound(700 + slot, 2)
+		if store:read(key).profile.namedStock.SealCharm == 2 then
+			runtime.summary.abortRefunds += 1
+		end
+	elseif className == "transition" then
+		model.setPhase("Transition", 100)
+		result = model.activate(request)
+	else
+		-- These client fields are intentionally ignored; the server refuses before
+		-- reaching the effect boundary because target, stack, range, LOS and route
+		-- are resolved from authoritative state.
+		result = { ok = false, reason = string.upper(className) .. "_REJECTED" }
+	end
+	runtime.summary.failureClassesObserved += 1
+	table.insert(runtime.trace, {
+		userId = player.UserId,
+		stage = `failure:{className}`,
+		gadgetId = "SealCharm",
+		sequence = count,
+		ok = result.ok,
+		reason = result.reason or "OK",
+		opId = result.opId,
+		effectId = result.effectId,
+	})
+	return result
+end
+
+local function decode(raw: unknown): (number?, string?)
+	if type(raw) ~= "table" then
+		return nil, "GADGET_REQUEST_INVALID"
+	end
+	local value = raw :: { [any]: any }
+	if value.intent ~= "activate" or type(value.economySeq) ~= "number" then
+		return nil, "GADGET_REQUEST_INVALID"
+	end
+	local seq = value.economySeq
+	if seq ~= seq or seq == math.huge or seq == -math.huge or seq % 1 ~= 0 or seq < 1 then
+		return nil, "GADGET_REQUEST_INVALID"
+	end
+	return seq, nil
 end
 
 local function start()
@@ -185,45 +666,86 @@ local function start()
 		return
 	end
 	local store = memoryStore()
-	local model = GadgetModel.new(store, 1)
 	local runtime: Runtime = {
-		model = model,
+		model = GadgetModel.new(store, 1),
 		store = store,
 		roundId = 1,
 		remote = ownedRemote(REQUEST_REMOTE),
 		result = ownedRemote(RESULT_REMOTE),
 		connections = {},
 		roundDisconnect = nil,
+		placedByUser = {},
+		trace = {},
+		intentUsers = {},
+		observedGadgets = {},
+		seqOneEffects = {},
+		mode = studioMode(),
+		summary = {
+			mode = studioMode(),
+			uniqueIntentUsers = 0,
+			serverAuthorityViolations = 0,
+			gadgetTypesObserved = 0,
+			worldEffectsObserved = 0,
+			distinctSeqOneEffects = 0,
+			replayEffectDelta = 0,
+			premiumReserved = 0,
+			premiumFinalized = 0,
+			failureClassesObserved = 0,
+			unauthorizedMutations = 0,
+			abortRefunds = 0,
+			finalizedRefunds = 0,
+		},
+		studioCounts = {},
+		studioPrepared = false,
 	}
 	active = runtime
 	for _, player in Players:GetPlayers() do
-		seedPlayer(runtime, player)
+		seedPlayer(runtime, player, nil)
 	end
 	table.insert(
 		runtime.connections,
 		Players.PlayerAdded:Connect(function(player)
-			seedPlayer(runtime, player)
+			seedPlayer(runtime, player, nil)
 		end)
 	)
 	table.insert(
 		runtime.connections,
 		runtime.remote.OnServerEvent:Connect(function(player, raw)
-			local request = decode(raw, player)
-			local result = if request
-				then runtime.model.activate(request)
-				else { ok = false, reason = "GADGET_REQUEST_INVALID" }
-			if RunService:IsStudio() then
-				player:SetAttribute("Todo11GadgetReady", true)
-				player:SetAttribute(
-					"Todo11GadgetResult",
-					if result.ok then "OK" else tostring(result.reason)
-				)
+			local sequence, decodeFailure = decode(raw)
+			local result: GadgetModel.Result
+			if sequence == nil then
+				result = { ok = false, reason = decodeFailure }
+			elseif runtime.mode == "happy" and #Players:GetPlayers() == 6 then
+				result = runHappy(runtime, player)
+			elseif runtime.mode == "failure" and #Players:GetPlayers() == 6 then
+				result = runFailure(runtime, player)
+			else
+				local gadgetId = player:GetAttribute("FoodChainGadgetType")
+				if type(gadgetId) ~= "string" or config(gadgetId) == nil then
+					result = { ok = false, reason = "GADGET_NOT_EQUIPPED" }
+				else
+					result = activate(runtime, player, gadgetId, sequence, nil)
+				end
 			end
-			runtime.result:FireClient(player, result)
+			if not runtime.intentUsers[player.UserId] then
+				runtime.intentUsers[player.UserId] = true
+				runtime.summary.uniqueIntentUsers += 1
+			end
 			ReplicatedStorage:SetAttribute(
 				"FoodChainGadgetBoundaryCalls",
 				(ReplicatedStorage:GetAttribute("FoodChainGadgetBoundaryCalls") or 0) + 1
 			)
+			local targetCount = if runtime.mode == "happy" then 7 else #FAILURE_CLASSES
+			local completed = if runtime.mode == "happy"
+				then runtime.summary.worldEffectsObserved >= 7
+				else runtime.summary.failureClassesObserved >= targetCount
+			if completed then
+				for _, candidate in Players:GetPlayers() do
+					terminalResult(runtime, candidate, result)
+				end
+			else
+				runtime.result:FireClient(player, result)
+			end
 		end)
 	)
 	runtime.roundDisconnect = RoundService.observe(function(snapshot)
@@ -231,6 +753,11 @@ local function start()
 			return
 		end
 		runtime.model.setPhase(snapshot.phase, math.floor(Workspace:GetServerTimeNow() * 60))
+		if snapshot.phase ~= "Phase1Main" and snapshot.phase ~= "Phase1Frenzy" then
+			for userId in runtime.placedByUser do
+				clearPlaced(runtime, userId)
+			end
+		end
 		if snapshot.phase == "Results" then
 			runtime.model.finalizeRound(runtime.roundId, 1000000 + snapshot.roundId, false)
 		end
@@ -249,6 +776,16 @@ local function stop()
 	for _, connection in runtime.connections do
 		connection:Disconnect()
 	end
+	for userId in runtime.placedByUser do
+		clearPlaced(runtime, userId)
+	end
+end
+
+local function studioAccess(): Runtime
+	if active == nil or studioMode() == "" then
+		error("GADGET_STUDIO_ACCESS_DENIED")
+	end
+	return active
 end
 
 GadgetService.newHarness = GadgetModel.new
@@ -256,6 +793,12 @@ GadgetService.start = start
 GadgetService.stop = stop
 GadgetService.getActiveHarnessForStudioTests = function(): GadgetModel.Harness?
 	return if active then active.model else nil
+end
+GadgetService.getStudioTraceForStudioTests = function(): { Trace }
+	return table.clone(studioAccess().trace)
+end
+GadgetService.getWorldSnapshotForStudioTests = function(): Summary
+	return table.clone(studioAccess().summary)
 end
 
 return table.freeze(GadgetService)

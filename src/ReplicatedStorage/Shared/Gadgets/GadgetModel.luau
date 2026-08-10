@@ -202,7 +202,9 @@ function Model.new(store: ProfileStore, roundId: number): Harness
 		if actor.equipped ~= req.gadgetId then
 			return { ok = false, reason = "GADGET_NOT_EQUIPPED" }
 		end
-		local opId = `{roundId}:{req.economySeq}`
+		-- Economy sequences are monotonic per profile, not globally.  Including the
+		-- owner prevents two players using the same sequence from sharing an effect.
+		local opId = `{actor.userId}:{roundId}:{req.economySeq}`
 		if emitted[opId] then
 			local replay = table.clone(emitted[opId])
 			replay.replay = true

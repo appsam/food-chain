@@ -14,6 +14,7 @@ export type RawItem = {
 	ingredientId: IngredientId,
 	state: "Bag" | "ReservedForCraft",
 	version: number,
+	sealedUntil: number?,
 }
 export type SlotView = {
 	slotId: number,
@@ -79,6 +80,7 @@ export type Result = {
 	slotId: number?,
 	drop: DropView?,
 	convertedCoins: number?,
+	itemId: string?,
 }
 export type PickupRequest = PickupRef & {
 	userId: number,
@@ -120,6 +122,8 @@ export type Harness = {
 	consumeCraft: (CraftReservation, RecipeId, string, number) -> Result,
 	choosePending: (number, "Active1" | "Active2" | "New", string, number) -> Result,
 	setGadgetBoundary: (number, string?, number) -> Result,
+	sealRawForGadget: (number, string, number, number) -> Result,
+	transferRawForGadget: (number, number, string, number) -> Result,
 	setUtilityBoundary: (number, string?) -> Result,
 	step: (number) -> Result,
 	disconnect: (number, number) -> Result,
@@ -180,6 +184,7 @@ local function copyItem(item: RawItem?): RawItem?
 		ingredientId = item.ingredientId,
 		state = item.state,
 		version = item.version,
+		sealedUntil = item.sealedUntil,
 	}
 end
 
@@ -975,6 +980,77 @@ function InventoryModel.new(): Harness
 		return { ok = true }
 	end
 
+	local function sealRawForGadget(
+		userId: number,
+		itemId: string,
+		now: number,
+		sealedUntil: number
+	): Result
+		local player = playerFor(userId)
+		if
+			player == nil
+			or not phaseOne(state.phase)
+			or not finite(now)
+			or not finite(sealedUntil)
+		then
+			return { ok = false, reason = "GADGET_INVENTORY_UNAVAILABLE" }
+		end
+		for _, slot in player.slots do
+			local item = slot.item
+			if item ~= nil and item.itemId == itemId then
+				if item.state ~= "Bag" or (item.sealedUntil or 0) > now then
+					return { ok = false, reason = "SEAL_TARGET_INVALID" }
+				end
+				item.sealedUntil = sealedUntil
+				item.version += 1
+				slot.version += 1
+				return { ok = true, reason = "GADGET_ITEM_SEALED", itemId = itemId }
+			end
+		end
+		return { ok = false, reason = "SEAL_TARGET_INVALID" }
+	end
+
+	local function transferRawForGadget(
+		actorUserId: number,
+		targetUserId: number,
+		itemId: string,
+		now: number
+	): Result
+		local actor = playerFor(actorUserId)
+		local target = playerFor(targetUserId)
+		if actor == nil or target == nil or not phaseOne(state.phase) or not finite(now) then
+			return { ok = false, reason = "GADGET_INVENTORY_UNAVAILABLE" }
+		end
+		local targetCount = 0
+		local sourceSlot: SlotView? = nil
+		for _, slot in target.slots do
+			if slot.item ~= nil then
+				targetCount += 1
+				if slot.item.itemId == itemId then
+					sourceSlot = slot
+				end
+			end
+		end
+		local destinationSlotId = firstEmpty(actor)
+		local item = if sourceSlot then sourceSlot.item else nil
+		if
+			targetCount < 3
+			or destinationSlotId == nil
+			or item == nil
+			or item.state ~= "Bag"
+			or (item.sealedUntil or 0) > now
+		then
+			return { ok = false, reason = "THEFT_TARGET_INVALID" }
+		end
+		(sourceSlot :: SlotView).item = nil
+		(sourceSlot :: SlotView).version += 1
+		local destination = actor.slots[destinationSlotId]
+		destination.item = item
+		destination.version += 1
+		item.version += 1
+		return { ok = true, reason = "GADGET_ITEM_STOLEN", itemId = itemId }
+	end
+
 	local function snapshot(): Snapshot
 		local players: { PlayerSnapshot } = {}
 		local userIds: { number } = {}
@@ -1052,6 +1128,8 @@ function InventoryModel.new(): Harness
 		consumeCraft = consumeCraft,
 		choosePending = choosePending,
 		setGadgetBoundary = setGadgetBoundary,
+		sealRawForGadget = sealRawForGadget,
+		transferRawForGadget = transferRawForGadget,
 		setUtilityBoundary = setUtilityBoundary,
 		step = step,
 		disconnect = disconnect,

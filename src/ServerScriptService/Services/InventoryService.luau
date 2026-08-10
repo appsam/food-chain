@@ -440,6 +440,36 @@ local function getActiveHarness(): Harness?
 	return if activeRuntime == nil then nil else activeRuntime.model
 end
 
+local function sealRawForGadget(
+	player: Player,
+	itemId: string,
+	nowValue: number,
+	sealedUntil: number
+): Result
+	local runtime = activeRuntime
+	if runtime == nil or player.Parent ~= Players then
+		return { ok = false, reason = "INVENTORY_SERVICE_NOT_ACTIVE" }
+	end
+	return withPlayerLock(runtime, player.UserId, function(): Result
+		return runtime.model.sealRawForGadget(player.UserId, itemId, nowValue, sealedUntil)
+	end)
+end
+
+local function transferRawForGadget(
+	actor: Player,
+	target: Player,
+	itemId: string,
+	nowValue: number
+): Result
+	local runtime = activeRuntime
+	if runtime == nil or actor.Parent ~= Players or target.Parent ~= Players then
+		return { ok = false, reason = "INVENTORY_SERVICE_NOT_ACTIVE" }
+	end
+	return withPlayerLock(runtime, actor.UserId, function(): Result
+		return runtime.model.transferRawForGadget(actor.UserId, target.UserId, itemId, nowValue)
+	end)
+end
+
 local function getStudioTraceForStudioTests(): { StudioTrace }
 	if not studioAccessAllowed() then
 		error("INVENTORY_STUDIO_ACCESS_DENIED")
@@ -460,6 +490,8 @@ InventoryService.stop = stop
 InventoryService.confirmReplacement = confirmReplacement
 InventoryService.getActiveHarnessForStudioTests = getActiveHarnessForStudioTests
 InventoryService.getActiveHarness = getActiveHarness
+InventoryService.sealRawForGadget = sealRawForGadget
+InventoryService.transferRawForGadget = transferRawForGadget
 InventoryService.getStudioTraceForStudioTests = getStudioTraceForStudioTests
 InventoryService.clearStudioTraceForStudioTests = clearStudioTraceForStudioTests
 

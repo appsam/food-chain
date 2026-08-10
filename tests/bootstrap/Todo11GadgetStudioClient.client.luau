@@ -18,22 +18,53 @@ end
 local player = Players.LocalPlayer
 local resultRemote = ReplicatedStorage:WaitForChild("FoodChainGadgetResult") :: RemoteEvent
 local requestRemote = ReplicatedStorage:WaitForChild("FoodChainGadgetRequest") :: RemoteEvent
+while #Players:GetPlayers() < 6 or player.Character == nil do
+	task.wait(0.1)
+end
+local ordered = Players:GetPlayers()
+table.sort(ordered, function(left, right)
+	return left.UserId < right.UserId
+end)
+local playerIndex = table.find(ordered, player) or 0
 local received = 0
+local sent = 0
+local terminal = false
+
+local function sendNext()
+	if terminal then
+		return
+	end
+	sent += 1
+	requestRemote:FireServer({
+		economySeq = sent,
+		intent = "activate",
+		studioMode = mode,
+		-- Forged authority hints must be ignored by the production decoder.
+		targetUserId = -999999,
+		selectedItemId = "forged-item",
+		placementSafe = true,
+		destinationSafe = true,
+		pushDistance = 999,
+	})
+end
+
 resultRemote.OnClientEvent:Connect(function(result)
 	if type(result) == "table" then
 		received += 1
-		player:SetAttribute(
-			"Todo11GadgetResult",
-			if result.terminal == true then "OK" else "RUNNING"
-		)
+		terminal = result.terminal == true
+		player:SetAttribute("Todo11GadgetResult", if terminal then "OK" else "RUNNING")
+		if not terminal then
+			if
+				(mode == "happy" and playerIndex == 1 and sent < 2)
+				or (mode == "failure" and sent < 3)
+			then
+				task.delay(0.65, sendNext)
+			end
+		end
 	end
 end)
 player:SetAttribute("Todo11GadgetReady", true)
-requestRemote:FireServer({
-	economySeq = 1,
-	intent = "activate",
-	studioMode = mode,
-})
+task.delay(playerIndex * 0.08, sendNext)
 task.delay(30, function()
 	if received == 0 then
 		player:SetAttribute("Todo11GadgetResult", "TIMEOUT")
