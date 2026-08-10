@@ -32,6 +32,7 @@ local RESULT_PAYLOAD_BYTES = 64
 local started = false
 local sequence = 0
 local activeProfile = ""
+local handledDashCommands: { [string]: boolean } = {}
 local remoteInboundBytes = 0
 local remoteOutboundBytes = 0
 local sampler: PerformanceSampler.State? = nil
@@ -265,21 +266,28 @@ control.OnClientEvent:Connect(function(payload)
 			return
 		end
 		local targetTick = payload.targetTick
-		if type(targetTick) ~= "number" then
+		local commandId = payload.commandId
+		if type(targetTick) ~= "number" or type(commandId) ~= "string" or commandId == "" then
 			return
 		end
 		control:FireServer({
 			kind = "dash-execute-received",
 			caseName = "dash-iframe",
+			commandId = commandId,
 			targetTick = targetTick,
 			clientTick = semanticClientTick(),
 		})
+		if handledDashCommands[commandId] then
+			return
+		end
+		handledDashCommands[commandId] = true
 		while semanticClientTick() < targetTick do
 			RunService.Heartbeat:Wait()
 		end
 		control:FireServer({
 			kind = "dash-execute-ack",
 			caseName = "dash-iframe",
+			commandId = commandId,
 			targetTick = targetTick,
 		})
 		sequence += 1

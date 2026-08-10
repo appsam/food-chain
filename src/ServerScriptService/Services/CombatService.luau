@@ -100,7 +100,11 @@ type StudioProfile = {
 	dashTargetModelOutcome: string?,
 	dashTargetModelReason: string?,
 	dashTargetDirectiveAck: boolean,
+	dashTargetCommandId: string?,
 	dashTargetDirectiveSentTick: number?,
+	dashTargetDirectiveLastSentTick: number?,
+	dashTargetDirectiveSendCount: number,
+	dashTargetDirectiveDeadlineTick: number?,
 	dashTargetDirectiveReceived: boolean,
 	dashTargetDirectiveReceivedClientTick: number?,
 	dashTargetDirectiveReceivedServerTick: number?,
@@ -124,6 +128,8 @@ type StudioSemanticBarrier = {
 	scheduledPlayer: Player?,
 	scheduledIntent: Intent?,
 	scheduledIntentTick: number?,
+	dashDirectiveTarget: Player?,
+	dashDirectiveCommandId: string?,
 }
 type Runtime = {
 	model: Model,
@@ -616,7 +622,11 @@ local function start()
 			dashTargetModelOutcome = state.dashTargetModelOutcome,
 			dashTargetModelReason = state.dashTargetModelReason,
 			dashTargetDirectiveAck = state.dashTargetDirectiveAck,
+			dashTargetCommandId = state.dashTargetCommandId,
 			dashTargetDirectiveSentTick = state.dashTargetDirectiveSentTick,
+			dashTargetDirectiveLastSentTick = state.dashTargetDirectiveLastSentTick,
+			dashTargetDirectiveSendCount = state.dashTargetDirectiveSendCount,
+			dashTargetDirectiveDeadlineTick = state.dashTargetDirectiveDeadlineTick,
 			dashTargetDirectiveReceived = state.dashTargetDirectiveReceived,
 			dashTargetDirectiveReceivedClientTick = state.dashTargetDirectiveReceivedClientTick,
 			dashTargetDirectiveReceivedServerTick = state.dashTargetDirectiveReceivedServerTick,
@@ -642,6 +652,29 @@ local function start()
 		end
 	end
 	local submitProductionIntent: (Player, Intent, number?) -> ()
+	local function fireDashDirective(
+		state: StudioProfile,
+		barrier: StudioSemanticBarrier,
+		tick: number
+	)
+		local target = barrier.dashDirectiveTarget
+		local commandId = barrier.dashDirectiveCommandId
+		local targetTick = state.dashTargetRequestedTick
+		local control = runtime.studioControlRemote
+		if target == nil or commandId == nil or targetTick == nil or control == nil then
+			state.semanticInvalidReason = "COMBAT_DASH_DIRECTIVE_STATE_INVALID"
+			return
+		end
+		state.dashTargetDirectiveSentTick = state.dashTargetDirectiveSentTick or tick
+		state.dashTargetDirectiveLastSentTick = tick
+		state.dashTargetDirectiveSendCount += 1
+		control:FireClient(target, {
+			kind = "dash-execute",
+			caseName = "dash-iframe",
+			commandId = commandId,
+			targetTick = targetTick,
+		})
+	end
 
 	runtime.disconnectFixedStep = RoundService.observeFixedStep(function(tick: number)
 		if runtime.studioSemanticBarrier == nil then
@@ -660,6 +693,22 @@ local function start()
 			end
 		end
 		local scheduledBarrier = runtime.studioSemanticBarrier
+		if scheduledBarrier ~= nil and scheduledBarrier.dashDirectiveCommandId ~= nil then
+			local target = scheduledBarrier.dashDirectiveTarget
+			local profile = if target == nil
+				then nil
+				else target:GetAttribute("Todo12CombatProfile")
+			local state = if type(profile) == "string" then runtime.studioProfiles[profile] else nil
+			if state ~= nil and not state.dashTargetDirectiveReceived then
+				local deadline = state.dashTargetDirectiveDeadlineTick
+				local lastSent = state.dashTargetDirectiveLastSentTick
+				if deadline ~= nil and tick >= deadline then
+					state.semanticInvalidReason = "COMBAT_DASH_DIRECTIVE_DELIVERY_TIMEOUT"
+				elseif lastSent == nil or tick > lastSent then
+					fireDashDirective(state, scheduledBarrier, tick)
+				end
+			end
+		end
 		if
 			scheduledBarrier ~= nil
 			and scheduledBarrier.scheduledIntentTick ~= nil
@@ -1121,13 +1170,13 @@ local function start()
 				local acceptedTick = RoundService.getFixedTick()
 				barrier.acceptedTick = acceptedTick
 				state.dashTargetRequestedTick = acceptedTick + 4
+				state.dashTargetDirectiveDeadlineTick = acceptedTick + 4
+				local commandId = `dash-iframe:{acceptedTick}:{modelUserIdForPlayer(target)}`
+				state.dashTargetCommandId = commandId
+				barrier.dashDirectiveTarget = target
+				barrier.dashDirectiveCommandId = commandId
 				submitProductionIntent(player, intent, acceptedTick)
-				state.dashTargetDirectiveSentTick = RoundService.getFixedTick()
-				runtime.studioControlRemote:FireClient(target, {
-					kind = "dash-execute",
-					caseName = "dash-iframe",
-					targetTick = acceptedTick + 4,
-				})
+				fireDashDirective(state, barrier, acceptedTick)
 				return
 			end
 		end
@@ -1273,6 +1322,7 @@ local function start()
 						and modelUserId ~= nil
 						and modelUserId ~= state.semanticDriverUserId
 						and state.currentCase == "dash-iframe"
+						and payload.commandId == state.dashTargetCommandId
 						and payload.targetTick == state.dashTargetRequestedTick
 					then
 						state.dashTargetDirectiveAck = true
@@ -1285,6 +1335,7 @@ local function start()
 						and modelUserId ~= nil
 						and modelUserId ~= state.semanticDriverUserId
 						and state.currentCase == "dash-iframe"
+						and payload.commandId == state.dashTargetCommandId
 						and payload.targetTick == state.dashTargetRequestedTick
 						and type(payload.clientTick) == "number"
 					then
@@ -1326,7 +1377,11 @@ local function start()
 				state.dashTargetModelOutcome = nil
 				state.dashTargetModelReason = nil
 				state.dashTargetDirectiveAck = false
+				state.dashTargetCommandId = nil
 				state.dashTargetDirectiveSentTick = nil
+				state.dashTargetDirectiveLastSentTick = nil
+				state.dashTargetDirectiveSendCount = 0
+				state.dashTargetDirectiveDeadlineTick = nil
 				state.dashTargetDirectiveReceived = false
 				state.dashTargetDirectiveReceivedClientTick = nil
 				state.dashTargetDirectiveReceivedServerTick = nil
@@ -1341,6 +1396,8 @@ local function start()
 					barrier.scheduledPlayer = nil
 					barrier.scheduledIntent = nil
 					barrier.scheduledIntentTick = nil
+					barrier.dashDirectiveTarget = nil
+					barrier.dashDirectiveCommandId = nil
 				end
 				runtime.studioHistoricalLos = caseName ~= "wall-historical-los"
 				runtime.studioCurrentLos = caseName ~= "wall-current-los"
@@ -1570,7 +1627,11 @@ local function beginStudioProfile(profile: string): boolean
 		dashTargetModelOutcome = nil,
 		dashTargetModelReason = nil,
 		dashTargetDirectiveAck = false,
+		dashTargetCommandId = nil,
 		dashTargetDirectiveSentTick = nil,
+		dashTargetDirectiveLastSentTick = nil,
+		dashTargetDirectiveSendCount = 0,
+		dashTargetDirectiveDeadlineTick = nil,
 		dashTargetDirectiveReceived = false,
 		dashTargetDirectiveReceivedClientTick = nil,
 		dashTargetDirectiveReceivedServerTick = nil,
