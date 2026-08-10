@@ -539,12 +539,20 @@ local function start()
 	end
 
 	local function completeFailureCase(state: StudioProfile, reason: string)
-		local after = healthSnapshot()
+		local snapshot = runtime.model.snapshot()
+		local after: { [number]: number } = {}
+		for userId, playerState in snapshot.players do
+			after[userId] = playerState.healthUnits :: number
+		end
 		local unchanged = true
 		for userId, beforeHealth in state.caseBaselineHealth do
 			if after[userId] ~= beforeHealth then
 				unchanged = false
 			end
+		end
+		local failureTrace: { { [string]: unknown } } = {}
+		for _, event in snapshot.events do
+			table.insert(failureTrace, table.clone(event))
 		end
 		table.insert(state.caseResults, {
 			name = state.currentCase,
@@ -552,6 +560,8 @@ local function start()
 			healthBefore = table.clone(state.caseBaselineHealth),
 			healthAfter = after,
 			unauthorizedMutation = not unchanged,
+			completionTick = RoundService.getFixedTick(),
+			trace = failureTrace,
 		})
 		state.currentCase = nil
 		state.pendingUntilTick = nil

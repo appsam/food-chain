@@ -25,6 +25,51 @@ local function truthy(value: unknown, label: string)
 	end
 end
 
+local function healthDiagnostic(value: unknown): string
+	if type(value) ~= "table" then
+		return tostring(value)
+	end
+	local rows = {}
+	for userId, health in value :: { [number]: unknown } do
+		table.insert(rows, `{userId}={tostring(health)}`)
+	end
+	table.sort(rows)
+	return table.concat(rows, ",")
+end
+
+local function traceDiagnostic(value: unknown): string
+	if type(value) ~= "table" then
+		return tostring(value)
+	end
+	local rows = {}
+	for _, event in value :: { { [string]: unknown } } do
+		table.insert(
+			rows,
+			`{tostring(event.kind)}@{tostring(event.tick)}:{tostring(event.attackerUserId)}>{tostring(
+				event.targetUserId
+			)}:{tostring(event.damageUnits)}`
+		)
+	end
+	return table.concat(rows, ",")
+end
+
+local function failureCaseResultsDiagnostic(caseResults: { { [string]: unknown } }): string
+	local rows = {}
+	for index, caseResult in caseResults do
+		table.insert(
+			rows,
+			`{index}:{tostring(caseResult.name)}:{tostring(caseResult.reason)}:before[{healthDiagnostic(
+				caseResult.healthBefore
+			)}]:after[{healthDiagnostic(caseResult.healthAfter)}]:mutated={tostring(
+				caseResult.unauthorizedMutation
+			)}:tick={tostring(caseResult.completionTick)}:trace[{traceDiagnostic(
+				caseResult.trace
+			)}]`
+		)
+	end
+	return table.concat(rows, "|")
+end
+
 local function fixture(phase: string?)
 	local world = {
 		historicalLos = true,
@@ -477,6 +522,13 @@ table.insert(tests, {
 		end
 		local after = CombatService.getStudioDiagnostics()
 		local state = after.profiles["0"]
+		if state.semanticInvalidReason ~= nil then
+			error(
+				`COMBAT_FAILURE_CASE_RESULTS:invalidReason={state.semanticInvalidReason}:cases={failureCaseResultsDiagnostic(
+					state.caseResults
+				)}`
+			)
+		end
 		equal(state.semanticInvalidReason, nil, "failure semantic validity")
 		local expected = {
 			["teleport-range"] = "COMBAT_RANGE_VETO",
