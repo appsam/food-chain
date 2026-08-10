@@ -21,7 +21,8 @@ foreach ($scenario in @(
     "all-ten-visible-recipes-require-exact-inputs-and-duplicate-does-not-lease",
     "face-lease-and-voluntary-reacquire-deadlines-are-exact",
     "pending-choice-all-branches-timeout-transition-and-disconnect-order",
-    "production-clock-choice-sequence-preserves-two-active-and-destroys-one"
+    "production-clock-choice-sequence-preserves-two-active-and-destroys-one",
+    "ordered-production-transition-observers-preserve-first-raw-conversion"
 )) {
     if (-not $matrix.Contains($scenario, [StringComparison]::Ordinal)) {
         $failures.Add("TODO10_MATRIX_SCENARIO_MISSING:$scenario")
@@ -61,7 +62,7 @@ foreach ($token in @('command:FireServer("ready")', 'request:FireServer(payload)
 $result = [ordered]@{
     schemaVersion = 1
     status = if ($failures.Count -eq 0) { "PASS" } else { "FAIL" }
-    matrixScenarioCount = 9
+    matrixScenarioCount = 10
     failures = @($failures)
 }
 if ($ReportPath) {

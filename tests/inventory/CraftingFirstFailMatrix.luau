@@ -483,6 +483,55 @@ local tests = {
 			return { choices = 3, equipped = 2, destroyedPerChoice = 1, refunds = 0 }
 		end,
 	},
+	{
+		name = "ordered-production-transition-observers-preserve-first-raw-conversion",
+		class = "failure",
+		run = function(_seed: number)
+			local inventory, model = setup({ 1266 })
+			grantPair(inventory, 1266, "Shell", "Berry")
+			Support.expect(
+				model.start(versionedRequest(inventory, 1266, 1, "Turtle", 10, 1)).ok,
+				"ordered transition start"
+			)
+			local before = Support.player(inventory, 1266)
+			Support.equal(
+				before.slots[1].item.state,
+				"ReservedForCraft",
+				"ordered transition raw1 reserved"
+			)
+			Support.equal(
+				before.slots[2].item.state,
+				"ReservedForCraft",
+				"ordered transition raw2 reserved"
+			)
+
+			-- InventoryService registers its RoundService observer before CraftingService.
+			Support.expect(inventory.transition(20).ok, "inventory observer transitions first")
+			local afterInventory = Support.player(inventory, 1266)
+			Support.equal(
+				afterInventory.convertedCoins,
+				2,
+				"first observer converts both raw inputs"
+			)
+			Support.equal(afterInventory.slots[1].item, nil, "first observer clears raw1")
+			Support.equal(afterInventory.slots[2].item, nil, "first observer clears raw2")
+
+			Support.expect(model.transition(20).ok, "crafting observer transitions second")
+			local afterCrafting = Support.player(inventory, 1266)
+			Support.equal(
+				afterCrafting.convertedCoins,
+				2,
+				"second observer preserves first conversion"
+			)
+			Support.equal(model.snapshot().channels[1266], nil, "second observer releases channel")
+			inventory.assertConservation()
+			return {
+				beforeStates = { before.slots[1].item.state, before.slots[2].item.state },
+				afterInventoryCoins = afterInventory.convertedCoins,
+				afterCraftingCoins = afterCrafting.convertedCoins,
+			}
+		end,
+	},
 }
 
 return table.freeze(tests)

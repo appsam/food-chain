@@ -934,6 +934,9 @@ function InventoryModel.new(): Harness
 		if not finite(now) then
 			return { ok = false, reason = "INVENTORY_TIME_INVALID" }
 		end
+		if state.phase == "Transition" then
+			return { ok = true, reason = "INVENTORY_TRANSITION_ALREADY_APPLIED" }
+		end
 		state.phase = "Transition"
 		for _, player in state.players do
 			if player.pendingChoice ~= nil then

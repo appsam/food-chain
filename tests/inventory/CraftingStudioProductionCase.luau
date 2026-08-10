@@ -697,6 +697,19 @@ local tests = {
 				"CRAFT_STARTED",
 				"phaseTransition start"
 			)
+			Support.equal(rangePlayer.Parent, Players, "phaseTransition reads connected survivor")
+			local phaseBefore = playerSnapshot(phaseInventory, rangePlayer.UserId)
+			Support.equal(phaseBefore.convertedCoins, 0, "phaseTransition starts without coins")
+			Support.equal(
+				phaseBefore.slots[1].item.state,
+				"ReservedForCraft",
+				"phaseTransition raw1 reached production reservation"
+			)
+			Support.equal(
+				phaseBefore.slots[2].item.state,
+				"ReservedForCraft",
+				"phaseTransition raw2 reached production reservation"
+			)
 			local phaseStartedAt = phaseRound.snapshot().phaseStartedAt :: number
 			Support.expect(phaseRound.step(phaseStartedAt + 0.61).ok, "phaseTransition step")
 			Support.equal(phaseRound.snapshot().phase, "Transition", "phaseTransition actual round")
