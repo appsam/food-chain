@@ -3,6 +3,7 @@
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
+local Stats = game:GetService("Stats")
 local StudioTestService = game:GetService("StudioTestService")
 local Workspace = game:GetService("Workspace")
 
@@ -20,22 +21,64 @@ type Intent = {
 	phase: string,
 }
 type Model = typeof(CombatModel.new({ seed = 1 }))
-type StudioClientSummary = {
+type RawPerformanceSeries = {
+	ackSamplesMs: { number },
+	convergenceSamplesMs: { number },
+	frameDurationsMs: { number },
+	luaHeapMiB: { number },
+	totalMemoryMiB: { number },
+	instanceCounts: { number },
+	remoteInboundKiBps: { number },
+	remoteOutboundKiBps: { number },
+	remoteCombinedKiBps: { number },
+}
+type StudioClientEvidence = {
 	samples: number,
-	ackP95Ms: number,
-	convergenceP99Ms: number,
+	networkWarmupSamples: number,
+	frameWarmupSamples: number,
+	networkMeasuredFirstSample: number,
+	networkMeasuredLastSample: number,
+	frameMeasuredFirstSample: number,
+	frameMeasuredLastSample: number,
+	frameObservationSeconds: number,
 	networkProfileSource: string,
+	units: { [string]: string },
+	remoteMeasurement: string,
+	raw: RawPerformanceSeries,
+	complete: boolean,
+	invalidReason: string?,
+}
+type StudioServerEvidence = {
+	frameWarmupSamples: number,
+	units: { [string]: string },
+	remoteMeasurement: string,
+	serverFrameDurationsMs: { number },
+	luaHeapMiB: { number },
+	totalMemoryMiB: { number },
+	instanceCounts: { number },
+	ownedInstanceCounts: { number },
+	remoteInboundKiBps: { number },
+	remoteOutboundKiBps: { number },
+	remoteCombinedKiBps: { number },
+	frameIndex: number,
+	profileStartedAt: number,
+	firstMeasuredAt: number?,
+	lastMeasuredAt: number?,
+	remoteInboundBytes: number,
+	remoteOutboundBytes: number,
 }
 type StudioProfile = {
 	validated: number,
 	modelAccepted: number,
 	modelRejected: number,
 	networkProfileSource: string,
-	clientSummaries: { [number]: StudioClientSummary },
+	clientEvidence: { [number]: StudioClientEvidence },
+	serverEvidence: StudioServerEvidence,
 }
 type Runtime = {
 	model: Model,
 	disconnectFixedStep: () -> (),
+	disconnectHeartbeat: () -> (),
 	disconnectRound: () -> (),
 	connections: { RBXScriptConnection },
 	ownedRemotes: { RemoteEvent },
@@ -49,6 +92,8 @@ type Runtime = {
 	nextStudioOrdinal: number,
 	seeded: { [Player]: boolean },
 	studioMode: boolean,
+	instanceCount: number,
+	ownedInstanceCount: number,
 }
 
 local activeRuntime: Runtime? = nil
@@ -57,9 +102,58 @@ local READY_REMOTE_NAME = "FoodChainCombatClientReady"
 local START_REMOTE_NAME = "FoodChainCombatStart"
 local METRICS_REMOTE_NAME = "FoodChainCombatMetrics"
 local STUDIO_USER_ID_BASE = 8_000_000_000_000_000
+local DASH_SWEEP_SIZE = Vector3.new(4, 5, 4)
+local DASH_SWEEP_SKIN = 0.25
+local PERFORMANCE_SAMPLE_COUNT = 1000
+local SERVER_FRAME_WARMUP_COUNT = 60
+local INTENT_PAYLOAD_BYTES = 48
+local RESULT_PAYLOAD_BYTES = 64
 
 local function integer(value: number): boolean
 	return value == value and value ~= math.huge and value ~= -math.huge and value % 1 == 0
+end
+
+local function finite(value: number): boolean
+	return value == value and value ~= math.huge and value ~= -math.huge
+end
+
+local function newRawPerformanceSeries(): RawPerformanceSeries
+	return {
+		ackSamplesMs = {},
+		convergenceSamplesMs = {},
+		frameDurationsMs = {},
+		luaHeapMiB = {},
+		totalMemoryMiB = {},
+		instanceCounts = {},
+		remoteInboundKiBps = {},
+		remoteOutboundKiBps = {},
+		remoteCombinedKiBps = {},
+	}
+end
+
+local function appendFiniteNumbers(destination: { number }, source: unknown): boolean
+	if type(source) ~= "table" or #source == 0 or #source > 100 then
+		return false
+	end
+	for _, value in source do
+		if type(value) ~= "number" or not finite(value) or value < 0 then
+			return false
+		end
+		table.insert(destination, value)
+	end
+	return true
+end
+
+local function countInstances(): (number, number)
+	local total = 0
+	local owned = 0
+	for _, instance in game:GetDescendants() do
+		total += 1
+		if instance:GetAttribute("OwnedBy") ~= nil then
+			owned += 1
+		end
+	end
+	return total, owned
 end
 
 local function resolveAuthoritativeUserId(
@@ -129,25 +223,33 @@ local function lineOfSight(from: Vector3, to: Vector3): boolean
 	return result == nil
 end
 
-local function sweep(from: Vector3, to: Vector3): Vector3
+local function sweepCharacterVolume(
+	from: Vector3,
+	to: Vector3,
+	providedParameters: RaycastParams?
+): Vector3
 	local direction = to - from
 	if direction.Magnitude <= 0.001 then
 		return to
 	end
-	local parameters = RaycastParams.new()
-	parameters.FilterType = Enum.RaycastFilterType.Exclude
-	local excluded: { Instance } = {}
-	for _, player in Players:GetPlayers() do
-		if player.Character ~= nil then
-			table.insert(excluded, player.Character)
+	local parameters = providedParameters
+	if parameters == nil then
+		parameters = RaycastParams.new()
+		parameters.FilterType = Enum.RaycastFilterType.Exclude
+		local excluded: { Instance } = {}
+		for _, player in Players:GetPlayers() do
+			if player.Character ~= nil then
+				table.insert(excluded, player.Character)
+			end
 		end
+		parameters.FilterDescendantsInstances = excluded
 	end
-	parameters.FilterDescendantsInstances = excluded
-	local result = Workspace:Raycast(from, direction, parameters)
+	local result = Workspace:Blockcast(CFrame.new(from), DASH_SWEEP_SIZE, direction, parameters)
 	if result == nil then
 		return to
 	end
-	return result.Position - direction.Unit * 0.25
+	local allowedDistance = math.max(0, result.Distance - DASH_SWEEP_SKIN)
+	return from + direction.Unit * allowedDistance
 end
 
 local function coarsePhase(): Phase
@@ -186,6 +288,7 @@ local function stop()
 		return
 	end
 	runtime.disconnectFixedStep()
+	runtime.disconnectHeartbeat()
 	runtime.disconnectRound()
 	for _, connection in runtime.connections do
 		connection:Disconnect()
@@ -233,11 +336,12 @@ local function start()
 			return lineOfSight(from, to)
 		end,
 		currentLineOfSight = lineOfSight,
-		sweep = sweep,
+		sweep = sweepCharacterVolume,
 	})
 	local runtime: Runtime = {
 		model = model,
 		disconnectFixedStep = function() end,
+		disconnectHeartbeat = function() end,
 		disconnectRound = function() end,
 		connections = {},
 		ownedRemotes = ownedRemotes,
@@ -251,8 +355,29 @@ local function start()
 		nextStudioOrdinal = 0,
 		seeded = {},
 		studioMode = isStudioMode,
+		instanceCount = 0,
+		ownedInstanceCount = 0,
 	}
+	runtime.instanceCount, runtime.ownedInstanceCount = countInstances()
 	activeRuntime = runtime
+	table.insert(
+		runtime.connections,
+		game.DescendantAdded:Connect(function(instance: Instance)
+			runtime.instanceCount += 1
+			if instance:GetAttribute("OwnedBy") ~= nil then
+				runtime.ownedInstanceCount += 1
+			end
+		end)
+	)
+	table.insert(
+		runtime.connections,
+		game.DescendantRemoving:Connect(function(instance: Instance)
+			runtime.instanceCount -= 1
+			if instance:GetAttribute("OwnedBy") ~= nil then
+				runtime.ownedInstanceCount -= 1
+			end
+		end)
+	)
 
 	local function modelUserIdForPlayer(player: Player): number?
 		local existing = runtime.modelUserIds[player]
@@ -321,6 +446,38 @@ local function start()
 			end
 		end
 	end)
+	runtime.disconnectHeartbeat = RoundService.observeHeartbeat(function(deltaSeconds: number)
+		for _, profileState in runtime.studioProfiles do
+			local server = profileState.serverEvidence
+			server.frameIndex += 1
+			if
+				server.frameIndex > server.frameWarmupSamples
+				and #server.serverFrameDurationsMs < PERFORMANCE_SAMPLE_COUNT
+			then
+				local denominator = math.max(deltaSeconds, 0.000001) * 1024
+				local inbound = server.remoteInboundBytes / denominator
+				local outbound = server.remoteOutboundBytes / denominator
+				table.insert(server.serverFrameDurationsMs, deltaSeconds * 1000)
+				local measuredAt = os.clock()
+				if server.firstMeasuredAt == nil then
+					server.firstMeasuredAt = measuredAt
+				end
+				server.lastMeasuredAt = measuredAt
+				table.insert(
+					server.luaHeapMiB,
+					Stats:GetMemoryUsageMbForTag(Enum.DeveloperMemoryTag.LuaHeap)
+				)
+				table.insert(server.totalMemoryMiB, Stats:GetTotalMemoryUsageMb())
+				table.insert(server.instanceCounts, runtime.instanceCount)
+				table.insert(server.ownedInstanceCounts, runtime.ownedInstanceCount)
+				table.insert(server.remoteInboundKiBps, inbound)
+				table.insert(server.remoteOutboundKiBps, outbound)
+				table.insert(server.remoteCombinedKiBps, inbound + outbound)
+			end
+			server.remoteInboundBytes = 0
+			server.remoteOutboundBytes = 0
+		end
+	end)
 	runtime.disconnectRound = RoundService.observe(function(_snapshot)
 		if not runtime.studioMode then
 			runtime.model.setPhase(coarsePhase())
@@ -335,6 +492,7 @@ local function start()
 			else nil
 		if profileState ~= nil then
 			profileState.validated += 1
+			profileState.serverEvidence.remoteInboundBytes += INTENT_PAYLOAD_BYTES
 		end
 		local result = if modelUserId ~= nil and runtime.seeded[player]
 			then runtime.model.submit(modelUserId, {
@@ -361,6 +519,9 @@ local function start()
 			reason = result.reason,
 			profile = profile,
 		})
+		if profileState ~= nil then
+			profileState.serverEvidence.remoteOutboundBytes += RESULT_PAYLOAD_BYTES
+		end
 	end)
 
 	if readyRemote ~= nil then
@@ -379,31 +540,130 @@ local function start()
 	if metricsRemote ~= nil then
 		table.insert(
 			runtime.connections,
-			metricsRemote.OnServerEvent:Connect(function(player, profile, summary)
-				if type(profile) ~= "string" or type(summary) ~= "table" then
+			metricsRemote.OnServerEvent:Connect(function(player, profile, payload)
+				if type(profile) ~= "string" or type(payload) ~= "table" then
 					return
 				end
 				local state = runtime.studioProfiles[profile]
 				if state == nil then
 					return
 				end
-				local raw = summary :: { [string]: unknown }
-				if
-					type(raw.samples) == "number"
-					and type(raw.ackP95Ms) == "number"
-					and type(raw.convergenceP99Ms) == "number"
-					and raw.networkProfileSource == "StudioNetworkSettings"
-				then
-					local modelUserId = modelUserIdForPlayer(player)
-					if modelUserId == nil then
+				local modelUserId = modelUserIdForPlayer(player)
+				if modelUserId == nil then
+					return
+				end
+				local raw = payload :: { [string]: unknown }
+				local evidence = state.clientEvidence[modelUserId]
+				if evidence == nil then
+					evidence = {
+						samples = 0,
+						networkWarmupSamples = 0,
+						frameWarmupSamples = 0,
+						networkMeasuredFirstSample = 0,
+						networkMeasuredLastSample = 0,
+						frameMeasuredFirstSample = 0,
+						frameMeasuredLastSample = 0,
+						frameObservationSeconds = 0,
+						networkProfileSource = "",
+						units = {},
+						remoteMeasurement = "",
+						raw = newRawPerformanceSeries(),
+						complete = false,
+						invalidReason = nil,
+					}
+					state.clientEvidence[modelUserId] = evidence
+				end
+				if raw.kind == "samples" then
+					local values = raw.values
+					local expectedStart = #evidence.raw.ackSamplesMs + 1
+					if
+						type(raw.startIndex) ~= "number"
+						or raw.startIndex ~= expectedStart
+						or type(values) ~= "table"
+					then
+						evidence.invalidReason = "RAW_SAMPLE_ORDER_INVALID"
 						return
 					end
-					state.clientSummaries[modelUserId] = {
-						samples = raw.samples,
-						ackP95Ms = raw.ackP95Ms,
-						convergenceP99Ms = raw.convergenceP99Ms,
-						networkProfileSource = raw.networkProfileSource,
-					}
+					local rawValues = values :: { [string]: unknown }
+					local destinations = evidence.raw
+					local valid = appendFiniteNumbers(
+						destinations.ackSamplesMs,
+						rawValues.ackSamplesMs
+					) and appendFiniteNumbers(
+						destinations.convergenceSamplesMs,
+						rawValues.convergenceSamplesMs
+					) and appendFiniteNumbers(
+						destinations.frameDurationsMs,
+						rawValues.frameDurationsMs
+					) and appendFiniteNumbers(destinations.luaHeapMiB, rawValues.luaHeapMiB) and appendFiniteNumbers(
+						destinations.totalMemoryMiB,
+						rawValues.totalMemoryMiB
+					) and appendFiniteNumbers(
+						destinations.instanceCounts,
+						rawValues.instanceCounts
+					) and appendFiniteNumbers(
+						destinations.remoteInboundKiBps,
+						rawValues.remoteInboundKiBps
+					) and appendFiniteNumbers(
+						destinations.remoteOutboundKiBps,
+						rawValues.remoteOutboundKiBps
+					) and appendFiniteNumbers(
+						destinations.remoteCombinedKiBps,
+						rawValues.remoteCombinedKiBps
+					)
+					if not valid then
+						evidence.invalidReason = "RAW_SAMPLE_INVALID"
+					end
+				elseif raw.kind == "complete" then
+					if
+						evidence.invalidReason ~= nil
+						or raw.samples ~= PERFORMANCE_SAMPLE_COUNT
+						or #evidence.raw.ackSamplesMs ~= PERFORMANCE_SAMPLE_COUNT
+						or #evidence.raw.convergenceSamplesMs ~= PERFORMANCE_SAMPLE_COUNT
+						or #evidence.raw.frameDurationsMs ~= PERFORMANCE_SAMPLE_COUNT
+						or type(raw.networkWarmupSamples) ~= "number"
+						or raw.networkWarmupSamples <= 0
+						or type(raw.frameWarmupSamples) ~= "number"
+						or raw.frameWarmupSamples <= 0
+						or raw.networkMeasuredFirstSample ~= raw.networkWarmupSamples + 1
+						or raw.networkMeasuredLastSample ~= raw.networkWarmupSamples + raw.samples
+						or raw.frameMeasuredFirstSample ~= raw.frameWarmupSamples + 1
+						or raw.frameMeasuredLastSample ~= raw.frameWarmupSamples + raw.samples
+						or type(raw.frameObservationSeconds) ~= "number"
+						or not finite(raw.frameObservationSeconds)
+						or raw.frameObservationSeconds < 10
+						or raw.networkProfileSource ~= "StudioNetworkSettings"
+						or type(raw.units) ~= "table"
+						or type(raw.remoteMeasurement) ~= "string"
+					then
+						evidence.invalidReason = "RAW_SAMPLE_COMPLETION_INVALID"
+						return
+					end
+					local rawUnits = raw.units :: { [string]: unknown }
+					if
+						rawUnits.latency ~= "ms"
+						or rawUnits.frame ~= "ms"
+						or rawUnits.memory ~= "MiB"
+						or rawUnits.instances ~= "count"
+						or rawUnits.remoteRate ~= "KiB/s"
+						or raw.remoteMeasurement
+							~= "logical combat RemoteEvent payload bytes per rendered frame"
+					then
+						evidence.invalidReason = "RAW_SAMPLE_UNITS_INVALID"
+						return
+					end
+					evidence.samples = raw.samples
+					evidence.networkWarmupSamples = raw.networkWarmupSamples
+					evidence.frameWarmupSamples = raw.frameWarmupSamples
+					evidence.networkMeasuredFirstSample = raw.networkMeasuredFirstSample
+					evidence.networkMeasuredLastSample = raw.networkMeasuredLastSample
+					evidence.frameMeasuredFirstSample = raw.frameMeasuredFirstSample
+					evidence.frameMeasuredLastSample = raw.frameMeasuredLastSample
+					evidence.frameObservationSeconds = raw.frameObservationSeconds
+					evidence.networkProfileSource = raw.networkProfileSource
+					evidence.units = rawUnits :: { [string]: string }
+					evidence.remoteMeasurement = raw.remoteMeasurement
+					evidence.complete = true
 				end
 			end)
 		)
@@ -427,7 +687,31 @@ local function beginStudioProfile(profile: string): boolean
 		modelAccepted = 0,
 		modelRejected = 0,
 		networkProfileSource = "StudioNetworkSettings",
-		clientSummaries = {},
+		clientEvidence = {},
+		serverEvidence = {
+			frameWarmupSamples = SERVER_FRAME_WARMUP_COUNT,
+			units = {
+				frame = "ms",
+				memory = "MiB",
+				instances = "count",
+				remoteRate = "KiB/s",
+			},
+			remoteMeasurement = "logical combat RemoteEvent payload bytes per server heartbeat",
+			serverFrameDurationsMs = {},
+			luaHeapMiB = {},
+			totalMemoryMiB = {},
+			instanceCounts = {},
+			ownedInstanceCounts = {},
+			remoteInboundKiBps = {},
+			remoteOutboundKiBps = {},
+			remoteCombinedKiBps = {},
+			frameIndex = 0,
+			profileStartedAt = os.clock(),
+			firstMeasuredAt = nil,
+			lastMeasuredAt = nil,
+			remoteInboundBytes = 0,
+			remoteOutboundBytes = 0,
+		},
 	}
 	for _, player in Players:GetPlayers() do
 		player:SetAttribute("Todo12CombatProfile", profile)
@@ -457,6 +741,7 @@ return table.freeze({
 	stop = stop,
 	newHarness = CombatModel.new,
 	resolveAuthoritativeUserId = resolveAuthoritativeUserId,
+	sweepCharacterVolume = sweepCharacterVolume,
 	beginStudioProfile = beginStudioProfile,
 	getStudioDiagnostics = getStudioDiagnostics,
 })

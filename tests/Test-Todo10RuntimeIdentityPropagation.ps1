@@ -48,8 +48,8 @@ if (-not $mutatedAttestationRejected) { $failures.Add("TODO10_MUTATED_ATTESTATIO
 
 foreach ($token in @(
     'parts[10]',
-    'TODO10_BUILD_ATTESTATION_MISMATCH',
-    'todo10IdentityAttestation',
+    'BUILD_ATTESTATION_MISMATCH',
+    'buildIdentityAttestation',
     'expectedPlaceSha',
     'expectedPlaceBytes'
 )) {

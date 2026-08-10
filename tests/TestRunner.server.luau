@@ -123,13 +123,13 @@ then
 		finishEarly("BUILD_TREE_MISMATCH")
 		return
 	end
-	local todo10IdentityAttestation = table.concat({
+	local buildIdentityAttestation = table.concat({
 		expectedCommit,
 		expectedTree,
 		expectedPlaceSha,
 		tostring(expectedPlaceBytes),
 	}, ".")
-	if expectedAttestation ~= todo10IdentityAttestation then
+	if expectedAttestation ~= buildIdentityAttestation then
 		finishEarly("BUILD_ATTESTATION_MISMATCH")
 		return
 	end

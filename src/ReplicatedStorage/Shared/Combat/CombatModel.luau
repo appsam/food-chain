@@ -507,11 +507,22 @@ local function new(dependencies: Dependencies)
 		end
 		local totals: { [number]: number } = {}
 		local lethalDealer: { [number]: number } = {}
+		table.sort(packets, function(left, right): boolean
+			if left.targetUserId ~= right.targetUserId then
+				return left.targetUserId < right.targetUserId
+			end
+			return left.attackerUserId < right.attackerUserId
+		end)
+		local remainingHealth = table.clone(healthSnapshot)
 		for _, packet in packets do
-			local effective = math.min(packet.damageUnits, healthSnapshot[packet.targetUserId] or 0)
+			local available = remainingHealth[packet.targetUserId] or 0
+			local effective = math.min(packet.damageUnits, available)
 			if effective > 0 then
+				remainingHealth[packet.targetUserId] = available - effective
 				totals[packet.targetUserId] = (totals[packet.targetUserId] or 0) + effective
-				lethalDealer[packet.targetUserId] = packet.attackerUserId
+				if remainingHealth[packet.targetUserId] == 0 then
+					lethalDealer[packet.targetUserId] = packet.attackerUserId
+				end
 				table.insert(ledger[packet.targetUserId], {
 					attackerUserId = packet.attackerUserId,
 					damageUnits = effective,
@@ -529,7 +540,13 @@ local function new(dependencies: Dependencies)
 			local target = players[targetUserId]
 			target.healthUnits = math.max(0, target.healthUnits - total)
 		end
-		for targetUserId, wasAlive in aliveSnapshot do
+		local targetUserIds: { number } = {}
+		for targetUserId in aliveSnapshot do
+			table.insert(targetUserIds, targetUserId)
+		end
+		table.sort(targetUserIds)
+		for _, targetUserId in targetUserIds do
+			local wasAlive = aliveSnapshot[targetUserId]
 			local target = players[targetUserId]
 			if wasAlive and target.healthUnits <= 0 then
 				target.alive = false

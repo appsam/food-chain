@@ -14,10 +14,10 @@ $wrapper = Get-Content -LiteralPath $wrapperPath -Raw
 $failures = [System.Collections.Generic.List[string]]::new()
 foreach ($token in @(
     'BootstrapBuildBinding',
-    'TODO10_BUILD_IDENTITY_MISSING',
-    'TODO10_BUILD_COMMIT_MISMATCH',
-    'TODO10_BUILD_TREE_MISMATCH',
-    'TODO10_BUILD_ATTESTATION_MISMATCH'
+    'BUILD_IDENTITY_MISSING',
+    'BUILD_COMMIT_MISMATCH',
+    'BUILD_TREE_MISMATCH',
+    'BUILD_ATTESTATION_MISMATCH'
 )) {
     if (-not $runner.Contains($token, [StringComparison]::Ordinal)) {
         $failures.Add("TODO10_RUNTIME_IDENTITY_GATE_MISSING:$token")

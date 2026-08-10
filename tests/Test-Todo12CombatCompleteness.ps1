@@ -33,9 +33,12 @@ Add-Check "validated-intent-boundary" ($input -match 'setValidatedIntentHandler'
 Add-Check "todo12-runner" ($runner -match 'todo12:' -and $runner -match 'name = "combat"') "runner prefix+suite"
 Add-Check "deterministic-matrix" ($suite -match 'for acceptedTick = 17, 30' -and $suite -match 'for acceptedTick = 48, 63' -and $suite -match 'ttkTicks = 497') "all window ticks and TTK497"
 Add-Check "trade-rewind" ($suite -match 'rewind ticks' -and $suite -match 'two deaths' -and $suite -match 'dash iframe veto') "rewind6 trade iframe"
-Add-Check "studio-boundary" ($suite -match 'studio-two-client-production-combat-happy' -and $suite -match 'state.validated == 2000') "2 clients x1000/profile"
+Add-Check "focus-fire-allocation" ($suite -match 'same-tick-focus-fire-is-capped-and-order-independent' -and $model -match 'remainingHealth' -and $model -match 'table.sort\(packets') "snapshot HP allocation is bounded and deterministic"
+Add-Check "volume-sweep" ($service -match 'Workspace:Blockcast' -and $suite -match 'shoulder-obstacle-with-clear-centerline' -and $suite -match 'workspace:Raycast') "production blockcast defeated by independent centerline-clear fixture"
+Add-Check "studio-boundary" ($suite -match 'studio-two-client-production-combat-happy' -and $suite -match 'state.validated ~= 2100') "2 clients x50 warmup + x1000/profile"
 Add-Check "studio-user-id-authority" ($service -match 'resolveAuthoritativeUserId' -and $service -match 'modelUserIds: \{ \[Player\]: number \}' -and $model -match 'COMBAT_USER_ID_DUPLICATE' -and $suite -match 'studio-surrogates-preserve-production-user-id-authority') "Studio 0/-1/-2 surrogate only; production zero/noninteger/duplicate rejected"
 Add-Check "studio-network-profile" ($wrapper -match 'InboundNetworkMinDelayMs' -and $wrapper -match 'OutboundNetworkMinDelayMs' -and $wrapper -match 'TimeoutSeconds 300' -and $client -match 'StudioNetworkSettings' -and $suite -match 'todo12NetworkProfile') "Plugin-security symmetric profiles, readback, <=300s per case"
+Add-Check "raw-runtime-evidence" ($client -match 'ackSamplesMs' -and $client -match 'convergenceSamplesMs' -and $client -match 'frameDurationsMs' -and $service -match 'serverFrameDurationsMs' -and $suite -match 'Performance\.Memory' -and $suite -match 'Performance\.Remote' -and $suite -match 'raw sample denominator') "raw post-warmup samples and all configured budgets are server-recomputed"
 Add-Check "nonstudio-executes-once" ($wrapper -match '\$profiles\.Add\(\$null\)' -and $wrapper -match 'TODO12_NONSTUDIO_EXECUTION_COUNT') "nonstudio preserves one null profile and rejects zero/multiple executions"
 
 $failed = @($checks | Where-Object { -not $_.passed })

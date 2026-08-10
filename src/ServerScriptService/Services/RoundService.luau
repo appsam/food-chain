@@ -17,6 +17,7 @@ type RoundSnapshot = Types.RoundSnapshot
 type RoundTransition = Types.RoundTransition
 export type Observer = (RoundSnapshot) -> ()
 export type FixedStepObserver = (number) -> ()
+export type HeartbeatObserver = (number) -> ()
 
 type PhaseDurations = {
 	Intermission: number,
@@ -99,6 +100,8 @@ local observers: { [number]: Observer } = {}
 local nextObserverId = 0
 local fixedStepObservers: { [number]: FixedStepObserver } = {}
 local nextFixedStepObserverId = 0
+local heartbeatObservers: { [number]: HeartbeatObserver } = {}
+local nextHeartbeatObserverId = 0
 local latestFixedTick = 0
 
 local function finite(value: number): boolean
@@ -794,9 +797,15 @@ local function mountRuntime(
 	latestFixedTick = math.floor(Workspace:GetServerTimeNow() * RoundConfig.TicksPerSecond)
 	table.insert(
 		connections,
-		RunService.Heartbeat:Connect(function()
+		RunService.Heartbeat:Connect(function(deltaSeconds: number)
 			local serverNow = Workspace:GetServerTimeNow()
 			heartbeatStep(serverNow)
+			for observerId = 1, nextHeartbeatObserverId do
+				local observer = heartbeatObservers[observerId]
+				if observer ~= nil then
+					observer(deltaSeconds)
+				end
+			end
 			local targetTick = math.floor(serverNow * RoundConfig.TicksPerSecond)
 			for tick = latestFixedTick + 1, targetTick do
 				for observerId = 1, nextFixedStepObserverId do
@@ -900,6 +909,19 @@ local function observeFixedStep(observer: FixedStepObserver): () -> ()
 	end
 end
 
+local function observeHeartbeat(observer: HeartbeatObserver): () -> ()
+	nextHeartbeatObserverId += 1
+	local observerId = nextHeartbeatObserverId
+	heartbeatObservers[observerId] = observer
+	local disconnected = false
+	return function()
+		if not disconnected then
+			disconnected = true
+			heartbeatObservers[observerId] = nil
+		end
+	end
+end
+
 local function getFixedTick(): number
 	return latestFixedTick
 end
@@ -950,5 +972,6 @@ return table.freeze({
 	getActiveHarnessForStudioTests = getActiveHarnessForStudioTests,
 	observe = observe,
 	observeFixedStep = observeFixedStep,
+	observeHeartbeat = observeHeartbeat,
 	getFixedTick = getFixedTick,
 })

@@ -2,6 +2,8 @@
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local RunService = game:GetService("RunService")
+local Stats = game:GetService("Stats")
 local StudioTestService = game:GetService("StudioTestService")
 
 local args = StudioTestService:GetTestArgs()
@@ -15,55 +17,188 @@ local result = ReplicatedStorage:WaitForChild("FoodChainCombatResult") :: Remote
 local metrics = ReplicatedStorage:WaitForChild("FoodChainCombatMetrics") :: RemoteEvent
 local input = ReplicatedStorage:WaitForChild("FoodChainInputIntent") :: RemoteEvent
 local player = Players.LocalPlayer
+local SAMPLE_COUNT = 1000
+local NETWORK_WARMUP_COUNT = 50
+local FRAME_WARMUP_COUNT = 60
+local CHUNK_SIZE = 100
+local INTENT_PAYLOAD_BYTES = 48
+local RESULT_PAYLOAD_BYTES = 64
+
 local started = false
 local sequence = 0
 local activeProfile = ""
-local sentAt: { [number]: number } = {}
-local latencies: { number } = {}
+local profileGeneration = 0
+local frameIndex = 0
+local remoteInboundBytes = 0
+local remoteOutboundBytes = 0
+local sentAt: { [number]: { at: number, measured: boolean } } = {}
+local ackSamplesMs: { number } = {}
+local convergenceSamplesMs: { number } = {}
+local frameDurationsMs: { number } = {}
+local luaHeapMiB: { number } = {}
+local totalMemoryMiB: { number } = {}
+local instanceCounts: { number } = {}
+local remoteInboundKiBps: { number } = {}
+local remoteOutboundKiBps: { number } = {}
+local remoteCombinedKiBps: { number } = {}
+local evidenceSent = false
+local firstMeasuredFrameAt: number? = nil
+local lastMeasuredFrameAt: number? = nil
+local instanceCount = #game:GetDescendants()
 
-local function percentile(values: { number }, fraction: number): number
-	local ordered = table.clone(values)
-	table.sort(ordered)
-	local index = math.clamp(math.ceil(#ordered * fraction), 1, #ordered)
-	return ordered[index]
+game.DescendantAdded:Connect(function()
+	instanceCount += 1
+end)
+game.DescendantRemoving:Connect(function()
+	instanceCount -= 1
+end)
+
+local function appendSlice(destination: { number }, source: { number }, first: number, last: number)
+	for index = first, last do
+		table.insert(destination, source[index])
+	end
+end
+
+local function sendEvidenceIfComplete()
+	if
+		evidenceSent
+		or #ackSamplesMs ~= SAMPLE_COUNT
+		or #convergenceSamplesMs ~= SAMPLE_COUNT
+		or #frameDurationsMs ~= SAMPLE_COUNT
+	then
+		return
+	end
+	evidenceSent = true
+	for first = 1, SAMPLE_COUNT, CHUNK_SIZE do
+		local last = math.min(first + CHUNK_SIZE - 1, SAMPLE_COUNT)
+		local chunk = {
+			ackSamplesMs = {},
+			convergenceSamplesMs = {},
+			frameDurationsMs = {},
+			luaHeapMiB = {},
+			totalMemoryMiB = {},
+			instanceCounts = {},
+			remoteInboundKiBps = {},
+			remoteOutboundKiBps = {},
+			remoteCombinedKiBps = {},
+		}
+		appendSlice(chunk.ackSamplesMs, ackSamplesMs, first, last)
+		appendSlice(chunk.convergenceSamplesMs, convergenceSamplesMs, first, last)
+		appendSlice(chunk.frameDurationsMs, frameDurationsMs, first, last)
+		appendSlice(chunk.luaHeapMiB, luaHeapMiB, first, last)
+		appendSlice(chunk.totalMemoryMiB, totalMemoryMiB, first, last)
+		appendSlice(chunk.instanceCounts, instanceCounts, first, last)
+		appendSlice(chunk.remoteInboundKiBps, remoteInboundKiBps, first, last)
+		appendSlice(chunk.remoteOutboundKiBps, remoteOutboundKiBps, first, last)
+		appendSlice(chunk.remoteCombinedKiBps, remoteCombinedKiBps, first, last)
+		metrics:FireServer(activeProfile, {
+			kind = "samples",
+			startIndex = first,
+			values = chunk,
+		})
+	end
+	metrics:FireServer(activeProfile, {
+		kind = "complete",
+		samples = SAMPLE_COUNT,
+		networkWarmupSamples = NETWORK_WARMUP_COUNT,
+		frameWarmupSamples = FRAME_WARMUP_COUNT,
+		networkMeasuredFirstSample = NETWORK_WARMUP_COUNT + 1,
+		networkMeasuredLastSample = NETWORK_WARMUP_COUNT + SAMPLE_COUNT,
+		frameMeasuredFirstSample = FRAME_WARMUP_COUNT + 1,
+		frameMeasuredLastSample = FRAME_WARMUP_COUNT + SAMPLE_COUNT,
+		frameObservationSeconds = (lastMeasuredFrameAt :: number) - firstMeasuredFrameAt :: number,
+		units = {
+			latency = "ms",
+			frame = "ms",
+			memory = "MiB",
+			instances = "count",
+			remoteRate = "KiB/s",
+		},
+		remoteMeasurement = "logical combat RemoteEvent payload bytes per rendered frame",
+		networkProfileSource = "StudioNetworkSettings",
+	})
 end
 
 result.OnClientEvent:Connect(function(payload)
 	if type(payload) == "table" and payload.profile == activeProfile then
-		local startedAt = sentAt[payload.sequence]
-		if startedAt ~= nil then
-			table.insert(latencies, (os.clock() - startedAt) * 1000)
+		remoteInboundBytes += RESULT_PAYLOAD_BYTES
+		local pending = sentAt[payload.sequence]
+		if pending ~= nil then
+			local elapsedMs = (os.clock() - pending.at) * 1000
+			if pending.measured then
+				table.insert(ackSamplesMs, elapsedMs)
+				table.insert(convergenceSamplesMs, elapsedMs)
+			end
 			sentAt[payload.sequence] = nil
 		end
 		player:SetAttribute("Todo12CombatResult", payload.ok == true and "OK" or "FAIL")
-		if #latencies == 1000 then
-			metrics:FireServer(activeProfile, {
-				samples = #latencies,
-				ackP95Ms = percentile(latencies, 0.95),
-				convergenceP99Ms = percentile(latencies, 0.99),
-				networkProfileSource = "StudioNetworkSettings",
-			})
-		end
+		sendEvidenceIfComplete()
 	end
 end)
+
+RunService.RenderStepped:Connect(function(deltaSeconds: number)
+	if activeProfile == "" or evidenceSent then
+		return
+	end
+	frameIndex += 1
+	if frameIndex > FRAME_WARMUP_COUNT and #frameDurationsMs < SAMPLE_COUNT then
+		local measuredAt = os.clock()
+		if firstMeasuredFrameAt == nil then
+			firstMeasuredFrameAt = measuredAt
+		end
+		lastMeasuredFrameAt = measuredAt
+		local denominator = math.max(deltaSeconds, 0.000001) * 1024
+		local inbound = remoteInboundBytes / denominator
+		local outbound = remoteOutboundBytes / denominator
+		table.insert(frameDurationsMs, deltaSeconds * 1000)
+		table.insert(luaHeapMiB, Stats:GetMemoryUsageMbForTag(Enum.DeveloperMemoryTag.LuaHeap))
+		table.insert(totalMemoryMiB, Stats:GetTotalMemoryUsageMb())
+		table.insert(instanceCounts, instanceCount)
+		table.insert(remoteInboundKiBps, inbound)
+		table.insert(remoteOutboundKiBps, outbound)
+		table.insert(remoteCombinedKiBps, inbound + outbound)
+	end
+	remoteInboundBytes = 0
+	remoteOutboundBytes = 0
+	sendEvidenceIfComplete()
+end)
+
 start.OnClientEvent:Connect(function(profile)
 	started = true
 	activeProfile = profile
-	table.clear(latencies)
+	profileGeneration += 1
+	local generation = profileGeneration
+	frameIndex = 0
+	remoteInboundBytes = 0
+	remoteOutboundBytes = 0
+	evidenceSent = false
+	firstMeasuredFrameAt = nil
+	lastMeasuredFrameAt = nil
 	table.clear(sentAt)
+	table.clear(ackSamplesMs)
+	table.clear(convergenceSamplesMs)
+	table.clear(frameDurationsMs)
+	table.clear(luaHeapMiB)
+	table.clear(totalMemoryMiB)
+	table.clear(instanceCounts)
+	table.clear(remoteInboundKiBps)
+	table.clear(remoteOutboundKiBps)
+	table.clear(remoteCombinedKiBps)
 	player:SetAttribute("Todo12CombatProfile", profile)
 	player:SetAttribute("Todo12NetworkProfileSource", "StudioNetworkSettings")
 	task.spawn(function()
-		for sample = 1, 1000 do
+		for sample = 1, NETWORK_WARMUP_COUNT + SAMPLE_COUNT do
+			if generation ~= profileGeneration then
+				return
+			end
 			sequence += 1
 			local yaw = if player.UserId % 2 == 0 then math.pi else 0
 			local phase = ReplicatedStorage:GetAttribute("FoodChainPhase")
 			local phaseName = if phase == "Phase1" or phase == "Phase2" then phase else "Lobby"
-			sentAt[sequence] = os.clock()
+			sentAt[sequence] = { at = os.clock(), measured = sample > NETWORK_WARMUP_COUNT }
+			remoteOutboundBytes += INTENT_PAYLOAD_BYTES
 			input:FireServer("Attack", "Begin", sequence, sample, yaw, phaseName)
-			if sample % 20 == 0 then
-				task.wait()
-			end
+			RunService.RenderStepped:Wait()
 		end
 	end)
 end)

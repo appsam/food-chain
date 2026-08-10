@@ -6,6 +6,7 @@ local ServerScriptService = game:GetService("ServerScriptService")
 local StudioTestService = game:GetService("StudioTestService")
 
 local Combat = require(ReplicatedStorage.Shared.Config.Combat)
+local Performance = require(ReplicatedStorage.Shared.Config.Performance)
 local CombatModel = require(ReplicatedStorage.Shared.Combat.CombatModel)
 local CombatService = require(ServerScriptService.Services.CombatService)
 
@@ -144,6 +145,89 @@ local function countMap(values: { [number]: unknown }): number
 	return count
 end
 
+local function requireSeries(values: { number }, label: string): { number }
+	equal(#values, Performance.Samples.Minimum, `{label} raw sample denominator`)
+	for index, value in values do
+		truthy(
+			type(value) == "number"
+				and value == value
+				and value ~= math.huge
+				and value ~= -math.huge
+				and value >= 0,
+			`{label} finite sample {index}`
+		)
+	end
+	return values
+end
+
+local function percentile(values: { number }, fraction: number): number
+	local ordered = table.clone(values)
+	table.sort(ordered)
+	return ordered[math.clamp(math.ceil(#ordered * fraction), 1, #ordered)]
+end
+
+local function maximum(values: { number }): number
+	local result = -math.huge
+	for _, value in values do
+		result = math.max(result, value)
+	end
+	return result
+end
+
+local function verifyPerformanceSeries(
+	raw,
+	frameP95Limit: number,
+	frameP99Limit: number,
+	label: string
+)
+	local frames =
+		requireSeries(raw.frameDurationsMs or raw.serverFrameDurationsMs, `{label} frame`)
+	local luaHeap = requireSeries(raw.luaHeapMiB, `{label} Lua heap`)
+	local totalMemory = requireSeries(raw.totalMemoryMiB, `{label} total memory`)
+	local instances = requireSeries(raw.instanceCounts, `{label} instances`)
+	local inbound = requireSeries(raw.remoteInboundKiBps, `{label} Remote inbound`)
+	local outbound = requireSeries(raw.remoteOutboundKiBps, `{label} Remote outbound`)
+	local combined = requireSeries(raw.remoteCombinedKiBps, `{label} Remote combined`)
+	truthy(instances[1] > 0, `{label} instance baseline denominator`)
+	local summary = {
+		frameP95Ms = percentile(frames, 0.95),
+		frameP99Ms = percentile(frames, 0.99),
+		luaHeapGrowthMiB = maximum(luaHeap) - luaHeap[1],
+		totalMemoryGrowthMiB = maximum(totalMemory) - totalMemory[1],
+		instanceGrowthFraction = (maximum(instances) - instances[1]) / instances[1],
+		remoteInboundP95KiBps = percentile(inbound, 0.95),
+		remoteOutboundP95KiBps = percentile(outbound, 0.95),
+		remoteCombinedMaxKiBps = maximum(combined),
+	}
+	truthy(summary.frameP95Ms <= frameP95Limit, `{label} frame p95 budget`)
+	truthy(summary.frameP99Ms <= frameP99Limit, `{label} frame p99 budget`)
+	truthy(
+		summary.luaHeapGrowthMiB <= Performance.Memory.LuaHeapGrowthMiB,
+		`{label} Lua heap budget`
+	)
+	truthy(
+		summary.totalMemoryGrowthMiB <= Performance.Memory.TotalGrowthMiB,
+		`{label} total memory budget`
+	)
+	truthy(
+		summary.instanceGrowthFraction <= Performance.Memory.InstanceGrowthFraction,
+		`{label} instance budget`
+	)
+	truthy(
+		summary.remoteInboundP95KiBps <= Performance.Remote.InboundP95KiBps,
+		`{label} inbound budget`
+	)
+	truthy(
+		summary.remoteOutboundP95KiBps <= Performance.Remote.OutboundP95KiBps,
+		`{label} outbound budget`
+	)
+	truthy(
+		summary.remoteCombinedMaxKiBps <= Performance.Remote.CombinedBurstKiBps,
+		`{label} burst budget`
+	)
+	return summary
+end
+
 table.insert(tests, {
 	name = "integer-tick-chain-contract",
 	class = "happy",
@@ -246,25 +330,98 @@ table.insert(tests, {
 		waitUntil(function(): boolean
 			local diagnostics = CombatService.getStudioDiagnostics()
 			local state = if diagnostics == nil then nil else diagnostics.profiles[profile]
-			return state ~= nil and state.validated == 2000 and countMap(state.clientSummaries) == 2
+			if state == nil or state.validated ~= 2100 or countMap(state.clientEvidence) ~= 2 then
+				return false
+			end
+			if #state.serverEvidence.serverFrameDurationsMs ~= Performance.Samples.Minimum then
+				return false
+			end
+			for _, client in state.clientEvidence do
+				if not client.complete then
+					return false
+				end
+			end
+			return true
 		end, 90, `COMBAT_PROFILE_TIMEOUT:{profile}`)
 		local diagnostics = CombatService.getStudioDiagnostics()
 		local state = diagnostics.profiles[profile]
-		equal(state.validated, 2000, `validated intents {profile}`)
+		equal(state.validated, 2100, `validated intents {profile}`)
 		truthy(state.modelAccepted > 0, `production model boundary {profile}`)
 		equal(state.networkProfileSource, "StudioNetworkSettings", `network source {profile}`)
-		for userId, summary in state.clientSummaries do
-			equal(summary.samples, 1000, `samples {profile}:{userId}`)
+		local recomputed = { clients = {}, server = nil }
+		for userId, client in state.clientEvidence do
+			equal(client.samples, Performance.Samples.Minimum, `samples {profile}:{userId}`)
+			truthy(client.networkWarmupSamples > 0, `network warmup {profile}:{userId}`)
+			truthy(client.frameWarmupSamples > 0, `frame warmup {profile}:{userId}`)
 			equal(
-				summary.networkProfileSource,
+				client.networkMeasuredFirstSample,
+				client.networkWarmupSamples + 1,
+				`network first measured sample {profile}:{userId}`
+			)
+			equal(
+				client.networkMeasuredLastSample,
+				client.networkWarmupSamples + client.samples,
+				`network last measured sample {profile}:{userId}`
+			)
+			truthy(
+				client.frameObservationSeconds >= Performance.Memory.ObservationSeconds,
+				`client observation duration {profile}:{userId}`
+			)
+			equal(client.invalidReason, nil, `raw validation {profile}:{userId}`)
+			equal(
+				client.networkProfileSource,
 				"StudioNetworkSettings",
 				`client network source {profile}:{userId}`
 			)
+			local ackSamples = requireSeries(client.raw.ackSamplesMs, `ack {profile}:{userId}`)
+			local convergenceSamples =
+				requireSeries(client.raw.convergenceSamplesMs, `convergence {profile}:{userId}`)
 			local ackLimit = if profile == "150" then 380 else 180
-			truthy(summary.ackP95Ms <= ackLimit, `ack p95 {profile}:{userId}`)
-			truthy(summary.convergenceP99Ms <= 700, `convergence p99 {profile}:{userId}`)
+			local clientSummary = verifyPerformanceSeries(
+				client.raw,
+				Performance.Client.DesktopGamepadP95Ms,
+				Performance.Client.AllP99Ms,
+				`client {profile}:{userId}`
+			)
+			clientSummary.ackP95Ms = percentile(ackSamples, 0.95)
+			clientSummary.ackP99Ms = percentile(ackSamples, 0.99)
+			clientSummary.convergenceP95Ms = percentile(convergenceSamples, 0.95)
+			clientSummary.convergenceP99Ms = percentile(convergenceSamples, 0.99)
+			truthy(clientSummary.ackP95Ms <= ackLimit, `ack p95 {profile}:{userId}`)
+			truthy(
+				clientSummary.convergenceP99Ms <= Performance.Network.ConvergenceP99At150Ms,
+				`convergence p99 {profile}:{userId}`
+			)
+			recomputed.clients[userId] = clientSummary
 		end
+		truthy(state.serverEvidence.frameWarmupSamples > 0, `server warmup {profile}`)
+		local serverFirstMeasuredAt = state.serverEvidence.firstMeasuredAt
+		local serverLastMeasuredAt = state.serverEvidence.lastMeasuredAt
+		truthy(
+			serverFirstMeasuredAt ~= nil
+				and serverLastMeasuredAt ~= nil
+				and serverLastMeasuredAt - serverFirstMeasuredAt
+					>= Performance.Memory.ObservationSeconds,
+			`server observation duration {profile}`
+		)
+		recomputed.server = verifyPerformanceSeries(
+			state.serverEvidence,
+			Performance.Server.FrameP95Ms,
+			Performance.Server.FrameP99Ms,
+			`server {profile}`
+		)
+		local ownedCounts = requireSeries(
+			state.serverEvidence.ownedInstanceCounts,
+			`server owned instances {profile}`
+		)
+		truthy(ownedCounts[1] > 0, `server owned instance baseline {profile}`)
+		equal(ownedCounts[#ownedCounts], ownedCounts[1], `server owned instance return {profile}`)
+		truthy(
+			diagnostics.model.diagnostics.backlogMax <= Performance.Server.FixedStepBacklogTicks,
+			`fixed-step backlog budget {profile}`
+		)
 		evidence[profile] = state
+		evidence.recomputed = recomputed
 		return evidence
 	end,
 })
@@ -286,7 +443,15 @@ table.insert(tests, {
 		waitUntil(function(): boolean
 			local diagnostics = CombatService.getStudioDiagnostics()
 			local state = if diagnostics == nil then nil else diagnostics.profiles["0"]
-			return state ~= nil and state.validated == 2000 and countMap(state.clientSummaries) == 2
+			if state == nil or state.validated ~= 2100 or countMap(state.clientEvidence) ~= 2 then
+				return false
+			end
+			for _, client in state.clientEvidence do
+				if not client.complete then
+					return false
+				end
+			end
+			return #state.serverEvidence.serverFrameDurationsMs == Performance.Samples.Minimum
 		end, 90, "COMBAT_FAILURE_PROFILE_TIMEOUT")
 		local after = CombatService.getStudioDiagnostics()
 		local state = after.profiles["0"]
@@ -297,6 +462,8 @@ table.insert(tests, {
 		)
 		return {
 			validated = state.validated,
+			rawClientEvidence = state.clientEvidence,
+			rawServerEvidence = state.serverEvidence,
 			modelAccepted = state.modelAccepted,
 			modelRejected = state.modelRejected,
 			diagnostics = after.model.diagnostics,
@@ -626,6 +793,91 @@ table.insert(tests, {
 		iframe.step(611)
 		equal(iframe.snapshot().players[202].healthUnits, 90, "dash iframe veto")
 		return snapshot.events
+	end,
+})
+
+table.insert(tests, {
+	name = "same-tick-focus-fire-is-capped-and-order-independent",
+	class = "failure",
+	run = function(_seed: number)
+		local expectedDealer = 101
+		local permutations = {
+			{ 101, 202, 303 },
+			{ 101, 303, 202 },
+			{ 202, 101, 303 },
+			{ 202, 303, 101 },
+			{ 303, 101, 202 },
+			{ 303, 202, 101 },
+		}
+		for _, seedOrder in permutations do
+			for _, submitOrder in { { 101, 303 }, { 303, 101 } } do
+				local model = fixture()
+				for _, userId in seedOrder do
+					if userId == 101 then
+						model.seedPlayer(userId, Vector3.new(-0.5, 0, 0), 0, 1000)
+					elseif userId == 202 then
+						model.seedPlayer(userId, Vector3.new(0, 0, 6), math.pi, 90)
+					else
+						model.seedPlayer(userId, Vector3.new(0.5, 0, 0), 0, 1000)
+					end
+				end
+				model.recordGeometry(0)
+				for _, attackerUserId in submitOrder do
+					truthy(
+						model.submit(attackerUserId, {
+							sequence = 1,
+							action = "Attack",
+							state = "Begin",
+							clientTick = 0,
+							cameraYaw = 0,
+							rttMs = 100,
+						}, 0).ok,
+						`focus-fire submit {attackerUserId}`
+					)
+				end
+				model.step(11)
+				local snapshot = model.snapshot()
+				local ledgerTotal = 0
+				for _, entry in snapshot.ledger[202] do
+					ledgerTotal += entry.damageUnits
+				end
+				equal(snapshot.players[202].healthUnits, 0, "focus-fire victim health")
+				equal(ledgerTotal, 90, "ledger equals actual HP loss")
+				equal(
+					snapshot.score[expectedDealer],
+					Combat.Score.KnockoutPoints,
+					"stable lethal owner"
+				)
+				equal(snapshot.score[303] or 0, 0, "nonlethal attacker score")
+			end
+		end
+		return { seedPermutations = #permutations, submitPermutations = 2, dealer = expectedDealer }
+	end,
+})
+
+table.insert(tests, {
+	name = "dash-volume-sweep-stops-on-shoulder-obstacle-with-clear-centerline",
+	class = "failure",
+	run = function(_seed: number)
+		local obstacle = Instance.new("Part")
+		obstacle.Name = "Todo12ShoulderSweepObstacle"
+		obstacle.Anchored = true
+		obstacle.CanCollide = true
+		obstacle.Size = Vector3.new(1, 6, 1)
+		obstacle.Position = Vector3.new(5, 1000, 2.5)
+		obstacle.Parent = workspace
+		local from = Vector3.new(0, 1000, 0)
+		local to = Vector3.new(12, 1000, 0)
+		local parameters = RaycastParams.new()
+		parameters.FilterType = Enum.RaycastFilterType.Include
+		parameters.FilterDescendantsInstances = { obstacle }
+		local centerHit = workspace:Raycast(from, to - from, parameters)
+		local ok, swept = pcall(CombatService.sweepCharacterVolume, from, to, parameters)
+		obstacle:Destroy()
+		equal(centerHit, nil, "fixture centerline remains clear")
+		truthy(ok, `production volume sweep callable: {tostring(swept)}`)
+		truthy((swept :: Vector3).X < to.X, "shoulder obstacle blocks dash volume")
+		return { centerlineClear = true, sweptX = (swept :: Vector3).X }
 	end,
 })
 
