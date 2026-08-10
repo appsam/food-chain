@@ -8,6 +8,7 @@ local StudioTestService = game:GetService("StudioTestService")
 local Workspace = game:GetService("Workspace")
 
 local CombatModel = require(ReplicatedStorage.Shared.Combat.CombatModel)
+local PerformanceSampler = require(ReplicatedStorage.Shared.Combat.PerformanceSampler)
 local InputService = require(script.Parent.InputService)
 local RoundService = require(script.Parent.RoundService)
 
@@ -21,26 +22,23 @@ type Intent = {
 	phase: string,
 }
 type Model = typeof(CombatModel.new({ seed = 1 }))
-type RawPerformanceSeries = {
-	ackSamplesMs: { number },
-	convergenceSamplesMs: { number },
-	frameDurationsMs: { number },
-	luaHeapMiB: { number },
-	totalMemoryMiB: { number },
-	instanceCounts: { number },
-	remoteInboundKiBps: { number },
-	remoteOutboundKiBps: { number },
-	remoteCombinedKiBps: { number },
-}
+type RawPerformanceSeries = PerformanceSampler.RawPerformanceSeries
 type StudioClientEvidence = {
 	samples: number,
+	networkSamples: number,
+	frameSamples: number,
+	observationSamples: number,
 	networkWarmupSamples: number,
 	frameWarmupSamples: number,
+	observationWarmupSamples: number,
 	networkMeasuredFirstSample: number,
 	networkMeasuredLastSample: number,
 	frameMeasuredFirstSample: number,
 	frameMeasuredLastSample: number,
-	frameObservationSeconds: number,
+	observationMeasuredFirstSample: number,
+	observationMeasuredLastSample: number,
+	observationIntervalSeconds: number,
+	observationSeconds: number,
 	networkProfileSource: string,
 	units: { [string]: string },
 	remoteMeasurement: string,
@@ -50,6 +48,11 @@ type StudioClientEvidence = {
 }
 type StudioServerEvidence = {
 	frameWarmupSamples: number,
+	frameSamples: number,
+	observationWarmupSamples: number,
+	observationSamples: number,
+	observationIntervalSeconds: number,
+	observationSeconds: number,
 	units: { [string]: string },
 	remoteMeasurement: string,
 	serverFrameDurationsMs: { number },
@@ -60,10 +63,8 @@ type StudioServerEvidence = {
 	remoteInboundKiBps: { number },
 	remoteOutboundKiBps: { number },
 	remoteCombinedKiBps: { number },
-	frameIndex: number,
+	sampler: PerformanceSampler.State,
 	profileStartedAt: number,
-	firstMeasuredAt: number?,
-	lastMeasuredAt: number?,
 	remoteInboundBytes: number,
 	remoteOutboundBytes: number,
 }
@@ -106,6 +107,8 @@ local DASH_SWEEP_SIZE = Vector3.new(4, 5, 4)
 local DASH_SWEEP_SKIN = 0.25
 local PERFORMANCE_SAMPLE_COUNT = 1000
 local SERVER_FRAME_WARMUP_COUNT = 60
+local OBSERVATION_WARMUP_COUNT = 100
+local OBSERVATION_HZ = 100
 local INTENT_PAYLOAD_BYTES = 48
 local RESULT_PAYLOAD_BYTES = 64
 
@@ -115,33 +118,6 @@ end
 
 local function finite(value: number): boolean
 	return value == value and value ~= math.huge and value ~= -math.huge
-end
-
-local function newRawPerformanceSeries(): RawPerformanceSeries
-	return {
-		ackSamplesMs = {},
-		convergenceSamplesMs = {},
-		frameDurationsMs = {},
-		luaHeapMiB = {},
-		totalMemoryMiB = {},
-		instanceCounts = {},
-		remoteInboundKiBps = {},
-		remoteOutboundKiBps = {},
-		remoteCombinedKiBps = {},
-	}
-end
-
-local function appendFiniteNumbers(destination: { number }, source: unknown): boolean
-	if type(source) ~= "table" or #source == 0 or #source > 100 then
-		return false
-	end
-	for _, value in source do
-		if type(value) ~= "number" or not finite(value) or value < 0 then
-			return false
-		end
-		table.insert(destination, value)
-	end
-	return true
 end
 
 local function countInstances(): (number, number)
@@ -449,20 +425,23 @@ local function start()
 	runtime.disconnectHeartbeat = RoundService.observeHeartbeat(function(deltaSeconds: number)
 		for _, profileState in runtime.studioProfiles do
 			local server = profileState.serverEvidence
-			server.frameIndex += 1
-			if
-				server.frameIndex > server.frameWarmupSamples
-				and #server.serverFrameDurationsMs < PERFORMANCE_SAMPLE_COUNT
-			then
-				local denominator = math.max(deltaSeconds, 0.000001) * 1024
-				local inbound = server.remoteInboundBytes / denominator
-				local outbound = server.remoteOutboundBytes / denominator
-				table.insert(server.serverFrameDurationsMs, deltaSeconds * 1000)
-				local measuredAt = os.clock()
-				if server.firstMeasuredAt == nil then
-					server.firstMeasuredAt = measuredAt
-				end
-				server.lastMeasuredAt = measuredAt
+			local framesBefore = #server.sampler.frameDurationsSeconds
+			local observationsBefore = #server.sampler.observations
+			PerformanceSampler.step(
+				server.sampler,
+				deltaSeconds,
+				server.remoteInboundBytes,
+				server.remoteOutboundBytes
+			)
+			if #server.sampler.frameDurationsSeconds > framesBefore then
+				table.insert(
+					server.serverFrameDurationsMs,
+					server.sampler.frameDurationsSeconds[#server.sampler.frameDurationsSeconds]
+						* 1000
+				)
+			end
+			for observationIndex = observationsBefore + 1, #server.sampler.observations do
+				local observation = server.sampler.observations[observationIndex]
 				table.insert(
 					server.luaHeapMiB,
 					Stats:GetMemoryUsageMbForTag(Enum.DeveloperMemoryTag.LuaHeap)
@@ -470,10 +449,13 @@ local function start()
 				table.insert(server.totalMemoryMiB, Stats:GetTotalMemoryUsageMb())
 				table.insert(server.instanceCounts, runtime.instanceCount)
 				table.insert(server.ownedInstanceCounts, runtime.ownedInstanceCount)
-				table.insert(server.remoteInboundKiBps, inbound)
-				table.insert(server.remoteOutboundKiBps, outbound)
-				table.insert(server.remoteCombinedKiBps, inbound + outbound)
+				table.insert(server.remoteInboundKiBps, observation.inboundKiBps)
+				table.insert(server.remoteOutboundKiBps, observation.outboundKiBps)
+				table.insert(server.remoteCombinedKiBps, observation.combinedKiBps)
 			end
+			server.observationSeconds = server.sampler.observationMeasuredSeconds
+			server.frameSamples = #server.serverFrameDurationsMs
+			server.observationSamples = #server.luaHeapMiB
 			server.remoteInboundBytes = 0
 			server.remoteOutboundBytes = 0
 		end
@@ -557,81 +539,70 @@ local function start()
 				if evidence == nil then
 					evidence = {
 						samples = 0,
+						networkSamples = 0,
+						frameSamples = 0,
+						observationSamples = 0,
 						networkWarmupSamples = 0,
 						frameWarmupSamples = 0,
+						observationWarmupSamples = 0,
 						networkMeasuredFirstSample = 0,
 						networkMeasuredLastSample = 0,
 						frameMeasuredFirstSample = 0,
 						frameMeasuredLastSample = 0,
-						frameObservationSeconds = 0,
+						observationMeasuredFirstSample = 0,
+						observationMeasuredLastSample = 0,
+						observationIntervalSeconds = 0,
+						observationSeconds = 0,
 						networkProfileSource = "",
 						units = {},
 						remoteMeasurement = "",
-						raw = newRawPerformanceSeries(),
+						raw = PerformanceSampler.newRawSeries(),
 						complete = false,
 						invalidReason = nil,
 					}
 					state.clientEvidence[modelUserId] = evidence
 				end
 				if raw.kind == "samples" then
-					local values = raw.values
-					local expectedStart = #evidence.raw.ackSamplesMs + 1
-					if
-						type(raw.startIndex) ~= "number"
-						or raw.startIndex ~= expectedStart
-						or type(values) ~= "table"
-					then
+					if type(raw.startIndex) ~= "number" then
 						evidence.invalidReason = "RAW_SAMPLE_ORDER_INVALID"
 						return
 					end
-					local rawValues = values :: { [string]: unknown }
-					local destinations = evidence.raw
-					local valid = appendFiniteNumbers(
-						destinations.ackSamplesMs,
-						rawValues.ackSamplesMs
-					) and appendFiniteNumbers(
-						destinations.convergenceSamplesMs,
-						rawValues.convergenceSamplesMs
-					) and appendFiniteNumbers(
-						destinations.frameDurationsMs,
-						rawValues.frameDurationsMs
-					) and appendFiniteNumbers(destinations.luaHeapMiB, rawValues.luaHeapMiB) and appendFiniteNumbers(
-						destinations.totalMemoryMiB,
-						rawValues.totalMemoryMiB
-					) and appendFiniteNumbers(
-						destinations.instanceCounts,
-						rawValues.instanceCounts
-					) and appendFiniteNumbers(
-						destinations.remoteInboundKiBps,
-						rawValues.remoteInboundKiBps
-					) and appendFiniteNumbers(
-						destinations.remoteOutboundKiBps,
-						rawValues.remoteOutboundKiBps
-					) and appendFiniteNumbers(
-						destinations.remoteCombinedKiBps,
-						rawValues.remoteCombinedKiBps
+					local valid, validationReason = PerformanceSampler.appendValidatedChunk(
+						evidence.raw,
+						raw.startIndex,
+						raw.values,
+						100
 					)
 					if not valid then
-						evidence.invalidReason = "RAW_SAMPLE_INVALID"
+						evidence.invalidReason = validationReason or "RAW_SAMPLE_INVALID"
 					end
 				elseif raw.kind == "complete" then
 					if
 						evidence.invalidReason ~= nil
 						or raw.samples ~= PERFORMANCE_SAMPLE_COUNT
-						or #evidence.raw.ackSamplesMs ~= PERFORMANCE_SAMPLE_COUNT
-						or #evidence.raw.convergenceSamplesMs ~= PERFORMANCE_SAMPLE_COUNT
-						or #evidence.raw.frameDurationsMs ~= PERFORMANCE_SAMPLE_COUNT
+						or raw.networkSamples ~= PERFORMANCE_SAMPLE_COUNT
+						or raw.frameSamples ~= PERFORMANCE_SAMPLE_COUNT
+						or raw.observationSamples ~= PERFORMANCE_SAMPLE_COUNT
+						or not PerformanceSampler.hasExactRawLengths(
+							evidence.raw,
+							PERFORMANCE_SAMPLE_COUNT
+						)
 						or type(raw.networkWarmupSamples) ~= "number"
 						or raw.networkWarmupSamples <= 0
 						or type(raw.frameWarmupSamples) ~= "number"
 						or raw.frameWarmupSamples <= 0
+						or type(raw.observationWarmupSamples) ~= "number"
+						or raw.observationWarmupSamples <= 0
 						or raw.networkMeasuredFirstSample ~= raw.networkWarmupSamples + 1
 						or raw.networkMeasuredLastSample ~= raw.networkWarmupSamples + raw.samples
 						or raw.frameMeasuredFirstSample ~= raw.frameWarmupSamples + 1
 						or raw.frameMeasuredLastSample ~= raw.frameWarmupSamples + raw.samples
-						or type(raw.frameObservationSeconds) ~= "number"
-						or not finite(raw.frameObservationSeconds)
-						or raw.frameObservationSeconds < 10
+						or raw.observationMeasuredFirstSample ~= raw.observationWarmupSamples + 1
+						or raw.observationMeasuredLastSample ~= raw.observationWarmupSamples + raw.observationSamples
+						or raw.observationIntervalSeconds ~= 1 / OBSERVATION_HZ
+						or type(raw.observationSeconds) ~= "number"
+						or not finite(raw.observationSeconds)
+						or raw.observationSeconds < 10
 						or raw.networkProfileSource ~= "StudioNetworkSettings"
 						or type(raw.units) ~= "table"
 						or type(raw.remoteMeasurement) ~= "string"
@@ -647,19 +618,26 @@ local function start()
 						or rawUnits.instances ~= "count"
 						or rawUnits.remoteRate ~= "KiB/s"
 						or raw.remoteMeasurement
-							~= "logical combat RemoteEvent payload bytes per rendered frame"
+							~= "logical combat RemoteEvent payload bytes per fixed observation interval"
 					then
 						evidence.invalidReason = "RAW_SAMPLE_UNITS_INVALID"
 						return
 					end
 					evidence.samples = raw.samples
+					evidence.networkSamples = raw.networkSamples
+					evidence.frameSamples = raw.frameSamples
+					evidence.observationSamples = raw.observationSamples
 					evidence.networkWarmupSamples = raw.networkWarmupSamples
 					evidence.frameWarmupSamples = raw.frameWarmupSamples
+					evidence.observationWarmupSamples = raw.observationWarmupSamples
 					evidence.networkMeasuredFirstSample = raw.networkMeasuredFirstSample
 					evidence.networkMeasuredLastSample = raw.networkMeasuredLastSample
 					evidence.frameMeasuredFirstSample = raw.frameMeasuredFirstSample
 					evidence.frameMeasuredLastSample = raw.frameMeasuredLastSample
-					evidence.frameObservationSeconds = raw.frameObservationSeconds
+					evidence.observationMeasuredFirstSample = raw.observationMeasuredFirstSample
+					evidence.observationMeasuredLastSample = raw.observationMeasuredLastSample
+					evidence.observationIntervalSeconds = raw.observationIntervalSeconds
+					evidence.observationSeconds = raw.observationSeconds
 					evidence.networkProfileSource = raw.networkProfileSource
 					evidence.units = rawUnits :: { [string]: string }
 					evidence.remoteMeasurement = raw.remoteMeasurement
@@ -690,13 +668,18 @@ local function beginStudioProfile(profile: string): boolean
 		clientEvidence = {},
 		serverEvidence = {
 			frameWarmupSamples = SERVER_FRAME_WARMUP_COUNT,
+			frameSamples = 0,
+			observationWarmupSamples = OBSERVATION_WARMUP_COUNT,
+			observationSamples = 0,
+			observationIntervalSeconds = 1 / OBSERVATION_HZ,
+			observationSeconds = 0,
 			units = {
 				frame = "ms",
 				memory = "MiB",
 				instances = "count",
 				remoteRate = "KiB/s",
 			},
-			remoteMeasurement = "logical combat RemoteEvent payload bytes per server heartbeat",
+			remoteMeasurement = "logical combat RemoteEvent payload bytes per fixed observation interval",
 			serverFrameDurationsMs = {},
 			luaHeapMiB = {},
 			totalMemoryMiB = {},
@@ -705,10 +688,15 @@ local function beginStudioProfile(profile: string): boolean
 			remoteInboundKiBps = {},
 			remoteOutboundKiBps = {},
 			remoteCombinedKiBps = {},
-			frameIndex = 0,
+			sampler = PerformanceSampler.new({
+				sampleCount = PERFORMANCE_SAMPLE_COUNT,
+				frameWarmupSamples = SERVER_FRAME_WARMUP_COUNT,
+				observationWarmupSamples = OBSERVATION_WARMUP_COUNT,
+				observationHz = OBSERVATION_HZ,
+				intentHz = 60,
+				intentCount = 0,
+			}),
 			profileStartedAt = os.clock(),
-			firstMeasuredAt = nil,
-			lastMeasuredAt = nil,
 			remoteInboundBytes = 0,
 			remoteOutboundBytes = 0,
 		},

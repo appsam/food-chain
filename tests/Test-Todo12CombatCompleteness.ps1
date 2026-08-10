@@ -16,6 +16,7 @@ function Read-Source([string]$Path) {
 
 $config = Read-Source "src/ReplicatedStorage/Shared/Config/Combat.luau"
 $model = Read-Source "src/ReplicatedStorage/Shared/Combat/CombatModel.luau"
+$sampler = Read-Source "src/ReplicatedStorage/Shared/Combat/PerformanceSampler.luau"
 $service = Read-Source "src/ServerScriptService/Services/CombatService.luau"
 $round = Read-Source "src/ServerScriptService/Services/RoundService.luau"
 $input = Read-Source "src/ServerScriptService/Services/InputService.luau"
@@ -35,10 +36,12 @@ Add-Check "deterministic-matrix" ($suite -match 'for acceptedTick = 17, 30' -and
 Add-Check "trade-rewind" ($suite -match 'rewind ticks' -and $suite -match 'two deaths' -and $suite -match 'dash iframe veto') "rewind6 trade iframe"
 Add-Check "focus-fire-allocation" ($suite -match 'same-tick-focus-fire-is-capped-and-order-independent' -and $model -match 'remainingHealth' -and $model -match 'table.sort\(packets') "snapshot HP allocation is bounded and deterministic"
 Add-Check "volume-sweep" ($service -match 'Workspace:Blockcast' -and $suite -match 'shoulder-obstacle-with-clear-centerline' -and $suite -match 'workspace:Raycast') "production blockcast defeated by independent centerline-clear fixture"
-Add-Check "studio-boundary" ($suite -match 'studio-two-client-production-combat-happy' -and $suite -match 'state.validated ~= 2100') "2 clients x50 warmup + x1000/profile"
+Add-Check "studio-boundary" ($suite -match 'studio-two-client-production-combat-happy' -and $suite -match 'state.validated == 2100' -and $client -match 'intentCount = NETWORK_WARMUP_COUNT \+ SAMPLE_COUNT') "2 clients x50 warmup + x1000/profile on fixed 60Hz schedule"
 Add-Check "studio-user-id-authority" ($service -match 'resolveAuthoritativeUserId' -and $service -match 'modelUserIds: \{ \[Player\]: number \}' -and $model -match 'COMBAT_USER_ID_DUPLICATE' -and $suite -match 'studio-surrogates-preserve-production-user-id-authority') "Studio 0/-1/-2 surrogate only; production zero/noninteger/duplicate rejected"
 Add-Check "studio-network-profile" ($wrapper -match 'InboundNetworkMinDelayMs' -and $wrapper -match 'OutboundNetworkMinDelayMs' -and $wrapper -match 'TimeoutSeconds 300' -and $client -match 'StudioNetworkSettings' -and $suite -match 'todo12NetworkProfile') "Plugin-security symmetric profiles, readback, <=300s per case"
 Add-Check "raw-runtime-evidence" ($client -match 'ackSamplesMs' -and $client -match 'convergenceSamplesMs' -and $client -match 'frameDurationsMs' -and $service -match 'serverFrameDurationsMs' -and $suite -match 'Performance\.Memory' -and $suite -match 'Performance\.Remote' -and $suite -match 'raw sample denominator') "raw post-warmup samples and all configured budgets are server-recomputed"
+Add-Check "deterministic-performance-sampler" ($sampler -match 'observationMeasuredSeconds' -and $sampler -match 'intentScheduledSeconds' -and $suite -match 'for _, renderHz in \{ 15, 60, 240 \}' -and $suite -match '1\.\.1000 p95') "full-rate frames, <=100Hz observation series, and fixed 60Hz intent schedule"
+Add-Check "atomic-raw-chunks" ($sampler -match 'appendValidatedChunk' -and $sampler -match 'RAW_SAMPLE_ROW_LENGTH_INVALID' -and $service -match 'PerformanceSampler\.appendValidatedChunk' -and $service -match 'PerformanceSampler\.hasExactRawLengths' -and $suite -match 'short auxiliary vector rejected' -and $suite -match 'COMBAT_RAW_EVIDENCE_INVALID' -and $suite -match 'byte conservation') "all nine vectors validate atomically, final lengths fail closed, and invalidReason surfaces immediately"
 Add-Check "nonstudio-executes-once" ($wrapper -match '\$profiles\.Add\(\$null\)' -and $wrapper -match 'TODO12_NONSTUDIO_EXECUTION_COUNT') "nonstudio preserves one null profile and rejects zero/multiple executions"
 
 $failed = @($checks | Where-Object { -not $_.passed })

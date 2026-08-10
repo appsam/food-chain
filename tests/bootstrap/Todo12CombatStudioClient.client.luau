@@ -5,6 +5,7 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
 local Stats = game:GetService("Stats")
 local StudioTestService = game:GetService("StudioTestService")
+local PerformanceSampler = require(ReplicatedStorage.Shared.Combat.PerformanceSampler)
 
 local args = StudioTestService:GetTestArgs()
 if type(args) ~= "string" or string.sub(args, 1, 7) ~= "todo12:" then
@@ -20,6 +21,9 @@ local player = Players.LocalPlayer
 local SAMPLE_COUNT = 1000
 local NETWORK_WARMUP_COUNT = 50
 local FRAME_WARMUP_COUNT = 60
+local OBSERVATION_WARMUP_COUNT = 100
+local OBSERVATION_HZ = 100
+local INTENT_HZ = 60
 local CHUNK_SIZE = 25
 local INTENT_PAYLOAD_BYTES = 48
 local RESULT_PAYLOAD_BYTES = 64
@@ -27,10 +31,9 @@ local RESULT_PAYLOAD_BYTES = 64
 local started = false
 local sequence = 0
 local activeProfile = ""
-local profileGeneration = 0
-local frameIndex = 0
 local remoteInboundBytes = 0
 local remoteOutboundBytes = 0
+local sampler: PerformanceSampler.State? = nil
 local sentAt: { [number]: { at: number, measured: boolean } } = {}
 local ackSamplesMs: { number } = {}
 local convergenceSamplesMs: { number } = {}
@@ -42,8 +45,6 @@ local remoteInboundKiBps: { number } = {}
 local remoteOutboundKiBps: { number } = {}
 local remoteCombinedKiBps: { number } = {}
 local evidenceSent = false
-local firstMeasuredFrameAt: number? = nil
-local lastMeasuredFrameAt: number? = nil
 local instanceCount = #game:GetDescendants()
 
 game.DescendantAdded:Connect(function()
@@ -65,6 +66,12 @@ local function sendEvidenceIfComplete()
 		or #ackSamplesMs ~= SAMPLE_COUNT
 		or #convergenceSamplesMs ~= SAMPLE_COUNT
 		or #frameDurationsMs ~= SAMPLE_COUNT
+		or #luaHeapMiB ~= SAMPLE_COUNT
+		or #totalMemoryMiB ~= SAMPLE_COUNT
+		or #instanceCounts ~= SAMPLE_COUNT
+		or #remoteInboundKiBps ~= SAMPLE_COUNT
+		or #remoteOutboundKiBps ~= SAMPLE_COUNT
+		or #remoteCombinedKiBps ~= SAMPLE_COUNT
 	then
 		return
 	end
@@ -101,13 +108,20 @@ local function sendEvidenceIfComplete()
 	metrics:FireServer(activeProfile, {
 		kind = "complete",
 		samples = SAMPLE_COUNT,
+		networkSamples = #ackSamplesMs,
+		frameSamples = #frameDurationsMs,
+		observationSamples = #luaHeapMiB,
 		networkWarmupSamples = NETWORK_WARMUP_COUNT,
 		frameWarmupSamples = FRAME_WARMUP_COUNT,
+		observationWarmupSamples = OBSERVATION_WARMUP_COUNT,
 		networkMeasuredFirstSample = NETWORK_WARMUP_COUNT + 1,
 		networkMeasuredLastSample = NETWORK_WARMUP_COUNT + SAMPLE_COUNT,
 		frameMeasuredFirstSample = FRAME_WARMUP_COUNT + 1,
 		frameMeasuredLastSample = FRAME_WARMUP_COUNT + SAMPLE_COUNT,
-		frameObservationSeconds = (lastMeasuredFrameAt :: number) - firstMeasuredFrameAt :: number,
+		observationMeasuredFirstSample = OBSERVATION_WARMUP_COUNT + 1,
+		observationMeasuredLastSample = OBSERVATION_WARMUP_COUNT + SAMPLE_COUNT,
+		observationIntervalSeconds = 1 / OBSERVATION_HZ,
+		observationSeconds = (sampler :: PerformanceSampler.State).observationMeasuredSeconds,
 		units = {
 			latency = "ms",
 			frame = "ms",
@@ -115,7 +129,7 @@ local function sendEvidenceIfComplete()
 			instances = "count",
 			remoteRate = "KiB/s",
 		},
-		remoteMeasurement = "logical combat RemoteEvent payload bytes per rendered frame",
+		remoteMeasurement = "logical combat RemoteEvent payload bytes per fixed observation interval",
 		networkProfileSource = "StudioNetworkSettings",
 	})
 end
@@ -141,40 +155,79 @@ RunService.RenderStepped:Connect(function(deltaSeconds: number)
 	if activeProfile == "" or evidenceSent then
 		return
 	end
-	frameIndex += 1
-	if frameIndex > FRAME_WARMUP_COUNT and #frameDurationsMs < SAMPLE_COUNT then
-		local measuredAt = os.clock()
-		if firstMeasuredFrameAt == nil then
-			firstMeasuredFrameAt = measuredAt
-		end
-		lastMeasuredFrameAt = measuredAt
-		local denominator = math.max(deltaSeconds, 0.000001) * 1024
-		local inbound = remoteInboundBytes / denominator
-		local outbound = remoteOutboundBytes / denominator
-		table.insert(frameDurationsMs, deltaSeconds * 1000)
-		table.insert(luaHeapMiB, Stats:GetMemoryUsageMbForTag(Enum.DeveloperMemoryTag.LuaHeap))
-		table.insert(totalMemoryMiB, Stats:GetTotalMemoryUsageMb())
-		table.insert(instanceCounts, instanceCount)
-		table.insert(remoteInboundKiBps, inbound)
-		table.insert(remoteOutboundKiBps, outbound)
-		table.insert(remoteCombinedKiBps, inbound + outbound)
+	local activeSampler = sampler
+	if activeSampler == nil then
+		return
 	end
+	local framesBefore = #activeSampler.frameDurationsSeconds
+	PerformanceSampler.recordFrame(activeSampler, deltaSeconds)
+	if #activeSampler.frameDurationsSeconds > framesBefore then
+		table.insert(
+			frameDurationsMs,
+			activeSampler.frameDurationsSeconds[#activeSampler.frameDurationsSeconds] * 1000
+		)
+	end
+	sendEvidenceIfComplete()
+end)
+
+RunService.Heartbeat:Connect(function(deltaSeconds: number)
+	if activeProfile == "" or evidenceSent then
+		return
+	end
+	local activeSampler = sampler
+	if activeSampler == nil then
+		return
+	end
+	local observationsBefore = #activeSampler.observations
+	local intentsBefore = activeSampler.intentCount
+	PerformanceSampler.advanceTime(
+		activeSampler,
+		deltaSeconds,
+		remoteInboundBytes,
+		remoteOutboundBytes
+	)
 	remoteInboundBytes = 0
 	remoteOutboundBytes = 0
+	local observationCount = #activeSampler.observations - observationsBefore
+	local luaHeap = if observationCount > 0
+		then Stats:GetMemoryUsageMbForTag(Enum.DeveloperMemoryTag.LuaHeap)
+		else 0
+	local totalMemory = if observationCount > 0 then Stats:GetTotalMemoryUsageMb() else 0
+	for observationIndex = observationsBefore + 1, #activeSampler.observations do
+		local observation = activeSampler.observations[observationIndex]
+		table.insert(luaHeapMiB, luaHeap)
+		table.insert(totalMemoryMiB, totalMemory)
+		table.insert(instanceCounts, instanceCount)
+		table.insert(remoteInboundKiBps, observation.inboundKiBps)
+		table.insert(remoteOutboundKiBps, observation.outboundKiBps)
+		table.insert(remoteCombinedKiBps, observation.combinedKiBps)
+	end
+	for sample = intentsBefore + 1, activeSampler.intentCount do
+		sequence += 1
+		local yaw = if player.UserId % 2 == 0 then math.pi else 0
+		local phase = ReplicatedStorage:GetAttribute("FoodChainPhase")
+		local phaseName = if phase == "Phase1" or phase == "Phase2" then phase else "Lobby"
+		sentAt[sequence] = { at = os.clock(), measured = sample > NETWORK_WARMUP_COUNT }
+		remoteOutboundBytes += INTENT_PAYLOAD_BYTES
+		input:FireServer("Attack", "Begin", sequence, sample, yaw, phaseName)
+	end
 	sendEvidenceIfComplete()
 end)
 
 start.OnClientEvent:Connect(function(profile)
 	started = true
 	activeProfile = profile
-	profileGeneration += 1
-	local generation = profileGeneration
-	frameIndex = 0
 	remoteInboundBytes = 0
 	remoteOutboundBytes = 0
 	evidenceSent = false
-	firstMeasuredFrameAt = nil
-	lastMeasuredFrameAt = nil
+	sampler = PerformanceSampler.new({
+		sampleCount = SAMPLE_COUNT,
+		frameWarmupSamples = FRAME_WARMUP_COUNT,
+		observationWarmupSamples = OBSERVATION_WARMUP_COUNT,
+		observationHz = OBSERVATION_HZ,
+		intentHz = INTENT_HZ,
+		intentCount = NETWORK_WARMUP_COUNT + SAMPLE_COUNT,
+	})
 	table.clear(sentAt)
 	table.clear(ackSamplesMs)
 	table.clear(convergenceSamplesMs)
@@ -187,21 +240,6 @@ start.OnClientEvent:Connect(function(profile)
 	table.clear(remoteCombinedKiBps)
 	player:SetAttribute("Todo12CombatProfile", profile)
 	player:SetAttribute("Todo12NetworkProfileSource", "StudioNetworkSettings")
-	task.spawn(function()
-		for sample = 1, NETWORK_WARMUP_COUNT + SAMPLE_COUNT do
-			if generation ~= profileGeneration then
-				return
-			end
-			sequence += 1
-			local yaw = if player.UserId % 2 == 0 then math.pi else 0
-			local phase = ReplicatedStorage:GetAttribute("FoodChainPhase")
-			local phaseName = if phase == "Phase1" or phase == "Phase2" then phase else "Lobby"
-			sentAt[sequence] = { at = os.clock(), measured = sample > NETWORK_WARMUP_COUNT }
-			remoteOutboundBytes += INTENT_PAYLOAD_BYTES
-			input:FireServer("Attack", "Begin", sequence, sample, yaw, phaseName)
-			RunService.RenderStepped:Wait()
-		end
-	end)
 end)
 
 ready:FireServer(player.UserId)

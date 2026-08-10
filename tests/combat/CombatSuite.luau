@@ -8,6 +8,7 @@ local StudioTestService = game:GetService("StudioTestService")
 local Combat = require(ReplicatedStorage.Shared.Config.Combat)
 local Performance = require(ReplicatedStorage.Shared.Config.Performance)
 local CombatModel = require(ReplicatedStorage.Shared.Combat.CombatModel)
+local PerformanceSampler = require(ReplicatedStorage.Shared.Combat.PerformanceSampler)
 local CombatService = require(ServerScriptService.Services.CombatService)
 
 type TestCase = { name: string, class: "happy" | "failure", run: (number) -> unknown }
@@ -57,6 +58,147 @@ local function seedDuel(model: any, health: number?)
 end
 
 local tests: { TestCase } = {}
+
+local function simulatePerformanceSchedule(renderHz: number)
+	local sampler = PerformanceSampler.new({
+		sampleCount = 1000,
+		frameWarmupSamples = 60,
+		observationWarmupSamples = 100,
+		observationHz = 100,
+		intentHz = 60,
+		intentCount = 1050,
+	})
+	local deltaSeconds = 1 / renderHz
+	while not PerformanceSampler.isComplete(sampler) do
+		PerformanceSampler.step(sampler, deltaSeconds, 48, 64)
+	end
+	return sampler
+end
+
+local function rawChunk(length: number)
+	local values = {}
+	for _, name in PerformanceSampler.RawVectorNames do
+		values[name] = {}
+		for index = 1, length do
+			table.insert(values[name], index)
+		end
+	end
+	return values
+end
+
+table.insert(tests, {
+	name = "performance-sampler-is-render-rate-independent",
+	class = "happy",
+	run = function(_seed: number)
+		local schedules = {}
+		for _, renderHz in { 15, 60, 240 } do
+			local sampler = simulatePerformanceSchedule(renderHz)
+			equal(#sampler.frameDurationsSeconds, 1000, `frame count {renderHz}`)
+			equal(#sampler.observations, 1000, `observation count {renderHz}`)
+			equal(#sampler.intentScheduledSeconds, 1050, `intent count {renderHz}`)
+			equal(sampler.observationMeasuredSeconds, 10, `observation duration {renderHz}`)
+			local frameSeconds = 0
+			for _, duration in sampler.frameDurationsSeconds do
+				frameSeconds += duration
+			end
+			truthy(
+				math.abs(frameSeconds - 1000 / renderHz) < 1e-6,
+				`consecutive frame duration {renderHz}`
+			)
+			equal(
+				sampler.intentScheduledSeconds[1050],
+				17.5,
+				`fixed 60Hz intent deadline {renderHz}`
+			)
+			table.insert(schedules, sampler.intentScheduledSeconds)
+		end
+		for index = 1, 1050 do
+			equal(schedules[1][index], schedules[2][index], `15/60 intent {index}`)
+			equal(schedules[2][index], schedules[3][index], `60/240 intent {index}`)
+		end
+		local ordered = {}
+		for index = 1, 1000 do
+			table.insert(ordered, index)
+		end
+		equal(PerformanceSampler.percentile(ordered, 0.95), 950, "1..1000 p95")
+		equal(PerformanceSampler.percentile(ordered, 0.99), 990, "1..1000 p99")
+		equal(PerformanceSampler.maximum(ordered), 1000, "1..1000 max")
+		return { renderRates = { 15, 60, 240 }, samples = 1000, intents = 1050 }
+	end,
+})
+
+table.insert(tests, {
+	name = "raw-performance-chunks-validate-atomically",
+	class = "failure",
+	run = function(_seed: number)
+		local destination = PerformanceSampler.newRawSeries()
+		local valid = rawChunk(25)
+		local accepted, reason = PerformanceSampler.appendValidatedChunk(destination, 1, valid, 100)
+		truthy(accepted, `valid chunk rejected: {tostring(reason)}`)
+		equal(#destination.ackSamplesMs, 25, "valid chunk append")
+		truthy(
+			not PerformanceSampler.hasExactRawLengths(destination, 1000),
+			"short final lengths rejected"
+		)
+
+		local before = #destination.ackSamplesMs
+		local short = rawChunk(25)
+		table.remove(short.remoteCombinedKiBps)
+		local shortAccepted, shortReason =
+			PerformanceSampler.appendValidatedChunk(destination, 26, short, 100)
+		truthy(not shortAccepted, "short auxiliary vector rejected")
+		equal(shortReason, "RAW_SAMPLE_ROW_LENGTH_INVALID", "short vector reason")
+		for _, name in PerformanceSampler.RawVectorNames do
+			equal(#destination[name], before, `atomic destination {name}`)
+		end
+
+		local invalid = rawChunk(25)
+		invalid.luaHeapMiB[4] = 0 / 0
+		local invalidAccepted, invalidReason =
+			PerformanceSampler.appendValidatedChunk(destination, 26, invalid, 100)
+		truthy(not invalidAccepted, "NaN rejected")
+		equal(invalidReason, "RAW_SAMPLE_INVALID", "NaN reason")
+		invalid.luaHeapMiB[4] = math.huge
+		truthy(
+			not PerformanceSampler.appendValidatedChunk(destination, 26, invalid, 100),
+			"infinity rejected"
+		)
+		invalid.luaHeapMiB[4] = -1
+		truthy(
+			not PerformanceSampler.appendValidatedChunk(destination, 26, invalid, 100),
+			"negative rejected"
+		)
+		truthy(
+			not PerformanceSampler.appendValidatedChunk(destination, 1, valid, 100),
+			"duplicate order rejected"
+		)
+		truthy(
+			not PerformanceSampler.appendValidatedChunk(destination, 51, valid, 100),
+			"future order rejected"
+		)
+
+		local sampler = PerformanceSampler.new({
+			sampleCount = 1000,
+			frameWarmupSamples = 0,
+			observationWarmupSamples = 0,
+			observationHz = 100,
+			intentHz = 60,
+			intentCount = 0,
+		})
+		for _ = 1, 1000 do
+			PerformanceSampler.step(sampler, 0.01, 48, 64)
+		end
+		local inbound = 0
+		local outbound = 0
+		for _, observation in sampler.observations do
+			inbound += observation.inboundKiBps * observation.intervalSeconds * 1024
+			outbound += observation.outboundKiBps * observation.intervalSeconds * 1024
+		end
+		truthy(math.abs(inbound - 48 * 1000) < 1e-6, "inbound byte conservation")
+		truthy(math.abs(outbound - 64 * 1000) < 1e-6, "outbound byte conservation")
+		return { atomic = true, byteConservation = true }
+	end,
+})
 
 table.insert(tests, {
 	name = "studio-surrogates-preserve-production-user-id-authority",
@@ -336,18 +478,21 @@ table.insert(tests, {
 		waitUntil(function(): boolean
 			local diagnostics = CombatService.getStudioDiagnostics()
 			local state = if diagnostics == nil then nil else diagnostics.profiles[profile]
-			if state == nil or state.validated ~= 2100 or countMap(state.clientEvidence) ~= 2 then
+			if state == nil then
 				return false
 			end
-			if #state.serverEvidence.serverFrameDurationsMs ~= Performance.Samples.Minimum then
-				return false
-			end
-			for _, client in state.clientEvidence do
+			for userId, client in state.clientEvidence do
+				if client.invalidReason ~= nil then
+					error(`COMBAT_RAW_EVIDENCE_INVALID:{profile}:{userId}:{client.invalidReason}`)
+				end
 				if not client.complete then
 					return false
 				end
 			end
-			return true
+			return state.validated == 2100
+				and countMap(state.clientEvidence) == 2
+				and #state.serverEvidence.serverFrameDurationsMs == Performance.Samples.Minimum
+				and #state.serverEvidence.luaHeapMiB == Performance.Samples.Minimum
 		end, 90, `COMBAT_PROFILE_TIMEOUT:{profile}`)
 		local diagnostics = CombatService.getStudioDiagnostics()
 		local state = diagnostics.profiles[profile]
@@ -357,8 +502,24 @@ table.insert(tests, {
 		local recomputed = { clients = {}, server = nil }
 		for userId, client in state.clientEvidence do
 			equal(client.samples, Performance.Samples.Minimum, `samples {profile}:{userId}`)
+			equal(
+				client.networkSamples,
+				Performance.Samples.Minimum,
+				`network samples {profile}:{userId}`
+			)
+			equal(
+				client.frameSamples,
+				Performance.Samples.Minimum,
+				`frame samples {profile}:{userId}`
+			)
+			equal(
+				client.observationSamples,
+				Performance.Samples.Minimum,
+				`observation samples {profile}:{userId}`
+			)
 			truthy(client.networkWarmupSamples > 0, `network warmup {profile}:{userId}`)
 			truthy(client.frameWarmupSamples > 0, `frame warmup {profile}:{userId}`)
+			truthy(client.observationWarmupSamples > 0, `observation warmup {profile}:{userId}`)
 			equal(
 				client.networkMeasuredFirstSample,
 				client.networkWarmupSamples + 1,
@@ -369,8 +530,22 @@ table.insert(tests, {
 				client.networkWarmupSamples + client.samples,
 				`network last measured sample {profile}:{userId}`
 			)
+			equal(
+				client.observationMeasuredFirstSample,
+				client.observationWarmupSamples + 1,
+				`observation first measured sample {profile}:{userId}`
+			)
+			equal(
+				client.observationMeasuredLastSample,
+				client.observationWarmupSamples + client.observationSamples,
+				`observation last measured sample {profile}:{userId}`
+			)
 			truthy(
-				client.frameObservationSeconds >= Performance.Memory.ObservationSeconds,
+				client.observationIntervalSeconds >= 0.01,
+				`client observation frequency <=100Hz {profile}:{userId}`
+			)
+			truthy(
+				client.observationSeconds >= Performance.Memory.ObservationSeconds,
 				`client observation duration {profile}:{userId}`
 			)
 			equal(client.invalidReason, nil, `raw validation {profile}:{userId}`)
@@ -401,14 +576,21 @@ table.insert(tests, {
 			recomputed.clients[userId] = clientSummary
 		end
 		truthy(state.serverEvidence.frameWarmupSamples > 0, `server warmup {profile}`)
-		local serverFirstMeasuredAt = state.serverEvidence.firstMeasuredAt
-		local serverLastMeasuredAt = state.serverEvidence.lastMeasuredAt
 		truthy(
-			serverFirstMeasuredAt ~= nil
-				and serverLastMeasuredAt ~= nil
-				and serverLastMeasuredAt - serverFirstMeasuredAt
+			state.serverEvidence.observationIntervalSeconds >= 0.01
+				and state.serverEvidence.observationSeconds
 					>= Performance.Memory.ObservationSeconds,
 			`server observation duration {profile}`
+		)
+		equal(
+			state.serverEvidence.frameSamples,
+			Performance.Samples.Minimum,
+			`server frame sample count {profile}`
+		)
+		equal(
+			state.serverEvidence.observationSamples,
+			Performance.Samples.Minimum,
+			`server observation sample count {profile}`
 		)
 		recomputed.server = verifyPerformanceSeries(
 			state.serverEvidence,
@@ -449,15 +631,21 @@ table.insert(tests, {
 		waitUntil(function(): boolean
 			local diagnostics = CombatService.getStudioDiagnostics()
 			local state = if diagnostics == nil then nil else diagnostics.profiles["0"]
-			if state == nil or state.validated ~= 2100 or countMap(state.clientEvidence) ~= 2 then
+			if state == nil then
 				return false
 			end
-			for _, client in state.clientEvidence do
+			for userId, client in state.clientEvidence do
+				if client.invalidReason ~= nil then
+					error(`COMBAT_RAW_EVIDENCE_INVALID:0:{userId}:{client.invalidReason}`)
+				end
 				if not client.complete then
 					return false
 				end
 			end
-			return #state.serverEvidence.serverFrameDurationsMs == Performance.Samples.Minimum
+			return state.validated == 2100
+				and countMap(state.clientEvidence) == 2
+				and #state.serverEvidence.serverFrameDurationsMs == Performance.Samples.Minimum
+				and #state.serverEvidence.luaHeapMiB == Performance.Samples.Minimum
 		end, 90, "COMBAT_FAILURE_PROFILE_TIMEOUT")
 		local after = CombatService.getStudioDiagnostics()
 		local state = after.profiles["0"]
