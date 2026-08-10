@@ -2,6 +2,7 @@
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local RunService = game:GetService("RunService")
 local Workspace = game:GetService("Workspace")
 
 local Gadgets = require(ReplicatedStorage.Shared.Config.Gadgets)
@@ -211,6 +212,13 @@ local function start()
 			local result = if request
 				then runtime.model.activate(request)
 				else { ok = false, reason = "GADGET_REQUEST_INVALID" }
+			if RunService:IsStudio() then
+				player:SetAttribute("Todo11GadgetReady", true)
+				player:SetAttribute(
+					"Todo11GadgetResult",
+					if result.ok then "OK" else tostring(result.reason)
+				)
+			end
 			runtime.result:FireClient(player, result)
 			ReplicatedStorage:SetAttribute(
 				"FoodChainGadgetBoundaryCalls",
