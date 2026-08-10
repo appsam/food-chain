@@ -99,14 +99,15 @@ type StudioProfile = {
 	dashTargetInputSequence: number?,
 	dashTargetModelOutcome: string?,
 	dashTargetModelReason: string?,
+	dashTargetDirectiveAck: boolean,
+	dashTargetRequestedTick: number?,
+	dashTargetClientTick: number?,
+	dashTargetServerTick: number?,
 }
 type StudioSemanticBarrier = {
 	mode: string,
 	pending: { [number]: Intent },
 	acceptedTick: number?,
-	scheduledPlayer: Player?,
-	scheduledIntent: Intent?,
-	scheduledIntentTick: number?,
 }
 type Runtime = {
 	model: Model,
@@ -579,6 +580,10 @@ local function start()
 			dashTargetInputSequence = state.dashTargetInputSequence,
 			dashTargetModelOutcome = state.dashTargetModelOutcome,
 			dashTargetModelReason = state.dashTargetModelReason,
+			dashTargetDirectiveAck = state.dashTargetDirectiveAck,
+			dashTargetRequestedTick = state.dashTargetRequestedTick,
+			dashTargetClientTick = state.dashTargetClientTick,
+			dashTargetServerTick = state.dashTargetServerTick,
 		})
 		state.currentCase = nil
 		state.pendingUntilTick = nil
@@ -596,8 +601,6 @@ local function start()
 			})
 		end
 	end
-	local submitProductionIntent: (Player, Intent, number?) -> ()
-
 	runtime.disconnectFixedStep = RoundService.observeFixedStep(function(tick: number)
 		for _, player in Players:GetPlayers() do
 			local modelUserId = ensurePlayer(player)
@@ -611,20 +614,6 @@ local function start()
 					)
 				end
 			end
-		end
-		local scheduledBarrier = runtime.studioSemanticBarrier
-		if
-			scheduledBarrier ~= nil
-			and scheduledBarrier.scheduledIntentTick == tick
-			and scheduledBarrier.scheduledPlayer ~= nil
-			and scheduledBarrier.scheduledIntent ~= nil
-		then
-			local scheduledPlayer = scheduledBarrier.scheduledPlayer :: Player
-			local scheduledIntent = scheduledBarrier.scheduledIntent :: Intent
-			scheduledBarrier.scheduledPlayer = nil
-			scheduledBarrier.scheduledIntent = nil
-			scheduledBarrier.scheduledIntentTick = nil
-			submitProductionIntent(scheduledPlayer, scheduledIntent, tick)
 		end
 		runtime.model.step(tick)
 		local snapshot = runtime.model.snapshot()
@@ -783,7 +772,7 @@ local function start()
 		})
 	end
 
-	submitProductionIntent = function(player: Player, intent: Intent, forcedTick: number?)
+	local function submitProductionIntent(player: Player, intent: Intent, forcedTick: number?)
 		local modelUserId = ensurePlayer(player)
 		local profile = player:GetAttribute("Todo12CombatProfile")
 		local profileState = if type(profile) == "string"
@@ -822,6 +811,8 @@ local function start()
 			then
 				profileState.dashTargetModelOutcome = if result.ok then "accepted" else "rejected"
 				profileState.dashTargetModelReason = result.reason
+				profileState.dashTargetClientTick = intent.clientTick
+				profileState.dashTargetServerTick = nowTick
 			end
 		end
 		publishResult(player, intent.sequence, profile, result, nowTick)
@@ -871,31 +862,28 @@ local function start()
 					state.dashTargetInputOutcome = "validated"
 					state.dashTargetInputReason = nil
 					state.dashTargetInputSequence = intent.sequence
+					submitProductionIntent(player, intent, nil)
+					return
 				end
-				local targetId: number? = nil
-				for candidateId in runtime.modelUserIdOwners do
+				local target: Player? = nil
+				for candidateId, candidate in runtime.modelUserIdOwners do
 					if candidateId ~= driverId then
-						targetId = candidateId
+						target = candidate
 					end
 				end
-				if
-					targetId ~= nil
-					and barrier.pending[driverId] ~= nil
-					and barrier.pending[targetId] ~= nil
-				then
-					local driver = runtime.modelUserIdOwners[driverId]
-					local target = runtime.modelUserIdOwners[targetId]
-					if driver == nil or target == nil then
-						state.semanticInvalidReason = "COMBAT_DASH_BARRIER_PLAYER_MISSING"
-						return
-					end
-					local acceptedTick = RoundService.getFixedTick()
-					barrier.acceptedTick = acceptedTick
-					barrier.scheduledPlayer = target
-					barrier.scheduledIntent = barrier.pending[targetId]
-					barrier.scheduledIntentTick = acceptedTick + 4
-					submitProductionIntent(driver, barrier.pending[driverId], acceptedTick)
+				if target == nil or runtime.studioControlRemote == nil then
+					state.semanticInvalidReason = "COMBAT_DASH_BARRIER_PLAYER_MISSING"
+					return
 				end
+				local acceptedTick = RoundService.getFixedTick()
+				barrier.acceptedTick = acceptedTick
+				state.dashTargetRequestedTick = acceptedTick + 4
+				submitProductionIntent(player, intent, acceptedTick)
+				runtime.studioControlRemote:FireClient(target, {
+					kind = "dash-execute",
+					caseName = "dash-iframe",
+					targetTick = acceptedTick + 4,
+				})
 				return
 			end
 		end
@@ -1000,6 +988,18 @@ local function start()
 					end
 					return
 				end
+				if payload.kind == "dash-execute-ack" then
+					if
+						state ~= nil
+						and modelUserId ~= nil
+						and modelUserId ~= state.semanticDriverUserId
+						and state.currentCase == "dash-iframe"
+						and payload.targetTick == state.dashTargetRequestedTick
+					then
+						state.dashTargetDirectiveAck = true
+					end
+					return
+				end
 				if payload.kind ~= "prepare" then
 					return
 				end
@@ -1031,13 +1031,14 @@ local function start()
 				state.dashTargetInputSequence = nil
 				state.dashTargetModelOutcome = nil
 				state.dashTargetModelReason = nil
+				state.dashTargetDirectiveAck = false
+				state.dashTargetRequestedTick = nil
+				state.dashTargetClientTick = nil
+				state.dashTargetServerTick = nil
 				local barrier = runtime.studioSemanticBarrier
 				if barrier ~= nil then
 					table.clear(barrier.pending)
 					barrier.acceptedTick = nil
-					barrier.scheduledPlayer = nil
-					barrier.scheduledIntent = nil
-					barrier.scheduledIntentTick = nil
 				end
 				runtime.studioHistoricalLos = caseName ~= "wall-historical-los"
 				runtime.studioCurrentLos = caseName ~= "wall-current-los"
@@ -1266,6 +1267,10 @@ local function beginStudioProfile(profile: string): boolean
 		dashTargetInputSequence = nil,
 		dashTargetModelOutcome = nil,
 		dashTargetModelReason = nil,
+		dashTargetDirectiveAck = false,
+		dashTargetRequestedTick = nil,
+		dashTargetClientTick = nil,
+		dashTargetServerTick = nil,
 	}
 	local args = exactTodo12Args()
 	local mode = if args == nil then "" else args[3]

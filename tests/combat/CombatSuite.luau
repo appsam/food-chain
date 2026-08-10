@@ -517,6 +517,12 @@ table.insert(tests, {
 				local dashTargetModelReason = if state == nil
 					then nil
 					else state.dashTargetModelReason
+				local dashDirectiveAck = if state == nil then nil else state.dashTargetDirectiveAck
+				local dashRequestedTick = if state == nil
+					then nil
+					else state.dashTargetRequestedTick
+				local dashClientTick = if state == nil then nil else state.dashTargetClientTick
+				local dashServerTick = if state == nil then nil else state.dashTargetServerTick
 				error(
 					`COMBAT_FAILURE_SEMANTIC_TIMEOUT:currentCase={tostring(currentCase)}:caseResults={caseCount}:invalidReason={tostring(
 						invalidReason
@@ -534,6 +540,10 @@ table.insert(tests, {
 						dashTargetInputReason
 					)}:dashTargetModel={tostring(dashTargetModel)}:dashTargetModelReason={tostring(
 						dashTargetModelReason
+					)}:dashDirectiveAck={tostring(dashDirectiveAck)}:dashRequestedTick={tostring(
+						dashRequestedTick
+					)}:dashClientTick={tostring(dashClientTick)}:dashServerTick={tostring(
+						dashServerTick
 					)}`
 				)
 			end
@@ -576,6 +586,7 @@ table.insert(tests, {
 					"accepted",
 					"target production model outcome"
 				)
+				equal(caseResult.dashTargetDirectiveAck, true, "target scheduled directive ack")
 				local attackAccepted: { [string]: unknown }? = nil
 				local dashAccepted: { [string]: unknown }? = nil
 				local veto: { [string]: unknown }? = nil
@@ -594,7 +605,26 @@ table.insert(tests, {
 				local attackEvent = attackAccepted :: { [string]: unknown }
 				local dashEvent = dashAccepted :: { [string]: unknown }
 				local vetoEvent = veto :: { [string]: unknown }
-				equal(dashEvent.tick, (attackEvent.tick :: number) + 4, "target dash at T+4")
+				equal(
+					caseResult.dashTargetRequestedTick,
+					(attackEvent.tick :: number) + 4,
+					"target dash requested at T+4"
+				)
+				truthy(
+					(caseResult.dashTargetClientTick :: number)
+						>= caseResult.dashTargetRequestedTick :: number,
+					"target client waits for requested tick"
+				)
+				equal(
+					dashEvent.tick,
+					caseResult.dashTargetServerTick,
+					"target dash uses actual receive tick"
+				)
+				truthy(
+					(dashEvent.tick :: number) >= (attackEvent.tick :: number) + 4
+						and (dashEvent.tick :: number) <= (attackEvent.tick :: number) + 10,
+					"target dash arrives while iframe can cover hit"
+				)
 				equal(vetoEvent.tick, (attackEvent.tick :: number) + 11, "attack veto at T+11")
 			end
 		end

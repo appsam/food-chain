@@ -260,6 +260,26 @@ control.OnClientEvent:Connect(function(payload)
 	if type(payload) ~= "table" then
 		return
 	end
+	if payload.kind == "dash-execute" then
+		if semanticRole ~= 2 or payload.caseName ~= "dash-iframe" then
+			return
+		end
+		local targetTick = payload.targetTick
+		if type(targetTick) ~= "number" then
+			return
+		end
+		while semanticClientTick() < targetTick do
+			RunService.Heartbeat:Wait()
+		end
+		control:FireServer({
+			kind = "dash-execute-ack",
+			caseName = "dash-iframe",
+			targetTick = targetTick,
+		})
+		sequence += 1
+		sendSemanticIntent("Dash", "Begin", sequence, semanticClientTick(), math.pi, "Phase2")
+		return
+	end
 	if payload.kind == "case-complete" then
 		prepareNextFailure()
 		return
@@ -276,8 +296,6 @@ control.OnClientEvent:Connect(function(payload)
 		role = semanticRole,
 	})
 	if caseName == "dash-iframe" and semanticRole == 2 then
-		sequence += 1
-		sendSemanticIntent("Dash", "Begin", sequence, semanticClientTick(), math.pi, phase)
 		return
 	end
 	if semanticRole ~= 1 then
