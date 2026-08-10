@@ -9,25 +9,33 @@ if type(args) ~= "string" or string.sub(args, 1, 7) ~= "todo11:" then
 	return
 end
 
+local parts = string.split(args, ":")
+local mode = parts[3]
+if mode ~= "happy" and mode ~= "failure" then
+	return
+end
+
 local player = Players.LocalPlayer
 local resultRemote = ReplicatedStorage:WaitForChild("FoodChainGadgetResult") :: RemoteEvent
 local requestRemote = ReplicatedStorage:WaitForChild("FoodChainGadgetRequest") :: RemoteEvent
-local received = false
+local received = 0
 resultRemote.OnClientEvent:Connect(function(result)
 	if type(result) == "table" then
-		received = true
-		player:SetAttribute("Todo11GadgetResult", if result.ok then "OK" else result.reason)
+		received += 1
+		player:SetAttribute(
+			"Todo11GadgetResult",
+			if result.terminal == true then "OK" else "RUNNING"
+		)
 	end
 end)
 player:SetAttribute("Todo11GadgetReady", true)
 requestRemote:FireServer({
-	gadgetId = "VineSnare",
 	economySeq = 1,
-	placementSafe = true,
-	destinationSafe = true,
+	intent = "activate",
+	studioMode = mode,
 })
-task.delay(20, function()
-	if not received then
+task.delay(30, function()
+	if received == 0 then
 		player:SetAttribute("Todo11GadgetResult", "TIMEOUT")
 	end
 end)

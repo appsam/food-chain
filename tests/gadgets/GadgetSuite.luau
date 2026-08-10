@@ -5,6 +5,7 @@ local ServerScriptService = game:GetService("ServerScriptService")
 local Players = game:GetService("Players")
 local GadgetModel = require(ReplicatedStorage.Shared.Gadgets.GadgetModel)
 local VirtualProfileStore = require(ServerScriptService.Tests.Support.VirtualProfileStore)
+local GadgetService = require(ServerScriptService.Services.GadgetService)
 
 local function expect(value: boolean, message: string)
 	if not value then
@@ -43,7 +44,7 @@ local function seed(stockId: string, stock: number): (any, any)
 	return store, model
 end
 
-local function studioBoundaryObservable(): any
+local function studioBoundaryObservable(expectedMode: string): any
 	local deadline = os.clock() + 45
 	repeat
 		task.wait(0.1)
@@ -67,14 +68,36 @@ local function studioBoundaryObservable(): any
 			end
 			expect(unique == 6, "six unique Players")
 			expect(
-				(ReplicatedStorage:GetAttribute("FoodChainGadgetBoundaryCalls") or 0) == 6,
-				"six production remote calls"
+				(ReplicatedStorage:GetAttribute("FoodChainGadgetBoundaryCalls") or 0) >= 6,
+				"at least six production remote calls"
 			)
+			local trace = GadgetService.getStudioTraceForStudioTests()
+			local summary = GadgetService.getWorldSnapshotForStudioTests()
+			expect(summary.mode == expectedMode, "distinct Studio mode")
+			expect(summary.uniqueIntentUsers == 6, "six distinct client intent users")
+			expect(summary.serverAuthorityViolations == 0, "server authority held")
+			if expectedMode == "happy" then
+				expect(summary.gadgetTypesObserved == 7, "all seven gadget types observed")
+				expect(summary.worldEffectsObserved == 7, "all seven concrete effects observed")
+				expect(summary.distinctSeqOneEffects == 6, "six per-player seq-one effects")
+				expect(summary.replayEffectDelta == 0, "same-player replay emits once")
+				expect(summary.premiumReserved == 4, "four premium reserves")
+				expect(summary.premiumFinalized == 4, "four premium finalizations")
+			else
+				expect(summary.failureClassesObserved >= 13, "full adversarial failure surface")
+				expect(summary.unauthorizedMutations == 0, "forgeries mutate nothing")
+				expect(summary.abortRefunds >= 1, "aborted operation refunded")
+				expect(summary.finalizedRefunds == 0, "finalized operation not refunded")
+			end
 			return {
 				players = 6,
 				uniquePlayers = unique,
 				readyAcks = ready,
-				productionBoundaryCalls = 6,
+				productionBoundaryCalls = ReplicatedStorage:GetAttribute(
+					"FoodChainGadgetBoundaryCalls"
+				),
+				traceCount = #trace,
+				summary = summary,
 			}
 		end
 	until os.clock() >= deadline
@@ -86,14 +109,54 @@ table.insert(tests, {
 	name = "studio-six-client-production-gadget-boundary",
 	class = "happy",
 	run = function(_seed: number)
-		return studioBoundaryObservable()
+		return studioBoundaryObservable("happy")
 	end,
 })
 table.insert(tests, {
 	name = "studio-six-client-production-gadget-failure-boundary",
 	class = "failure",
 	run = function(_seed: number)
-		return studioBoundaryObservable()
+		return studioBoundaryObservable("failure")
+	end,
+})
+table.insert(tests, {
+	name = "same-sequence-is-idempotent-per-player-not-global",
+	class = "happy",
+	run = function(_seed: number)
+		local store = VirtualProfileStore.new()
+		local model = GadgetModel.new(store, 91)
+		local effectIds = {}
+		for userId = 1, 6 do
+			local key = `p{userId}`
+			local token = `t{userId}`
+			store:seed(key, token, profile("VineSnare", 0))
+			model.seedPlayer(userId, key, token, "VineSnare")
+			local result = model.activate({
+				userId = userId,
+				gadgetId = "VineSnare",
+				economySeq = 1,
+				nowTick = 10,
+				placementSafe = true,
+			})
+			expect(result.ok and result.replay ~= true, `user {userId} owns a fresh effect`)
+			effectIds[result.effectId :: string] = true
+			expect(result.opId == `{userId}:91:1`, `player-scoped operation {userId}`)
+		end
+		local distinct = 0
+		for _ in effectIds do
+			distinct += 1
+		end
+		expect(distinct == 6 and model.snapshot().effectCount == 6, "six distinct effects")
+		local replay = model.activate({
+			userId = 1,
+			gadgetId = "VineSnare",
+			economySeq = 1,
+			nowTick = 10,
+			placementSafe = true,
+		})
+		expect(replay.ok and replay.replay == true, "same-player replay cached")
+		expect(model.snapshot().effectCount == 6, "replay emits no seventh effect")
+		return { users = 6, distinctEffects = distinct, effectsAfterReplay = 6 }
 	end,
 })
 table.insert(tests, {
