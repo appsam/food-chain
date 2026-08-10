@@ -730,9 +730,18 @@ local function runFailure(runtime: Runtime, player: Player, raw: unknown): Gadge
 			targetRoot.CFrame = original
 		end
 	elseif className == "los" then
-		local target = nearestTarget(player, 12)
 		local actorRoot = roots(player)
-		local targetRoot = if target then roots(target) else nil
+		local targetRoot: BasePart? = nil
+		local targetOriginal: CFrame? = nil
+		for _, candidate in sortedPlayers() do
+			local candidateRoot = roots(candidate)
+			if candidate ~= player and candidateRoot ~= nil then
+				targetRoot = candidateRoot
+				targetOriginal = candidateRoot.CFrame
+				candidateRoot.CFrame = (actorRoot :: BasePart).CFrame + Vector3.new(5, 0, 0)
+				break
+			end
+		end
 		local blocker = Instance.new("Part")
 		blocker.Name = "Todo11ServerLosBlocker"
 		blocker.Anchored = true
@@ -746,6 +755,9 @@ local function runFailure(runtime: Runtime, player: Player, raw: unknown): Gadge
 		seedPlayer(runtime, player, "ThiefGlove")
 		result = activate(runtime, player, "ThiefGlove", count, nil)
 		blocker:Destroy()
+		if targetRoot and targetOriginal then
+			targetRoot.CFrame = targetOriginal
+		end
 	elseif className == "push_route" then
 		local changed = {}
 		for _, pad in CollectionService:GetTagged("TrapPad") do
