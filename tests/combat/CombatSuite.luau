@@ -112,6 +112,38 @@ local function ledgerDiagnostic(value: unknown): string
 	return table.concat(rows, ",")
 end
 
+local function geometryDiagnostic(value: unknown): string
+	if type(value) ~= "table" then
+		return tostring(value)
+	end
+	local rows = {}
+	for _, row in value :: { { [string]: unknown } } do
+		table.insert(
+			rows,
+			`{tostring(row.attackerUserId)}>{tostring(row.targetUserId)}:hit={tostring(row.hitTick)}:rewind={tostring(
+				row.rewindTick
+			)}:cameraYaw={tostring(row.clientCameraYaw)}:historical={tostring(
+				row.historicalAttackerPosition
+			)}/{tostring(row.historicalAttackerYaw)}>{tostring(row.historicalTargetPosition)}/{tostring(
+				row.historicalTargetYaw
+			)}:distance={tostring(row.historicalPlanarDistance)}/{tostring(
+				row.historicalVerticalDistance
+			)}:los={tostring(row.historicalLosPass)}:current={tostring(
+				row.currentAttackerPosition
+			)}/{tostring(row.currentAttackerYaw)}>{tostring(row.currentTargetPosition)}/{tostring(
+				row.currentTargetYaw
+			)}:distance={tostring(row.currentPlanarDistance)}/{tostring(
+				row.currentVerticalDistance
+			)}:los={tostring(row.currentLosPass)}:live={tostring(row.liveAttackerPosition)}/{tostring(
+				row.liveAttackerYaw
+			)}>{tostring(row.liveTargetPosition)}/{tostring(row.liveTargetYaw)}:distance={tostring(
+				row.livePlanarDistance
+			)}/{tostring(row.liveVerticalDistance)}`
+		)
+	end
+	return table.concat(rows, "|")
+end
+
 local function fixture(phase: string?)
 	local world = {
 		historicalLos = true,
@@ -503,7 +535,7 @@ table.insert(tests, {
 						currentState.happyLedger
 					)}]:trace=[{traceDiagnostic(currentState.tradeTrace)}]:invalidReason={tostring(
 						currentState.semanticInvalidReason
-					)}`
+					)}:geometry=[{geometryDiagnostic(currentState.happyGeometryDiagnostics)}]`
 				)
 			end
 			task.wait(0.05)

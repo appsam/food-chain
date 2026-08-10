@@ -111,6 +111,7 @@ type StudioProfile = {
 	happyDeaths: number,
 	happyHealth: { [number]: number },
 	happyLedger: { [number]: { { [string]: unknown } } },
+	happyGeometryDiagnostics: { { [string]: unknown } },
 }
 type StudioSemanticBarrier = {
 	mode: string,
@@ -294,6 +295,11 @@ local function lineOfSight(from: Vector3, to: Vector3): boolean
 	parameters.FilterDescendantsInstances = excluded
 	local result = Workspace:Raycast(from, direction, parameters)
 	return result == nil
+end
+
+local function geometryDistances(from: Vector3, to: Vector3): (number, number)
+	local delta = to - from
+	return Vector2.new(delta.X, delta.Z).Magnitude, math.abs(delta.Y)
 end
 
 local function sweepCharacterVolume(
@@ -677,6 +683,141 @@ local function start()
 					end
 				end
 				state.tradeTrace = diagnosticTrace
+				local hitTick = if barrier.acceptedTick == nil
+					then nil
+					else (barrier.acceptedTick :: number) + 11
+				if hitTick == tick then
+					table.clear(state.happyGeometryDiagnostics)
+					local ordered = orderedStudioPlayers()
+					for attackerIndex, attackerPlayer in ordered do
+						local targetPlayer = ordered[if attackerIndex == 1 then 2 else 1]
+						local attackerId = modelUserIdForPlayer(attackerPlayer)
+						local targetId = if targetPlayer == nil
+							then nil
+							else modelUserIdForPlayer(targetPlayer)
+						if attackerId ~= nil and targetId ~= nil then
+							local outcome = state.happyPlayerOutcomes[attackerId]
+							local clientTick = if outcome == nil then nil else outcome.clientTick
+							local serverTick = if outcome == nil
+								then nil
+								else outcome.modelServerTick
+							local rewindTicks = if outcome == nil then nil else outcome.rewindTicks
+							local rewindTick = if type(clientTick) == "number"
+									and type(serverTick) == "number"
+									and type(rewindTicks) == "number"
+								then math.max(
+									math.min(clientTick, serverTick),
+									serverTick - rewindTicks
+								)
+								else nil
+							local historicalAttacker = if rewindTick == nil
+								then nil
+								else runtime.model.diagnosticGeometryAt(attackerId, rewindTick)
+							local historicalTarget = if rewindTick == nil
+								then nil
+								else runtime.model.diagnosticGeometryAt(targetId, rewindTick)
+							local currentAttacker = snapshot.players[attackerId]
+							local currentTarget = snapshot.players[targetId]
+							local liveAttackerRoot = rootAndHumanoid(attackerPlayer)
+							local liveTargetRoot = rootAndHumanoid(targetPlayer :: Player)
+							local historicalPlanar, historicalVertical =
+								if historicalAttacker ~= nil and historicalTarget ~= nil
+									then geometryDistances(
+										historicalAttacker.position,
+										historicalTarget.position
+									)
+									else -1,
+								-1
+							local currentPlanar, currentVertical =
+								if currentAttacker ~= nil and currentTarget ~= nil
+									then geometryDistances(
+										currentAttacker.position,
+										currentTarget.position
+									)
+									else -1,
+								-1
+							local livePlanar, liveVertical =
+								if liveAttackerRoot ~= nil and liveTargetRoot ~= nil
+									then geometryDistances(
+										liveAttackerRoot.Position,
+										liveTargetRoot.Position
+									)
+									else -1,
+								-1
+							table.insert(state.happyGeometryDiagnostics, {
+								attackerUserId = attackerId,
+								targetUserId = targetId,
+								hitTick = tick,
+								rewindTick = rewindTick,
+								clientCameraYaw = if outcome == nil
+									then nil
+									else outcome.clientCameraYaw,
+								historicalAttackerPosition = if historicalAttacker == nil
+									then nil
+									else historicalAttacker.position,
+								historicalAttackerYaw = if historicalAttacker == nil
+									then nil
+									else historicalAttacker.yaw,
+								historicalTargetPosition = if historicalTarget == nil
+									then nil
+									else historicalTarget.position,
+								historicalTargetYaw = if historicalTarget == nil
+									then nil
+									else historicalTarget.yaw,
+								historicalPlanarDistance = historicalPlanar,
+								historicalVerticalDistance = historicalVertical,
+								historicalLosPass = historicalAttacker ~= nil
+									and historicalTarget ~= nil
+									and runtime.studioHistoricalLos
+									and lineOfSight(
+										historicalAttacker.position,
+										historicalTarget.position
+									),
+								currentAttackerPosition = if currentAttacker == nil
+									then nil
+									else currentAttacker.position,
+								currentAttackerYaw = if currentAttacker == nil
+									then nil
+									else currentAttacker.yaw,
+								currentTargetPosition = if currentTarget == nil
+									then nil
+									else currentTarget.position,
+								currentTargetYaw = if currentTarget == nil
+									then nil
+									else currentTarget.yaw,
+								currentPlanarDistance = currentPlanar,
+								currentVerticalDistance = currentVertical,
+								currentLosPass = currentAttacker ~= nil
+									and currentTarget ~= nil
+									and runtime.studioCurrentLos
+									and lineOfSight(
+										currentAttacker.position,
+										currentTarget.position
+									),
+								liveAttackerPosition = if liveAttackerRoot == nil
+									then nil
+									else liveAttackerRoot.Position,
+								liveAttackerYaw = if liveAttackerRoot == nil
+									then nil
+									else math.atan2(
+										liveAttackerRoot.CFrame.LookVector.X,
+										liveAttackerRoot.CFrame.LookVector.Z
+									),
+								liveTargetPosition = if liveTargetRoot == nil
+									then nil
+									else liveTargetRoot.Position,
+								liveTargetYaw = if liveTargetRoot == nil
+									then nil
+									else math.atan2(
+										liveTargetRoot.CFrame.LookVector.X,
+										liveTargetRoot.CFrame.LookVector.Z
+									),
+								livePlanarDistance = livePlanar,
+								liveVerticalDistance = liveVertical,
+							})
+						end
+					end
+				end
 			end
 			if
 				state ~= nil
@@ -984,6 +1125,7 @@ local function start()
 					inputOutcome = "validated",
 					sequence = intent.sequence,
 					clientTick = intent.clientTick,
+					clientCameraYaw = intent.cameraYaw,
 					inputServerTick = RoundService.getFixedTick(),
 				}
 				local pendingCount = 0
@@ -1398,6 +1540,7 @@ local function beginStudioProfile(profile: string): boolean
 		happyDeaths = 0,
 		happyHealth = {},
 		happyLedger = {},
+		happyGeometryDiagnostics = {},
 	}
 	local args = exactTodo12Args()
 	local mode = if args == nil then "" else args[3]

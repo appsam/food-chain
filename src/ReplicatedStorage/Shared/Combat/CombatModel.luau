@@ -207,6 +207,14 @@ local function new(dependencies: Dependencies)
 		return { position = player.position, yaw = player.yaw }
 	end
 
+	local function diagnosticGeometryAt(userId: number, tick: number): Geometry?
+		local geometry = geometryAt(userId, tick)
+		if geometry == nil then
+			return nil
+		end
+		return { position = copyPosition(geometry.position), yaw = geometry.yaw }
+	end
+
 	local function selectTarget(
 		attackerUserId: number,
 		cameraYaw: number,
@@ -643,6 +651,7 @@ local function new(dependencies: Dependencies)
 		seedPlayer = seedPlayer,
 		setPosition = setPosition,
 		recordGeometry = recordGeometry,
+		diagnosticGeometryAt = diagnosticGeometryAt,
 		selectTarget = selectTarget,
 		rewindTicks = rewindTicks,
 		submit = submit,
