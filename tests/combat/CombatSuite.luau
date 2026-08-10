@@ -1207,6 +1207,22 @@ table.insert(tests, {
 			}, 600).ok,
 			"six-tick rewind boundary accepted"
 		)
+		local deliverySkew = fixture()
+		seedDuel(deliverySkew, 90)
+		local deliveryResult = deliverySkew.submit(101, {
+			sequence = 1,
+			action = "Attack",
+			state = "Begin",
+			clientTick = 593,
+			cameraYaw = 0,
+			rttMs = 100,
+		}, 600)
+		truthy(deliveryResult.ok, "seven-tick delivery age accepted")
+		equal(
+			deliverySkew.snapshot().events[1].rewindTick,
+			594,
+			"accepted delivery age clamps rewind authority to six ticks"
+		)
 		local stale = fixture()
 		seedDuel(stale, 90)
 		local staleBefore = stale.snapshot()
@@ -1215,12 +1231,12 @@ table.insert(tests, {
 				sequence = 1,
 				action = "Attack",
 				state = "Begin",
-				clientTick = 593,
+				clientTick = 592,
 				cameraYaw = 0,
 				rttMs = 100,
 			}, 600).reason,
 			"COMBAT_TIMESTAMP_STALE",
-			"seven-tick rewind rejected"
+			"eight-tick delivery age rejected"
 		)
 		equal(
 			stale.snapshot().players[202].healthUnits,
@@ -1368,6 +1384,55 @@ table.insert(tests, {
 			pendingUntilTick = accepted.hitTick,
 			resolvedTick = absoluteTick + 11,
 			decoderProductionIntegration = true,
+		}
+	end,
+})
+
+table.insert(tests, {
+	name = "measured-seven-tick-decoder-model-boundary",
+	class = "failure",
+	run = function(_seed: number)
+		local serverTick = 107_182_260_521
+		local function decodedSubmit(clientTick: number)
+			local decoded = InputIntentContract.decode({
+				"Attack",
+				"Begin",
+				1,
+				clientTick,
+				0,
+				"Phase2",
+			})
+			truthy(decoded.ok, `production decoder accepts integer tick {clientTick}`)
+			if not decoded.ok then
+				error(decoded.reason)
+			end
+			local model =
+				CombatModel.new({ seed = 41001, phase = "Phase2", initialTick = serverTick })
+			model.seedPlayer(101, Vector3.new(0, 0, 0), 0, 90)
+			model.seedPlayer(202, Vector3.new(0, 0, 4), math.pi, 90)
+			local result = model.submit(101, {
+				sequence = decoded.value.sequence,
+				action = decoded.value.command,
+				state = decoded.value.state,
+				clientTick = decoded.value.clientTick,
+				cameraYaw = decoded.value.cameraYaw,
+				rttMs = 100,
+			}, serverTick)
+			return model, result :: { [string]: unknown }
+		end
+
+		local measured, measuredResult = decodedSubmit(107_182_260_514)
+		truthy(measuredResult.ok, "measured age-seven intent accepted")
+		equal(measured.snapshot().events[1].rewindTick, 107_182_260_515, "rewind remains now-6")
+
+		local stale, staleResult = decodedSubmit(107_182_260_513)
+		equal(staleResult.reason, "COMBAT_TIMESTAMP_STALE", "age-eight intent rejected")
+		stale.step(serverTick + 11)
+		equal(stale.snapshot().players[202].healthUnits, 90, "age-eight rejection has no mutation")
+		return {
+			serverTick = serverTick,
+			acceptedClientTick = 107_182_260_514,
+			rejectedClientTick = 107_182_260_513,
 		}
 	end,
 })

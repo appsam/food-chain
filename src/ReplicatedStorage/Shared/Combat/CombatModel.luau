@@ -69,6 +69,7 @@ local FULL_CONE_RADIANS = math.rad(Combat.Melee.ConeDegrees)
 local HALF_CONE_RADIANS = FULL_CONE_RADIANS / 2
 local EPSILON = 0.000001
 local FUTURE_TICK_TOLERANCE = 1
+local PAST_DELIVERY_TOLERANCE_TICKS = 1
 
 local function finite(value: number): boolean
 	return value == value and value ~= math.huge and value ~= -math.huge
@@ -363,7 +364,10 @@ local function new(dependencies: Dependencies)
 			return reject("COMBAT_TIMESTAMP_FUTURE")
 		end
 		local effectiveClientTick = math.min(intent.clientTick, nowTick)
-		if effectiveClientTick < nowTick - rewindTicks(intent.rttMs) then
+		if
+			effectiveClientTick
+			< nowTick - rewindTicks(intent.rttMs) - PAST_DELIVERY_TOLERANCE_TICKS
+		then
 			return reject("COMBAT_TIMESTAMP_STALE")
 		end
 		local player = players[userId]
