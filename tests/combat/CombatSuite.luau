@@ -57,12 +57,73 @@ end
 
 local tests: { TestCase } = {}
 
+table.insert(tests, {
+	name = "studio-surrogates-preserve-production-user-id-authority",
+	class = "failure",
+	run = function(_seed: number)
+		local resolveAuthoritativeUserId = CombatService.resolveAuthoritativeUserId
+		local studioZero = resolveAuthoritativeUserId(0, true, 1)
+		local studioNegativeOne = resolveAuthoritativeUserId(-1, true, 2)
+		local studioNegativeTwo = resolveAuthoritativeUserId(-2, true, 3)
+		truthy(
+			studioZero ~= nil and studioZero > 0,
+			"Studio UserId 0 receives a positive surrogate"
+		)
+		truthy(
+			studioNegativeOne ~= nil and studioNegativeOne > 0,
+			"Studio UserId -1 receives a positive surrogate"
+		)
+		truthy(
+			studioNegativeTwo ~= nil and studioNegativeTwo > 0,
+			"Studio UserId -2 receives a positive surrogate"
+		)
+		truthy(
+			studioZero ~= studioNegativeOne and studioNegativeOne ~= studioNegativeTwo,
+			"Studio surrogates are distinct"
+		)
+		equal(resolveAuthoritativeUserId(0, true, 1), studioZero, "Studio surrogate stable")
+		equal(resolveAuthoritativeUserId(101, false, 1), 101, "production identity unchanged")
+		equal(resolveAuthoritativeUserId(0, false, 1), nil, "production rejects zero")
+		equal(resolveAuthoritativeUserId(-1, false, 1), nil, "production rejects negative")
+		equal(resolveAuthoritativeUserId(1.5, true, 1), nil, "noninteger rejected")
+
+		local model = fixture()
+		model.seedPlayer(101, Vector3.zero, 0, 1000)
+		local duplicateOk, duplicateError = pcall(function()
+			model.seedPlayer(101, Vector3.zero, 0, 1000)
+		end)
+		truthy(not duplicateOk, "duplicate authoritative identity rejected")
+		truthy(
+			type(duplicateError) == "string"
+				and string.find(duplicateError, "COMBAT_USER_ID_DUPLICATE", 1, true) ~= nil,
+			"duplicate rejection reason"
+		)
+		return {
+			studioRawUserIds = { 0, -1, -2 },
+			productionPositive = 101,
+			duplicateRejected = true,
+		}
+	end,
+})
+
 local function todo12Mode(expected: string): boolean
 	local args = StudioTestService:GetTestArgs()
 	if type(args) ~= "string" or string.sub(args, 1, 7) ~= "todo12:" then
 		return false
 	end
 	return string.split(args, ":")[3] == expected
+end
+
+local function todo12NetworkProfile(): string?
+	local args = StudioTestService:GetTestArgs()
+	if type(args) ~= "string" or string.sub(args, 1, 7) ~= "todo12:" then
+		return nil
+	end
+	local profile = string.split(args, ":")[11]
+	if profile == "0" or profile == "50" or profile == "150" then
+		return profile
+	end
+	return nil
 end
 
 local function waitUntil(predicate: () -> boolean, timeoutSeconds: number, reason: string)
@@ -177,27 +238,33 @@ table.insert(tests, {
 			return #Players:GetPlayers() == 2 and diagnostics ~= nil and diagnostics.ready == 2
 		end, 60, "COMBAT_STUDIO_READY_TIMEOUT")
 		local evidence: { [string]: unknown } = {}
-		for _, profile in { "0", "50", "150" } do
-			truthy(CombatService.beginStudioProfile(profile), `network profile {profile}`)
-			waitUntil(function(): boolean
-				local diagnostics = CombatService.getStudioDiagnostics()
-				local state = if diagnostics == nil then nil else diagnostics.profiles[profile]
-				return state ~= nil
-					and state.validated == 2000
-					and countMap(state.clientSummaries) == 2
-			end, 90, `COMBAT_PROFILE_TIMEOUT:{profile}`)
-			local diagnostics = CombatService.getStudioDiagnostics()
-			local state = diagnostics.profiles[profile]
-			equal(state.validated, 2000, `validated intents {profile}`)
-			truthy(state.modelAccepted > 0, `production model boundary {profile}`)
-			for userId, summary in state.clientSummaries do
-				equal(summary.samples, 1000, `samples {profile}:{userId}`)
-				local ackLimit = if profile == "150" then 380 else 180
-				truthy(summary.ackP95Ms <= ackLimit, `ack p95 {profile}:{userId}`)
-				truthy(summary.convergenceP99Ms <= 700, `convergence p99 {profile}:{userId}`)
-			end
-			evidence[profile] = state
+		local profile = todo12NetworkProfile()
+		if profile == nil then
+			error("network profile supplied by exact Studio wrapper")
 		end
+		truthy(CombatService.beginStudioProfile(profile), `network profile {profile}`)
+		waitUntil(function(): boolean
+			local diagnostics = CombatService.getStudioDiagnostics()
+			local state = if diagnostics == nil then nil else diagnostics.profiles[profile]
+			return state ~= nil and state.validated == 2000 and countMap(state.clientSummaries) == 2
+		end, 90, `COMBAT_PROFILE_TIMEOUT:{profile}`)
+		local diagnostics = CombatService.getStudioDiagnostics()
+		local state = diagnostics.profiles[profile]
+		equal(state.validated, 2000, `validated intents {profile}`)
+		truthy(state.modelAccepted > 0, `production model boundary {profile}`)
+		equal(state.networkProfileSource, "StudioNetworkSettings", `network source {profile}`)
+		for userId, summary in state.clientSummaries do
+			equal(summary.samples, 1000, `samples {profile}:{userId}`)
+			equal(
+				summary.networkProfileSource,
+				"StudioNetworkSettings",
+				`client network source {profile}:{userId}`
+			)
+			local ackLimit = if profile == "150" then 380 else 180
+			truthy(summary.ackP95Ms <= ackLimit, `ack p95 {profile}:{userId}`)
+			truthy(summary.convergenceP99Ms <= 700, `convergence p99 {profile}:{userId}`)
+		end
+		evidence[profile] = state
 		return evidence
 	end,
 })
@@ -213,6 +280,7 @@ table.insert(tests, {
 			local diagnostics = CombatService.getStudioDiagnostics()
 			return #Players:GetPlayers() == 2 and diagnostics ~= nil and diagnostics.ready == 2
 		end, 60, "COMBAT_STUDIO_FAILURE_READY_TIMEOUT")
+		equal(todo12NetworkProfile(), "0", "failure profile supplied by exact Studio wrapper")
 		local before = CombatService.getStudioDiagnostics().model
 		truthy(CombatService.beginStudioProfile("0"), "failure profile")
 		waitUntil(function(): boolean

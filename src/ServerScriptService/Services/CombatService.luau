@@ -20,11 +20,18 @@ type Intent = {
 	phase: string,
 }
 type Model = typeof(CombatModel.new({ seed = 1 }))
+type StudioClientSummary = {
+	samples: number,
+	ackP95Ms: number,
+	convergenceP99Ms: number,
+	networkProfileSource: string,
+}
 type StudioProfile = {
 	validated: number,
 	modelAccepted: number,
 	modelRejected: number,
-	clientSummaries: { [number]: { [string]: number } },
+	networkProfileSource: string,
+	clientSummaries: { [number]: StudioClientSummary },
 }
 type Runtime = {
 	model: Model,
@@ -37,7 +44,10 @@ type Runtime = {
 	studioStartRemote: RemoteEvent?,
 	studioProfiles: { [string]: StudioProfile },
 	studioReady: { [number]: boolean },
-	seeded: { [number]: boolean },
+	modelUserIds: { [Player]: number },
+	modelUserIdOwners: { [number]: Player },
+	nextStudioOrdinal: number,
+	seeded: { [Player]: boolean },
 	studioMode: boolean,
 }
 
@@ -46,10 +56,44 @@ local RESULT_REMOTE_NAME = "FoodChainCombatResult"
 local READY_REMOTE_NAME = "FoodChainCombatClientReady"
 local START_REMOTE_NAME = "FoodChainCombatStart"
 local METRICS_REMOTE_NAME = "FoodChainCombatMetrics"
+local STUDIO_USER_ID_BASE = 8_000_000_000_000_000
+
+local function integer(value: number): boolean
+	return value == value and value ~= math.huge and value ~= -math.huge and value % 1 == 0
+end
+
+local function resolveAuthoritativeUserId(
+	rawUserId: number,
+	isStudioMode: boolean,
+	studioOrdinal: number
+): number?
+	if integer(rawUserId) and rawUserId > 0 then
+		return rawUserId
+	end
+	if not isStudioMode or not integer(rawUserId) then
+		return nil
+	end
+	if not integer(studioOrdinal) or studioOrdinal <= 0 then
+		return nil
+	end
+	return STUDIO_USER_ID_BASE + studioOrdinal
+end
 
 local function studioMode(): boolean
 	local args: unknown = StudioTestService:GetTestArgs()
 	return RunService:IsStudio() and type(args) == "string" and string.sub(args, 1, 7) == "todo12:"
+end
+
+local function studioNetworkProfile(): string?
+	local args: unknown = StudioTestService:GetTestArgs()
+	if type(args) ~= "string" or string.sub(args, 1, 7) ~= "todo12:" then
+		return nil
+	end
+	local profile = string.split(args, ":")[11]
+	if profile == "0" or profile == "50" or profile == "150" then
+		return profile
+	end
+	return nil
 end
 
 local function ensureRemote(name: string, owner: string): (RemoteEvent, boolean)
@@ -149,11 +193,6 @@ local function stop()
 	for _, remote in runtime.ownedRemotes do
 		remote:Destroy()
 	end
-	if runtime.studioMode then
-		pcall(function()
-			settings().Network.IncomingReplicationLag = 0
-		end)
-	end
 end
 
 local function start()
@@ -207,36 +246,59 @@ local function start()
 		studioStartRemote = startRemote,
 		studioProfiles = {},
 		studioReady = {},
+		modelUserIds = {},
+		modelUserIdOwners = {},
+		nextStudioOrdinal = 0,
 		seeded = {},
 		studioMode = isStudioMode,
 	}
 	activeRuntime = runtime
 
-	local function ensurePlayer(player: Player)
-		if runtime.seeded[player.UserId] then
-			return
+	local function modelUserIdForPlayer(player: Player): number?
+		local existing = runtime.modelUserIds[player]
+		if existing ~= nil then
+			return existing
+		end
+		local ordinal = runtime.nextStudioOrdinal + 1
+		local resolved = resolveAuthoritativeUserId(player.UserId, runtime.studioMode, ordinal)
+		if resolved == nil or runtime.modelUserIdOwners[resolved] ~= nil then
+			return nil
+		end
+		if player.UserId <= 0 then
+			runtime.nextStudioOrdinal = ordinal
+		end
+		runtime.modelUserIds[player] = resolved
+		runtime.modelUserIdOwners[resolved] = player
+		return resolved
+	end
+
+	local function ensurePlayer(player: Player): number?
+		local modelUserId = modelUserIdForPlayer(player)
+		if modelUserId == nil or runtime.seeded[player] then
+			return modelUserId
 		end
 		local root, humanoid = rootAndHumanoid(player)
 		if root == nil or humanoid == nil then
-			return
+			return modelUserId
 		end
 		runtime.model.seedPlayer(
-			player.UserId,
+			modelUserId,
 			root.Position,
 			math.atan2(root.CFrame.LookVector.X, root.CFrame.LookVector.Z),
 			math.max(1, math.floor(humanoid.Health * 10 + 0.5))
 		)
-		runtime.seeded[player.UserId] = true
+		runtime.seeded[player] = true
+		return modelUserId
 	end
 
 	runtime.disconnectFixedStep = RoundService.observeFixedStep(function(tick: number)
 		for _, player in Players:GetPlayers() do
-			ensurePlayer(player)
-			if runtime.seeded[player.UserId] then
+			local modelUserId = ensurePlayer(player)
+			if modelUserId ~= nil and runtime.seeded[player] then
 				local root = rootAndHumanoid(player)
 				if root ~= nil then
 					runtime.model.setPosition(
-						player.UserId,
+						modelUserId,
 						root.Position,
 						math.atan2(root.CFrame.LookVector.X, root.CFrame.LookVector.Z)
 					)
@@ -246,7 +308,8 @@ local function start()
 		runtime.model.step(tick)
 		local snapshot = runtime.model.snapshot()
 		for _, player in Players:GetPlayers() do
-			local state = snapshot.players[player.UserId]
+			local modelUserId = runtime.modelUserIds[player]
+			local state = if modelUserId == nil then nil else snapshot.players[modelUserId]
 			if state ~= nil then
 				local root, humanoid = rootAndHumanoid(player)
 				if root ~= nil then
@@ -265,7 +328,7 @@ local function start()
 	end)
 
 	InputService.setValidatedIntentHandler(function(player: Player, intent: Intent)
-		ensurePlayer(player)
+		local modelUserId = ensurePlayer(player)
 		local profile = player:GetAttribute("Todo12CombatProfile")
 		local profileState = if type(profile) == "string"
 			then runtime.studioProfiles[profile]
@@ -273,8 +336,8 @@ local function start()
 		if profileState ~= nil then
 			profileState.validated += 1
 		end
-		local result = if runtime.seeded[player.UserId]
-			then runtime.model.submit(player.UserId, {
+		local result = if modelUserId ~= nil and runtime.seeded[player]
+			then runtime.model.submit(modelUserId, {
 				sequence = intent.sequence,
 				action = intent.command,
 				state = intent.state,
@@ -305,7 +368,10 @@ local function start()
 			runtime.connections,
 			readyRemote.OnServerEvent:Connect(function(player, reportedUserId)
 				if reportedUserId == player.UserId then
-					runtime.studioReady[player.UserId] = true
+					local modelUserId = modelUserIdForPlayer(player)
+					if modelUserId ~= nil then
+						runtime.studioReady[modelUserId] = true
+					end
 				end
 			end)
 		)
@@ -326,11 +392,17 @@ local function start()
 					type(raw.samples) == "number"
 					and type(raw.ackP95Ms) == "number"
 					and type(raw.convergenceP99Ms) == "number"
+					and raw.networkProfileSource == "StudioNetworkSettings"
 				then
-					state.clientSummaries[player.UserId] = {
+					local modelUserId = modelUserIdForPlayer(player)
+					if modelUserId == nil then
+						return
+					end
+					state.clientSummaries[modelUserId] = {
 						samples = raw.samples,
 						ackP95Ms = raw.ackP95Ms,
 						convergenceP99Ms = raw.convergenceP99Ms,
+						networkProfileSource = raw.networkProfileSource,
 					}
 				end
 			end)
@@ -347,18 +419,16 @@ local function beginStudioProfile(profile: string): boolean
 	if delayMs == nil or (delayMs ~= 0 and delayMs ~= 50 and delayMs ~= 150) then
 		return false
 	end
+	if studioNetworkProfile() ~= profile then
+		return false
+	end
 	runtime.studioProfiles[profile] = {
 		validated = 0,
 		modelAccepted = 0,
 		modelRejected = 0,
+		networkProfileSource = "StudioNetworkSettings",
 		clientSummaries = {},
 	}
-	local configured = pcall(function()
-		settings().Network.IncomingReplicationLag = delayMs / 1000
-	end)
-	if not configured then
-		return false
-	end
 	for _, player in Players:GetPlayers() do
 		player:SetAttribute("Todo12CombatProfile", profile)
 	end
@@ -386,6 +456,7 @@ return table.freeze({
 	start = start,
 	stop = stop,
 	newHarness = CombatModel.new,
+	resolveAuthoritativeUserId = resolveAuthoritativeUserId,
 	beginStudioProfile = beginStudioProfile,
 	getStudioDiagnostics = getStudioDiagnostics,
 })

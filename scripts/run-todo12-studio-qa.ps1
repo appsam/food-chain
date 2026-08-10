@@ -34,20 +34,87 @@ $testMode = if ($Mode -ceq "nonstudio") { "all" } else { $Mode }
 $testName = if ($Mode -ceq "nonstudio") { "nonstudio" } else { "" }
 $players = if ($Mode -ceq "nonstudio") { 1 } else { 2 }
 $attestation = "${commit}.${tree}.${sha}.${bytes}"
-$args = "todo12:combat:${testMode}:${Seed}:${testName}:${commit}:${tree}:${sha}:${bytes}:${attestation}"
-$escaped = $args.Replace("\", "\\").Replace('"', '\"')
-$code = @"
+$startedAt = [DateTimeOffset]::UtcNow
+$profiles = if ($Mode -ceq "happy") { @("0", "50", "150") } elseif ($Mode -ceq "failure") { @("0") } else { @($null) }
+$profileResults = [System.Collections.Generic.List[object]]::new()
+$testArguments = [System.Collections.Generic.List[string]]::new()
+foreach ($profile in $profiles) {
+    $profileSuffix = if ($null -eq $profile) { "" } else { ":$profile" }
+    $args = "todo12:combat:${testMode}:${Seed}:${testName}:${commit}:${tree}:${sha}:${bytes}:${attestation}${profileSuffix}"
+    $testArguments.Add($args)
+    $escaped = $args.Replace("\", "\\").Replace('"', '\"')
+    $networkSetup = ""
+    $networkRestore = ""
+    $networkEvidence = "nil"
+    if ($null -ne $profile) {
+        $halfDelayMs = [int]([int]$profile / 2)
+        $networkSetup = @"
+local network = settings().Network
+local originalInboundDelay = network.InboundNetworkMinDelayMs
+local originalOutboundDelay = network.OutboundNetworkMinDelayMs
+local originalInboundJitter = network.InboundNetworkJitterMs
+local originalOutboundJitter = network.OutboundNetworkJitterMs
+local originalInboundLoss = network.InboundNetworkLossPercent
+local originalOutboundLoss = network.OutboundNetworkLossPercent
+local configured, configurationError = pcall(function()
+    network.InboundNetworkMinDelayMs = $halfDelayMs
+    network.OutboundNetworkMinDelayMs = $halfDelayMs
+    network.InboundNetworkJitterMs = 0
+    network.OutboundNetworkJitterMs = 0
+    network.InboundNetworkLossPercent = 0
+    network.OutboundNetworkLossPercent = 0
+    assert(network.InboundNetworkMinDelayMs == $halfDelayMs, "TODO12_NETWORK_INBOUND_READBACK_MISMATCH")
+    assert(network.OutboundNetworkMinDelayMs == $halfDelayMs, "TODO12_NETWORK_OUTBOUND_READBACK_MISMATCH")
+end)
+if not configured then
+    pcall(function()
+        network.InboundNetworkMinDelayMs = originalInboundDelay
+        network.OutboundNetworkMinDelayMs = originalOutboundDelay
+        network.InboundNetworkJitterMs = originalInboundJitter
+        network.OutboundNetworkJitterMs = originalOutboundJitter
+        network.InboundNetworkLossPercent = originalInboundLoss
+        network.OutboundNetworkLossPercent = originalOutboundLoss
+    end)
+    error("TODO12_NETWORK_PROFILE_CONFIGURATION_FAILED:" .. tostring(configurationError))
+end
+"@
+        $networkRestore = @"
+network.InboundNetworkMinDelayMs = originalInboundDelay
+network.OutboundNetworkMinDelayMs = originalOutboundDelay
+network.InboundNetworkJitterMs = originalInboundJitter
+network.OutboundNetworkJitterMs = originalOutboundJitter
+network.InboundNetworkLossPercent = originalInboundLoss
+network.OutboundNetworkLossPercent = originalOutboundLoss
+"@
+        $networkEvidence = @"
+{
+    source = "StudioNetworkSettings",
+    requestedRttMs = $profile,
+    inboundDelayMs = $halfDelayMs,
+    outboundDelayMs = $halfDelayMs,
+}
+"@
+    }
+    $code = @"
 local HttpService = game:GetService("HttpService")
 local StudioTestService = game:GetService("StudioTestService")
-local result = StudioTestService:ExecuteMultiplayerTestAsync($players, "$escaped")
-return HttpService:JSONEncode(result)
+$networkSetup
+local testOk, testResult = pcall(function()
+    return StudioTestService:ExecuteMultiplayerTestAsync($players, "$escaped")
+end)
+$networkRestore
+if not testOk then
+    error(testResult)
+end
+return HttpService:JSONEncode({ test = testResult, networkProfile = $networkEvidence })
 "@
-$startedAt = [DateTimeOffset]::UtcNow
-$result = & (Get-FoodChainPowerShellPath) -NoLogo -NoProfile -File (Join-Path $PSScriptRoot "Invoke-RobloxMcp.ps1") `
-    -Operation RunCode -StudioId $StudioId -Code $code -TimeoutSeconds 360 -AllowDirectExecutable
-if ($LASTEXITCODE -ne 0) { throw "TODO12_QA_MCP_FAILED" }
-$text = ($result | Out-String).Trim()
-if ($text -notmatch 'FOOD_CHAIN_TESTS_OK') { throw "TODO12_QA_TESTS_NOT_OK: $text" }
+    $result = & (Get-FoodChainPowerShellPath) -NoLogo -NoProfile -File (Join-Path $PSScriptRoot "Invoke-RobloxMcp.ps1") `
+        -Operation RunCode -StudioId $StudioId -Code $code -TimeoutSeconds 300 -AllowDirectExecutable
+    if ($LASTEXITCODE -ne 0) { throw "TODO12_QA_MCP_FAILED: profile=$profile" }
+    $text = ($result | Out-String).Trim()
+    if ($text -notmatch 'FOOD_CHAIN_TESTS_OK') { throw "TODO12_QA_TESTS_NOT_OK: profile=$profile result=$text" }
+    $profileResults.Add([ordered]@{ profile = $profile; mcp = $text })
+}
 $report = [ordered]@{
     schemaVersion = 1
     status = "PASS"
@@ -57,8 +124,8 @@ $report = [ordered]@{
     placeSha256 = $sha
     placeBytes = $bytes
     players = $players
-    testArgs = $args
-    mcp = $text
+    testArgs = @($testArguments)
+    mcp = @($profileResults)
     startedAt = $startedAt.ToString("o")
     capturedAt = [DateTimeOffset]::Now.ToString("o")
 }

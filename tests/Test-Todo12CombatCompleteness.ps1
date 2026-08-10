@@ -21,6 +21,8 @@ $round = Read-Source "src/ServerScriptService/Services/RoundService.luau"
 $input = Read-Source "src/ServerScriptService/Services/InputService.luau"
 $runner = Read-Source "tests/TestRunner.server.luau"
 $suite = Read-Source "tests/combat/CombatSuite.luau"
+$client = Read-Source "tests/bootstrap/Todo12CombatStudioClient.client.luau"
+$wrapper = Read-Source "scripts/run-todo12-studio-qa.ps1"
 
 Add-Check "combat-config" ($config -match 'Damage = 9' -and $config -match 'Damage = 14' -and $config -match 'CooldownTicks = 360') "9/9/14 and dash360"
 Add-Check "authoritative-model" ($model -match 'CLIENT_AUTHORITY_FORGED' -and $model -match 'selectTarget' -and $model -match 'resolveStrikes') "forged authority, selector, batch resolver"
@@ -32,6 +34,8 @@ Add-Check "todo12-runner" ($runner -match 'todo12:' -and $runner -match 'name = 
 Add-Check "deterministic-matrix" ($suite -match 'for acceptedTick = 17, 30' -and $suite -match 'for acceptedTick = 48, 63' -and $suite -match 'ttkTicks = 497') "all window ticks and TTK497"
 Add-Check "trade-rewind" ($suite -match 'rewind ticks' -and $suite -match 'two deaths' -and $suite -match 'dash iframe veto') "rewind6 trade iframe"
 Add-Check "studio-boundary" ($suite -match 'studio-two-client-production-combat-happy' -and $suite -match 'state.validated == 2000') "2 clients x1000/profile"
+Add-Check "studio-user-id-authority" ($service -match 'resolveAuthoritativeUserId' -and $service -match 'modelUserIds: \{ \[Player\]: number \}' -and $model -match 'COMBAT_USER_ID_DUPLICATE' -and $suite -match 'studio-surrogates-preserve-production-user-id-authority') "Studio 0/-1/-2 surrogate only; production zero/noninteger/duplicate rejected"
+Add-Check "studio-network-profile" ($wrapper -match 'InboundNetworkMinDelayMs' -and $wrapper -match 'OutboundNetworkMinDelayMs' -and $wrapper -match 'TimeoutSeconds 300' -and $client -match 'StudioNetworkSettings' -and $suite -match 'todo12NetworkProfile') "Plugin-security symmetric profiles, readback, <=300s per case"
 
 $failed = @($checks | Where-Object { -not $_.passed })
 $report = [ordered]@{

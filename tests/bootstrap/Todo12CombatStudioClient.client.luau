@@ -41,6 +41,7 @@ result.OnClientEvent:Connect(function(payload)
 				samples = #latencies,
 				ackP95Ms = percentile(latencies, 0.95),
 				convergenceP99Ms = percentile(latencies, 0.99),
+				networkProfileSource = "StudioNetworkSettings",
 			})
 		end
 	end
@@ -51,10 +52,7 @@ start.OnClientEvent:Connect(function(profile)
 	table.clear(latencies)
 	table.clear(sentAt)
 	player:SetAttribute("Todo12CombatProfile", profile)
-	local configured = pcall(function()
-		settings().Network.IncomingReplicationLag = (tonumber(profile) or 0) / 1000
-	end)
-	player:SetAttribute("Todo12NetworkProfileConfigured", configured)
+	player:SetAttribute("Todo12NetworkProfileSource", "StudioNetworkSettings")
 	task.spawn(function()
 		for sample = 1, 1000 do
 			sequence += 1

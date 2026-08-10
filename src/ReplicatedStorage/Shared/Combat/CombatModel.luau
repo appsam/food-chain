@@ -140,6 +140,7 @@ local function new(dependencies: Dependencies)
 
 	local function seedPlayer(userId: number, position: Vector3, yaw: number, healthUnits: number)
 		assert(integer(userId) and userId > 0, "COMBAT_USER_ID_INVALID")
+		assert(players[userId] == nil, "COMBAT_USER_ID_DUPLICATE")
 		assert(finite(yaw), "COMBAT_YAW_INVALID")
 		assert(integer(healthUnits) and healthUnits > 0, "COMBAT_HEALTH_INVALID")
 		players[userId] = {
