@@ -8,6 +8,7 @@ type RoundService = { start: () -> () }
 type SpawnService = { start: () -> () }
 type InventoryService = { start: () -> () }
 type CraftingService = { start: () -> () }
+type GadgetService = { start: () -> () }
 
 local startupOrder: { string } = {
 	"Services",
@@ -15,6 +16,7 @@ local startupOrder: { string } = {
 	"Inventory",
 	"Spawn",
 	"Crafting",
+	"Gadgets",
 }
 
 local function startBoundary(boundary: string): ()
@@ -88,6 +90,18 @@ local function startBoundary(boundary: string): ()
 			error("CRAFTING_SERVICE_EXPORT_INVALID")
 		end
 		local service: CraftingService = loaded
+		service.start()
+	elseif boundary == "Gadgets" then
+		local servicesFolder = ServerScriptService:WaitForChild("Services")
+		local moduleScript = servicesFolder:WaitForChild("GadgetService")
+		if not moduleScript:IsA("ModuleScript") then
+			error("GADGET_SERVICE_MODULE_INVALID")
+		end
+		local loaded = require(moduleScript)
+		if type(loaded) ~= "table" or type(loaded.start) ~= "function" then
+			error("GADGET_SERVICE_EXPORT_INVALID")
+		end
+		local service: GadgetService = loaded
 		service.start()
 	end
 end

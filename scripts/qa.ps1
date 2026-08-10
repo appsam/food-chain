@@ -1,6 +1,8 @@
 [CmdletBinding()]
 param(
-    [ValidateSet("topology")][string]$Suite = "topology",
+    [ValidateSet("topology", "gadget-transactions")][string]$Suite = "topology",
+    [string]$Inject = "",
+    [string]$StudioId = "",
     [string]$OutputDir = (Join-Path (Split-Path -Parent $PSScriptRoot) ".omo\evidence\todo-2"),
     [ValidateRange(30, 300)][int]$TimeoutSeconds = 120
 )
@@ -32,6 +34,22 @@ try {
     $buildScript = Join-Path $root "scripts\build.ps1"
     $checkResult = Invoke-QAScript -Name "check-command" -ScriptPath $checkScript -Arguments @("-ReportPath", (Join-Path $outputRoot "check-report.json"))
     $buildResult = Invoke-QAScript -Name "build-command" -ScriptPath $buildScript -Arguments @("-ReportPath", (Join-Path $outputRoot "build-report.json"))
+
+    if ($Suite -ceq "gadget-transactions") {
+        $required = @("before_reserve", "after_reserve", "after_effect", "response_loss", "replay", "dnf_finalize", "round_abort_reload")
+        $provided = @($Inject -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+        $missing = @($required | Where-Object { $_ -notin $provided })
+        Add-QACheck "gadget-injection-matrix" ($missing.Count -eq 0) "provided=$($provided -join ',') missing=$($missing -join ',')"
+        $suitePath = Join-Path $root "tests\gadgets\GadgetSuite.luau"
+        $suiteText = Get-Content -LiteralPath $suitePath -Raw
+        foreach ($marker in @("before_reserve", "after_reserve", "response_loss", "replay", "dnf", "reconcileAbortedRound", "PUSH_ROUTE_INVALID", "THEFT_TARGET_INVALID")) {
+            Add-QACheck "gadget-contract-$marker" ($suiteText.Contains($marker, [StringComparison]::Ordinal)) "path=$suitePath marker=$marker"
+        }
+        if ($StudioId) {
+            $studio = Invoke-QAScript -Name "gadget-studio-failure" -ScriptPath (Join-Path $root "scripts\run-todo11-studio-qa.ps1") -Arguments @("-Mode", "failure", "-StudioId", $StudioId)
+            if (-not $studio) { throw "GADGET_STUDIO_RESULT_MISSING" }
+        }
+    }
 
     New-Item -ItemType Directory -Path $fixtureDirectory -Force | Out-Null
     $fixturePath = Join-Path $fixtureDirectory "duplicate.project.json"

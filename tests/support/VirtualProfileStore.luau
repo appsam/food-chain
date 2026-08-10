@@ -4,6 +4,19 @@ type ProfileData = {
 	coins: number,
 	namedStock: { [string]: number },
 	lastCommittedEconomySeq: number,
+	gadgetCooldowns: { [string]: number }?,
+	pendingGadgetOps: { [string]: GadgetOperation }?,
+	roundSettlements: { [string]: string }?,
+}
+type GadgetOperation = {
+	opId: string,
+	roundId: number,
+	economySeq: number,
+	gadgetId: string,
+	stockBefore: number,
+	cooldownBefore: number,
+	cooldownAfter: number,
+	status: "PENDING" | "FINALIZED" | "ABORT_REFUNDED",
 }
 type Snapshot = { revision: number, ownerToken: string, profile: ProfileData }
 type Request = {
@@ -13,6 +26,11 @@ type Request = {
 	economySeq: number,
 	coinDelta: number,
 	stockDeltas: { [string]: number },
+	gadgetMutation: (
+		{ kind: "reserve", operation: GadgetOperation }
+		| { kind: "finalizeRound", roundId: number }
+		| { kind: "reconcileAbort", roundId: number }
+	)?,
 	onCommitted: ((Snapshot) -> ())?,
 }
 type Result = { ok: boolean, reason: string?, snapshot: Snapshot? }
@@ -27,10 +45,17 @@ local Store = {}
 Store.__index = Store
 
 local function cloneProfile(profile: ProfileData): ProfileData
+	local pending: { [string]: GadgetOperation } = {}
+	for opId, op in pairs(profile.pendingGadgetOps or {}) do
+		pending[opId] = table.clone(op)
+	end
 	return {
 		coins = profile.coins,
 		namedStock = table.clone(profile.namedStock),
 		lastCommittedEconomySeq = profile.lastCommittedEconomySeq,
+		gadgetCooldowns = table.clone(profile.gadgetCooldowns or {}),
+		pendingGadgetOps = pending,
+		roundSettlements = table.clone(profile.roundSettlements or {}),
 	}
 end
 
@@ -118,6 +143,40 @@ function Store.compareUpdate(self: StoreState, request: Request): Result
 		nextProfile.namedStock[stockId] = nextAmount
 	end
 	nextProfile.lastCommittedEconomySeq = request.economySeq
+	local mutation = request.gadgetMutation
+	if mutation ~= nil then
+		local cooldowns = nextProfile.gadgetCooldowns :: { [string]: number }
+		local pending = nextProfile.pendingGadgetOps :: { [string]: GadgetOperation }
+		local settlements = nextProfile.roundSettlements :: { [string]: string }
+		if mutation.kind == "reserve" then
+			local op = mutation.operation
+			if pending[op.opId] ~= nil or settlements[tostring(op.roundId)] == "FINALIZED" then
+				return rejected("GADGET_OP_DUPLICATE")
+			end
+			cooldowns[op.gadgetId] = op.cooldownAfter
+			pending[op.opId] = table.clone(op)
+		elseif mutation.kind == "finalizeRound" then
+			for _, op in pairs(pending) do
+				if op.roundId == mutation.roundId and op.status == "PENDING" then
+					op.status = "FINALIZED"
+				end
+			end
+			settlements[tostring(mutation.roundId)] = "FINALIZED"
+		elseif mutation.kind == "reconcileAbort" then
+			if settlements[tostring(mutation.roundId)] ~= "FINALIZED" then
+				for _, op in pairs(pending) do
+					if op.roundId == mutation.roundId and op.status == "PENDING" then
+						nextProfile.namedStock[op.gadgetId] = (
+							nextProfile.namedStock[op.gadgetId] or 0
+						) + 1
+						cooldowns[op.gadgetId] = op.cooldownBefore
+						op.status = "ABORT_REFUNDED"
+					end
+				end
+				settlements[tostring(mutation.roundId)] = "ABORT_REFUNDED"
+			end
+		end
+	end
 	local committed =
 		{ revision = current.revision + 1, ownerToken = current.ownerToken, profile = nextProfile }
 	self._records[request.key] = committed

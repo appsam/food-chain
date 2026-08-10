@@ -55,6 +55,9 @@
         "Inventory": {
           "$path": "tests/inventory"
         },
+        "Gadgets": {
+          "$path": "tests/gadgets"
+        },
         "Support": {
           "$path": "tests/support"
         }
@@ -84,6 +87,9 @@
         },
         "Todo10CraftingStudioClient": {
           "$path": "tests/bootstrap/Todo10CraftingStudioClient.client.luau"
+        },
+        "Todo11GadgetStudioClient": {
+          "$path": "tests/bootstrap/Todo11GadgetStudioClient.client.luau"
         }
       }
     },

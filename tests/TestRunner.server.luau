@@ -25,6 +25,7 @@ if
 		and string.sub(rawArgs, 1, 6) ~= "todo7:"
 		and string.sub(rawArgs, 1, 6) ~= "todo9:"
 		and string.sub(rawArgs, 1, 7) ~= "todo10:"
+		and string.sub(rawArgs, 1, 7) ~= "todo11:"
 	)
 then
 	return
@@ -66,7 +67,7 @@ local function finishEarly(reason: string)
 	})
 end
 
-if string.sub(rawArgs, 1, 7) == "todo10:" then
+if string.sub(rawArgs, 1, 7) == "todo10:" or string.sub(rawArgs, 1, 7) == "todo11:" then
 	local expectedCommit = parts[6]
 	local expectedTree = parts[7]
 	local expectedPlaceSha = parts[8]
@@ -91,7 +92,7 @@ if string.sub(rawArgs, 1, 7) == "todo10:" then
 		or bindingModule == nil
 		or not bindingModule:IsA("ModuleScript")
 	then
-		finishEarly("TODO10_BUILD_IDENTITY_MISSING")
+		finishEarly("BUILD_IDENTITY_MISSING")
 		return
 	end
 	local bindingOk, bindingValue = pcall(require, bindingModule)
@@ -102,15 +103,15 @@ if string.sub(rawArgs, 1, 7) == "todo10:" then
 		or bindingValue.projectName ~= "FoodChain"
 		or bindingValue.sourcesClean ~= true
 	then
-		finishEarly("TODO10_BUILD_IDENTITY_MISSING")
+		finishEarly("BUILD_IDENTITY_MISSING")
 		return
 	end
 	if bindingValue.commitSha ~= expectedCommit then
-		finishEarly("TODO10_BUILD_COMMIT_MISMATCH")
+		finishEarly("BUILD_COMMIT_MISMATCH")
 		return
 	end
 	if bindingValue.treeSha ~= expectedTree then
-		finishEarly("TODO10_BUILD_TREE_MISMATCH")
+		finishEarly("BUILD_TREE_MISMATCH")
 		return
 	end
 	local todo10IdentityAttestation = table.concat({
@@ -120,7 +121,7 @@ if string.sub(rawArgs, 1, 7) == "todo10:" then
 		tostring(expectedPlaceBytes),
 	}, ".")
 	if expectedAttestation ~= todo10IdentityAttestation then
-		finishEarly("TODO10_BUILD_ATTESTATION_MISMATCH")
+		finishEarly("BUILD_ATTESTATION_MISMATCH")
 		return
 	end
 end
@@ -152,6 +153,7 @@ local suiteModules = {
 	{ name = "spawn", parent = "Spawn", module = "SpawnSuite" },
 	{ name = "inventory", parent = "Inventory", module = "InventorySuite" },
 	{ name = "crafting", parent = "Inventory", module = "CraftingSuite" },
+	{ name = "gadget-transactions", parent = "Gadgets", module = "GadgetSuite" },
 }
 
 local results: { unknown } = {}
