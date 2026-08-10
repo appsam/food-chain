@@ -8,6 +8,7 @@ local Workspace = game:GetService("Workspace")
 
 local RoundConfig = require(ReplicatedStorage.Shared.Config.Round)
 local RoundIntentContract = require(ReplicatedStorage.Shared.Net.RoundIntentContract)
+local Todo13RoundRoute = require(ReplicatedStorage.Shared.Net.Todo13RoundRoute)
 local DeterministicRng = require(ReplicatedStorage.Shared.Random.DeterministicRng)
 local Types = require(ReplicatedStorage.Shared.Types)
 
@@ -934,27 +935,6 @@ local function start()
 end
 
 local function exactTodo13RoundArgs(rawArgs: string): boolean
-	local parts = string.split(rawArgs, ":")
-	local placeBytes = tonumber(parts[9])
-	if
-		#parts ~= 10
-		or parts[1] ~= "todo13"
-		or parts[2] ~= "round"
-		or parts[3] ~= "failure"
-		or (parts[5] ~= "" and parts[5] ~= "studio-forged-intents-and-transition-drop-recover")
-		or #parts[6] ~= 40
-		or string.find(parts[6], "[^0-9a-f]") ~= nil
-		or #parts[7] ~= 40
-		or string.find(parts[7], "[^0-9a-f]") ~= nil
-		or #parts[8] ~= 64
-		or string.find(parts[8], "[^0-9a-f]") ~= nil
-		or placeBytes == nil
-		or placeBytes % 1 ~= 0
-		or placeBytes <= 0
-		or parts[10] ~= table.concat({ parts[6], parts[7], parts[8], parts[9] }, ".")
-	then
-		return false
-	end
 	local bindingModule = ReplicatedStorage:FindFirstChild("BootstrapBuildBinding")
 	if bindingModule == nil or not bindingModule:IsA("ModuleScript") then
 		return false
@@ -962,11 +942,7 @@ local function exactTodo13RoundArgs(rawArgs: string): boolean
 	local bindingOk, bindingValue = pcall(require, bindingModule)
 	return bindingOk
 		and type(bindingValue) == "table"
-		and bindingValue.schemaVersion == 2
-		and bindingValue.projectName == "FoodChain"
-		and bindingValue.sourcesClean == true
-		and bindingValue.commitSha == parts[6]
-		and bindingValue.treeSha == parts[7]
+		and Todo13RoundRoute.parse(rawArgs, bindingValue)
 end
 
 local function startForStudioTests(options: {

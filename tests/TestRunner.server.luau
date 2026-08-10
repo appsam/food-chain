@@ -157,6 +157,7 @@ end
 
 local suiteModules = {
 	{ name = "config", parent = "Shared", module = "ConfigSuite" },
+	{ name = "todo13-round-route", parent = "Shared", module = "Todo13RoundRouteSuite" },
 	{ name = "decoder", parent = "Shared", module = "DecoderSuite" },
 	{ name = "rng", parent = "Shared", module = "RngSuite" },
 	{ name = "profile-store", parent = "Server", module = "ProfileStoreSuite" },
