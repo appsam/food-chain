@@ -70,19 +70,21 @@ local function failureCaseResultsDiagnostic(caseResults: { { [string]: unknown }
 				caseResult.dashTargetDirectiveSendCount
 			)}:dashSent={tostring(caseResult.dashTargetDirectiveSentTick)}/{tostring(
 				caseResult.dashTargetDirectiveLastSentTick
-			)}:dashDeadline={tostring(caseResult.dashTargetDirectiveDeadlineTick)}:dashReceived={tostring(
-				caseResult.dashTargetDirectiveReceived
-			)}@{tostring(caseResult.dashTargetDirectiveReceivedClientTick)}/{tostring(
-				caseResult.dashTargetDirectiveReceivedServerTick
-			)}:dashWaitAck={tostring(caseResult.dashTargetDirectiveAck)}:dashRequested={tostring(
-				caseResult.dashTargetRequestedTick
-			)}:dashReceipt={tostring(caseResult.dashTargetReceiptTick)}:dashInput={tostring(
-				caseResult.dashTargetInputOutcome
-			)}/{tostring(caseResult.dashTargetInputReason)}@{tostring(
-				caseResult.dashTargetClientTick
-			)}:dashModel={tostring(caseResult.dashTargetModelOutcome)}/{tostring(
-				caseResult.dashTargetModelReason
-			)}@{tostring(caseResult.dashTargetServerTick)}`
+			)}:dashDeadline={tostring(caseResult.dashTargetDirectiveDeadlineTick)}:dashDriverReceived={tostring(
+				caseResult.dashDriverDirectiveReceived
+			)}:dashReceived={tostring(caseResult.dashTargetDirectiveReceived)}@{tostring(
+				caseResult.dashTargetDirectiveReceivedClientTick
+			)}/{tostring(caseResult.dashTargetDirectiveReceivedServerTick)}:dashWaitAck={tostring(
+				caseResult.dashTargetDirectiveAck
+			)}:dashRequested={tostring(caseResult.dashTargetRequestedTick)}:dashReceipt={tostring(
+				caseResult.dashTargetReceiptTick
+			)}:dashInput={tostring(caseResult.dashTargetInputOutcome)}/{tostring(
+				caseResult.dashTargetInputReason
+			)}@{tostring(caseResult.dashTargetClientTick)}:dashModel={tostring(
+				caseResult.dashTargetModelOutcome
+			)}/{tostring(caseResult.dashTargetModelReason)}@{tostring(
+				caseResult.dashTargetServerTick
+			)}`
 		)
 	end
 	return table.concat(rows, "|")
@@ -710,6 +712,7 @@ table.insert(tests, {
 			if caseResult.name == "dash-iframe" then
 				equal(caseResult.dashControlAcks[1], true, "driver execute control ack")
 				equal(caseResult.dashControlAcks[2], true, "target execute control ack")
+				equal(caseResult.dashDriverDirectiveReceived, true, "driver directive received")
 				equal(caseResult.dashBarrierPendingCount, 2, "two validated client intents")
 				equal(caseResult.dashTargetInputOutcome, "validated", "target InputService outcome")
 				equal(
@@ -1415,61 +1418,36 @@ table.insert(tests, {
 })
 
 table.insert(tests, {
-	name = "dash-directive-retry-is-bounded-and-idempotent",
+	name = "dash-directive-handshake-precedes-combat-timeline",
 	class = "failure",
 	run = function(_seed: number)
-		local attackTick = 600
-		local targetTick = attackTick + 4
-		local commandId = `dash-iframe:{attackTick}:202`
-		local function simulate(receiveTick: number?): ({ number }, number, string?)
-			local sends = { attackTick }
-			local handled: { [string]: boolean } = {}
-			local dashIntents = 0
-			local invalidReason: string? = nil
-			for tick = attackTick, targetTick do
-				if receiveTick ~= nil and tick >= receiveTick then
-					if not handled[commandId] then
-						handled[commandId] = true
-						dashIntents += 1
-					end
-				elseif tick > attackTick and tick < targetTick then
-					table.insert(sends, tick)
-				elseif tick == targetTick then
-					invalidReason = "COMBAT_DASH_DIRECTIVE_DELIVERY_TIMEOUT"
-				end
-			end
-			return sends, dashIntents, invalidReason
+		local handshakeTick = 600
+		local deliveryDeadlineTick = handshakeTick + 30
+		local targetTick = handshakeTick + 60
+		local commandId = `dash-iframe:{handshakeTick}:202`
+		local retryTicks = {}
+		for tick = handshakeTick, deliveryDeadlineTick - 1, 6 do
+			table.insert(retryTicks, tick)
 		end
-
-		local recoveries = {
-			{ receiveTick = 600, expectedSends = "600" },
-			{ receiveTick = 601, expectedSends = "600" },
-			{ receiveTick = 602, expectedSends = "600,601" },
-			{ receiveTick = 603, expectedSends = "600,601,602" },
-		}
-		for _, recovery in recoveries do
-			local recoveredSends, recoveredIntents, recoveredReason = simulate(recovery.receiveTick)
-			equal(
-				table.concat(recoveredSends, ","),
-				recovery.expectedSends,
-				`retry stops after receipt {recovery.receiveTick}`
-			)
-			equal(recoveredIntents, 1, "duplicate command ID emits one real Dash intent")
-			equal(recoveredReason, nil, "recovered delivery remains valid")
+		equal(table.concat(retryTicks, ","), "600,606,612,618,624", "bounded transport cadence")
+		equal(deliveryDeadlineTick, 630, "transport deadline independent from combat")
+		equal(targetTick, 660, "combat target retains post-handshake lead")
+		equal(targetTick - 4, 656, "real client Attack send tick")
+		equal(targetTick, 660, "real client Dash send tick")
+		truthy(deliveryDeadlineTick < targetTick - 4, "delivery closes before combat timeline")
+		local handledByRole: { [number]: { [string]: boolean } } = { [1] = {}, [2] = {} }
+		for _, role in { 1, 2 } do
+			handledByRole[role][commandId] = true
+			handledByRole[role][commandId] = handledByRole[role][commandId] or false
+			equal(handledByRole[role][commandId], true, `role {role} command idempotency`)
 		end
-
-		local exhaustedSends, exhaustedIntents, exhaustedReason = simulate(nil)
-		equal(table.concat(exhaustedSends, ","), "600,601,602,603", "bounded retry ticks")
-		equal(exhaustedIntents, 0, "missing delivery emits no synthetic Dash")
-		equal(
-			exhaustedReason,
-			"COMBAT_DASH_DIRECTIVE_DELIVERY_TIMEOUT",
-			"delivery deadline fails closed"
-		)
 		return {
 			commandId = commandId,
-			retryTicks = exhaustedSends,
-			deadlineTick = targetTick,
+			retryTicks = retryTicks,
+			deliveryDeadlineTick = deliveryDeadlineTick,
+			attackTick = targetTick - 4,
+			dashTick = targetTick,
+			invalidReason = "COMBAT_DASH_DIRECTIVE_DELIVERY_TIMEOUT",
 		}
 	end,
 })

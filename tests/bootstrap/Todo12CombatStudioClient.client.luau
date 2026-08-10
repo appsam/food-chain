@@ -262,18 +262,24 @@ control.OnClientEvent:Connect(function(payload)
 		return
 	end
 	if payload.kind == "dash-execute" then
-		if semanticRole ~= 2 or payload.caseName ~= "dash-iframe" then
+		if (semanticRole ~= 1 and semanticRole ~= 2) or payload.caseName ~= "dash-iframe" then
 			return
 		end
 		local targetTick = payload.targetTick
 		local commandId = payload.commandId
-		if type(targetTick) ~= "number" or type(commandId) ~= "string" or commandId == "" then
+		if
+			type(targetTick) ~= "number"
+			or type(commandId) ~= "string"
+			or commandId == ""
+			or payload.role ~= semanticRole
+		then
 			return
 		end
 		control:FireServer({
 			kind = "dash-execute-received",
 			caseName = "dash-iframe",
 			commandId = commandId,
+			role = semanticRole,
 			targetTick = targetTick,
 			clientTick = semanticClientTick(),
 		})
@@ -281,17 +287,23 @@ control.OnClientEvent:Connect(function(payload)
 			return
 		end
 		handledDashCommands[commandId] = true
-		while semanticClientTick() < targetTick do
+		local actionTick = if semanticRole == 1 then targetTick - 4 else targetTick
+		while semanticClientTick() < actionTick do
 			RunService.Heartbeat:Wait()
 		end
-		control:FireServer({
-			kind = "dash-execute-ack",
-			caseName = "dash-iframe",
-			commandId = commandId,
-			targetTick = targetTick,
-		})
 		sequence += 1
-		sendSemanticIntent("Dash", "Begin", sequence, semanticClientTick(), math.pi, "Phase2")
+		if semanticRole == 1 then
+			sendSemanticIntent("Attack", "Begin", sequence, semanticClientTick(), 0, "Phase2")
+		else
+			control:FireServer({
+				kind = "dash-execute-ack",
+				caseName = "dash-iframe",
+				commandId = commandId,
+				role = semanticRole,
+				targetTick = targetTick,
+			})
+			sendSemanticIntent("Dash", "Begin", sequence, semanticClientTick(), math.pi, "Phase2")
+		end
 		return
 	end
 	if payload.kind == "case-complete" then
@@ -309,7 +321,7 @@ control.OnClientEvent:Connect(function(payload)
 		caseName = caseName,
 		role = semanticRole,
 	})
-	if caseName == "dash-iframe" and semanticRole == 2 then
+	if caseName == "dash-iframe" then
 		return
 	end
 	if semanticRole ~= 1 then

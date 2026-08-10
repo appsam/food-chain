@@ -105,6 +105,7 @@ type StudioProfile = {
 	dashTargetDirectiveLastSentTick: number?,
 	dashTargetDirectiveSendCount: number,
 	dashTargetDirectiveDeadlineTick: number?,
+	dashDriverDirectiveReceived: boolean,
 	dashTargetDirectiveReceived: boolean,
 	dashTargetDirectiveReceivedClientTick: number?,
 	dashTargetDirectiveReceivedServerTick: number?,
@@ -128,7 +129,11 @@ type StudioSemanticBarrier = {
 	scheduledPlayer: Player?,
 	scheduledIntent: Intent?,
 	scheduledIntentTick: number?,
-	dashDirectiveTarget: Player?,
+	scheduledAttackPlayer: Player?,
+	scheduledAttackIntent: Intent?,
+	scheduledAttackTick: number?,
+	dashDirectivePlayers: { [number]: Player },
+	dashDirectiveLastSentTicks: { [number]: number },
 	dashDirectiveCommandId: string?,
 }
 type Runtime = {
@@ -174,6 +179,9 @@ local OBSERVATION_WARMUP_COUNT = 100
 local OBSERVATION_HZ = 100
 local INTENT_PAYLOAD_BYTES = 48
 local RESULT_PAYLOAD_BYTES = 64
+local DASH_DIRECTIVE_TARGET_LEAD_TICKS = 60
+local DASH_DIRECTIVE_DELIVERY_WINDOW_TICKS = 30
+local DASH_DIRECTIVE_RETRY_INTERVAL_TICKS = 6
 local FAILURE_CASES = table.freeze({
 	"teleport-range",
 	"wall-historical-los",
@@ -627,6 +635,7 @@ local function start()
 			dashTargetDirectiveLastSentTick = state.dashTargetDirectiveLastSentTick,
 			dashTargetDirectiveSendCount = state.dashTargetDirectiveSendCount,
 			dashTargetDirectiveDeadlineTick = state.dashTargetDirectiveDeadlineTick,
+			dashDriverDirectiveReceived = state.dashDriverDirectiveReceived,
 			dashTargetDirectiveReceived = state.dashTargetDirectiveReceived,
 			dashTargetDirectiveReceivedClientTick = state.dashTargetDirectiveReceivedClientTick,
 			dashTargetDirectiveReceivedServerTick = state.dashTargetDirectiveReceivedServerTick,
@@ -655,9 +664,10 @@ local function start()
 	local function fireDashDirective(
 		state: StudioProfile,
 		barrier: StudioSemanticBarrier,
+		role: number,
 		tick: number
 	)
-		local target = barrier.dashDirectiveTarget
+		local target = barrier.dashDirectivePlayers[role]
 		local commandId = barrier.dashDirectiveCommandId
 		local targetTick = state.dashTargetRequestedTick
 		local control = runtime.studioControlRemote
@@ -668,12 +678,43 @@ local function start()
 		state.dashTargetDirectiveSentTick = state.dashTargetDirectiveSentTick or tick
 		state.dashTargetDirectiveLastSentTick = tick
 		state.dashTargetDirectiveSendCount += 1
+		barrier.dashDirectiveLastSentTicks[role] = tick
 		control:FireClient(target, {
 			kind = "dash-execute",
 			caseName = "dash-iframe",
 			commandId = commandId,
+			role = role,
 			targetTick = targetTick,
 		})
+	end
+	local function beginDashDirectiveHandshake(state: StudioProfile, barrier: StudioSemanticBarrier)
+		if barrier.dashDirectiveCommandId ~= nil then
+			return
+		end
+		local driverId = state.semanticDriverUserId
+		local driver = if driverId == nil then nil else runtime.modelUserIdOwners[driverId]
+		local target: Player? = nil
+		local targetId: number? = nil
+		for candidateId, candidate in runtime.modelUserIdOwners do
+			if candidateId ~= driverId then
+				target = candidate
+				targetId = candidateId
+			end
+		end
+		if driver == nil or target == nil or targetId == nil then
+			state.semanticInvalidReason = "COMBAT_DASH_BARRIER_PLAYER_MISSING"
+			return
+		end
+		local handshakeTick = RoundService.getFixedTick()
+		local commandId = `dash-iframe:{handshakeTick}:{targetId}`
+		state.dashTargetRequestedTick = handshakeTick + DASH_DIRECTIVE_TARGET_LEAD_TICKS
+		state.dashTargetDirectiveDeadlineTick = handshakeTick + DASH_DIRECTIVE_DELIVERY_WINDOW_TICKS
+		state.dashTargetCommandId = commandId
+		barrier.dashDirectivePlayers[1] = driver
+		barrier.dashDirectivePlayers[2] = target
+		barrier.dashDirectiveCommandId = commandId
+		fireDashDirective(state, barrier, 1, handshakeTick)
+		fireDashDirective(state, barrier, 2, handshakeTick)
 	end
 
 	runtime.disconnectFixedStep = RoundService.observeFixedStep(function(tick: number)
@@ -694,20 +735,51 @@ local function start()
 		end
 		local scheduledBarrier = runtime.studioSemanticBarrier
 		if scheduledBarrier ~= nil and scheduledBarrier.dashDirectiveCommandId ~= nil then
-			local target = scheduledBarrier.dashDirectiveTarget
+			local target = scheduledBarrier.dashDirectivePlayers[2]
 			local profile = if target == nil
 				then nil
 				else target:GetAttribute("Todo12CombatProfile")
 			local state = if type(profile) == "string" then runtime.studioProfiles[profile] else nil
-			if state ~= nil and not state.dashTargetDirectiveReceived then
+			if
+				state ~= nil
+				and (not state.dashDriverDirectiveReceived or not state.dashTargetDirectiveReceived)
+			then
 				local deadline = state.dashTargetDirectiveDeadlineTick
-				local lastSent = state.dashTargetDirectiveLastSentTick
 				if deadline ~= nil and tick >= deadline then
 					state.semanticInvalidReason = "COMBAT_DASH_DIRECTIVE_DELIVERY_TIMEOUT"
-				elseif lastSent == nil or tick > lastSent then
-					fireDashDirective(state, scheduledBarrier, tick)
+				else
+					for role = 1, 2 do
+						local received = if role == 1
+							then state.dashDriverDirectiveReceived
+							else state.dashTargetDirectiveReceived
+						local lastSent = scheduledBarrier.dashDirectiveLastSentTicks[role]
+						if
+							not received
+							and (
+								lastSent == nil
+								or tick - lastSent >= DASH_DIRECTIVE_RETRY_INTERVAL_TICKS
+							)
+						then
+							fireDashDirective(state, scheduledBarrier, role, tick)
+						end
+					end
 				end
 			end
+		end
+		if
+			scheduledBarrier ~= nil
+			and scheduledBarrier.scheduledAttackTick ~= nil
+			and scheduledBarrier.scheduledAttackTick <= tick
+			and scheduledBarrier.scheduledAttackPlayer ~= nil
+			and scheduledBarrier.scheduledAttackIntent ~= nil
+		then
+			local scheduledPlayer = scheduledBarrier.scheduledAttackPlayer :: Player
+			local scheduledIntent = scheduledBarrier.scheduledAttackIntent :: Intent
+			scheduledBarrier.scheduledAttackPlayer = nil
+			scheduledBarrier.scheduledAttackIntent = nil
+			scheduledBarrier.scheduledAttackTick = nil
+			scheduledBarrier.acceptedTick = tick
+			submitProductionIntent(scheduledPlayer, scheduledIntent, tick)
 		end
 		if
 			scheduledBarrier ~= nil
@@ -1157,26 +1229,19 @@ local function start()
 					end
 					return
 				end
-				local target: Player? = nil
-				for candidateId, candidate in runtime.modelUserIdOwners do
-					if candidateId ~= driverId then
-						target = candidate
-					end
+				local receiptTick = RoundService.getFixedTick()
+				local requestedTick = state.dashTargetRequestedTick
+				local attackTick = if requestedTick == nil then nil else requestedTick - 4
+				if attackTick == nil then
+					state.semanticInvalidReason = "COMBAT_DASH_DIRECTIVE_STATE_INVALID"
+				elseif receiptTick < attackTick then
+					barrier.scheduledAttackPlayer = player
+					barrier.scheduledAttackIntent = intent
+					barrier.scheduledAttackTick = attackTick
+				else
+					barrier.acceptedTick = receiptTick
+					submitProductionIntent(player, intent, receiptTick)
 				end
-				if target == nil or runtime.studioControlRemote == nil then
-					state.semanticInvalidReason = "COMBAT_DASH_BARRIER_PLAYER_MISSING"
-					return
-				end
-				local acceptedTick = RoundService.getFixedTick()
-				barrier.acceptedTick = acceptedTick
-				state.dashTargetRequestedTick = acceptedTick + 4
-				state.dashTargetDirectiveDeadlineTick = acceptedTick + 4
-				local commandId = `dash-iframe:{acceptedTick}:{modelUserIdForPlayer(target)}`
-				state.dashTargetCommandId = commandId
-				barrier.dashDirectiveTarget = target
-				barrier.dashDirectiveCommandId = commandId
-				submitProductionIntent(player, intent, acceptedTick)
-				fireDashDirective(state, barrier, acceptedTick)
 				return
 			end
 		end
@@ -1312,6 +1377,16 @@ local function start()
 							else 2
 						if payload.role == expectedRole then
 							state.dashControlAcks[expectedRole] = true
+							if
+								state.currentCase == "dash-iframe"
+								and state.dashControlAcks[1]
+								and state.dashControlAcks[2]
+							then
+								local barrier = runtime.studioSemanticBarrier
+								if barrier ~= nil then
+									beginDashDirectiveHandshake(state, barrier)
+								end
+							end
 						end
 					end
 					return
@@ -1320,8 +1395,9 @@ local function start()
 					if
 						state ~= nil
 						and modelUserId ~= nil
-						and modelUserId ~= state.semanticDriverUserId
 						and state.currentCase == "dash-iframe"
+						and payload.role == 2
+						and modelUserId ~= state.semanticDriverUserId
 						and payload.commandId == state.dashTargetCommandId
 						and payload.targetTick == state.dashTargetRequestedTick
 					then
@@ -1333,15 +1409,25 @@ local function start()
 					if
 						state ~= nil
 						and modelUserId ~= nil
-						and modelUserId ~= state.semanticDriverUserId
 						and state.currentCase == "dash-iframe"
+						and (payload.role == 1 or payload.role == 2)
 						and payload.commandId == state.dashTargetCommandId
 						and payload.targetTick == state.dashTargetRequestedTick
 						and type(payload.clientTick) == "number"
 					then
-						state.dashTargetDirectiveReceived = true
-						state.dashTargetDirectiveReceivedClientTick = payload.clientTick
-						state.dashTargetDirectiveReceivedServerTick = RoundService.getFixedTick()
+						local expectedRole = if modelUserId == state.semanticDriverUserId
+							then 1
+							else 2
+						if payload.role == expectedRole then
+							if expectedRole == 1 then
+								state.dashDriverDirectiveReceived = true
+							else
+								state.dashTargetDirectiveReceived = true
+								state.dashTargetDirectiveReceivedClientTick = payload.clientTick
+								state.dashTargetDirectiveReceivedServerTick =
+									RoundService.getFixedTick()
+							end
+						end
 					end
 					return
 				end
@@ -1382,6 +1468,7 @@ local function start()
 				state.dashTargetDirectiveLastSentTick = nil
 				state.dashTargetDirectiveSendCount = 0
 				state.dashTargetDirectiveDeadlineTick = nil
+				state.dashDriverDirectiveReceived = false
 				state.dashTargetDirectiveReceived = false
 				state.dashTargetDirectiveReceivedClientTick = nil
 				state.dashTargetDirectiveReceivedServerTick = nil
@@ -1396,7 +1483,11 @@ local function start()
 					barrier.scheduledPlayer = nil
 					barrier.scheduledIntent = nil
 					barrier.scheduledIntentTick = nil
-					barrier.dashDirectiveTarget = nil
+					barrier.scheduledAttackPlayer = nil
+					barrier.scheduledAttackIntent = nil
+					barrier.scheduledAttackTick = nil
+					table.clear(barrier.dashDirectivePlayers)
+					table.clear(barrier.dashDirectiveLastSentTicks)
 					barrier.dashDirectiveCommandId = nil
 				end
 				runtime.studioHistoricalLos = caseName ~= "wall-historical-los"
@@ -1632,6 +1723,7 @@ local function beginStudioProfile(profile: string): boolean
 		dashTargetDirectiveLastSentTick = nil,
 		dashTargetDirectiveSendCount = 0,
 		dashTargetDirectiveDeadlineTick = nil,
+		dashDriverDirectiveReceived = false,
 		dashTargetDirectiveReceived = false,
 		dashTargetDirectiveReceivedClientTick = nil,
 		dashTargetDirectiveReceivedServerTick = nil,
@@ -1669,9 +1761,21 @@ local function beginStudioProfile(profile: string): boolean
 		runtime.studioCurrentLos = true
 		ReplicatedStorage:SetAttribute("FoodChainPhase", "Phase2")
 		runtime.semanticReset("Phase2", 90, 4)
-		runtime.studioSemanticBarrier = { mode = "happy", pending = {}, acceptedTick = nil }
+		runtime.studioSemanticBarrier = {
+			mode = "happy",
+			pending = {},
+			acceptedTick = nil,
+			dashDirectivePlayers = {},
+			dashDirectiveLastSentTicks = {},
+		}
 	else
-		runtime.studioSemanticBarrier = { mode = "failure", pending = {}, acceptedTick = nil }
+		runtime.studioSemanticBarrier = {
+			mode = "failure",
+			pending = {},
+			acceptedTick = nil,
+			dashDirectivePlayers = {},
+			dashDirectiveLastSentTicks = {},
+		}
 		runtime.studioProfiles[profile].scenarioName = "combat_failure_matrix"
 		runtime.studioProfiles[profile].semanticDriverUserId = runtime.modelUserIds[ordered[1]]
 	end
