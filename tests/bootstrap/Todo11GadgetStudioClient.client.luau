@@ -4,6 +4,11 @@ local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local StudioTestService = game:GetService("StudioTestService")
 
+-- Vine Snare arms after 60 server ticks. Keep the replacement request beyond
+-- that boundary so the real happy case observes its trigger before the shared
+-- placed-object slot is reused by Push Plate.
+local HAPPY_SECOND_INTENT_DELAY_SECONDS = 1.25
+
 local args = StudioTestService:GetTestArgs()
 if type(args) ~= "string" or string.sub(args, 1, 7) ~= "todo11:" then
 	return
@@ -58,7 +63,7 @@ resultRemote.OnClientEvent:Connect(function(result)
 		player:SetAttribute("Todo11GadgetResult", if terminal then "OK" else "RUNNING")
 		if not terminal then
 			if mode == "happy" and playerIndex == 1 and sent < 2 then
-				task.delay(0.65, sendNext)
+				task.delay(HAPPY_SECOND_INTENT_DELAY_SECONDS, sendNext)
 			end
 		end
 	end
