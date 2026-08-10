@@ -97,6 +97,9 @@ type StudioSemanticBarrier = {
 	mode: string,
 	pending: { [number]: Intent },
 	acceptedTick: number?,
+	scheduledPlayer: Player?,
+	scheduledIntent: Intent?,
+	scheduledIntentTick: number?,
 }
 type Runtime = {
 	model: Model,
@@ -579,6 +582,7 @@ local function start()
 			})
 		end
 	end
+	local submitProductionIntent: (Player, Intent, number?) -> ()
 
 	runtime.disconnectFixedStep = RoundService.observeFixedStep(function(tick: number)
 		for _, player in Players:GetPlayers() do
@@ -593,6 +597,20 @@ local function start()
 					)
 				end
 			end
+		end
+		local scheduledBarrier = runtime.studioSemanticBarrier
+		if
+			scheduledBarrier ~= nil
+			and scheduledBarrier.scheduledIntentTick == tick
+			and scheduledBarrier.scheduledPlayer ~= nil
+			and scheduledBarrier.scheduledIntent ~= nil
+		then
+			local scheduledPlayer = scheduledBarrier.scheduledPlayer :: Player
+			local scheduledIntent = scheduledBarrier.scheduledIntent :: Intent
+			scheduledBarrier.scheduledPlayer = nil
+			scheduledBarrier.scheduledIntent = nil
+			scheduledBarrier.scheduledIntentTick = nil
+			submitProductionIntent(scheduledPlayer, scheduledIntent, tick)
 		end
 		runtime.model.step(tick)
 		local snapshot = runtime.model.snapshot()
@@ -751,7 +769,7 @@ local function start()
 		})
 	end
 
-	local function submitProductionIntent(player: Player, intent: Intent, forcedTick: number?)
+	submitProductionIntent = function(player: Player, intent: Intent, forcedTick: number?)
 		local modelUserId = ensurePlayer(player)
 		local profile = player:GetAttribute("Todo12CombatProfile")
 		local profileState = if type(profile) == "string"
@@ -808,6 +826,48 @@ local function start()
 
 	InputService.setValidatedIntentHandler(function(player: Player, intent: Intent)
 		local barrier = runtime.studioSemanticBarrier
+		if barrier ~= nil and barrier.mode == "failure" then
+			local profile = player:GetAttribute("Todo12CombatProfile")
+			local state = if type(profile) == "string" then runtime.studioProfiles[profile] else nil
+			if state ~= nil and state.currentCase == "dash-iframe" then
+				local modelUserId = ensurePlayer(player)
+				local driverId = state.semanticDriverUserId
+				if modelUserId == nil or driverId == nil or barrier.pending[modelUserId] ~= nil then
+					return
+				end
+				local expectedCommand = if modelUserId == driverId then "Attack" else "Dash"
+				if intent.command ~= expectedCommand or intent.state ~= "Begin" then
+					state.semanticInvalidReason = "COMBAT_DASH_BARRIER_INTENT_INVALID"
+					return
+				end
+				barrier.pending[modelUserId] = intent
+				local targetId: number? = nil
+				for candidateId in runtime.modelUserIdOwners do
+					if candidateId ~= driverId then
+						targetId = candidateId
+					end
+				end
+				if
+					targetId ~= nil
+					and barrier.pending[driverId] ~= nil
+					and barrier.pending[targetId] ~= nil
+				then
+					local driver = runtime.modelUserIdOwners[driverId]
+					local target = runtime.modelUserIdOwners[targetId]
+					if driver == nil or target == nil then
+						state.semanticInvalidReason = "COMBAT_DASH_BARRIER_PLAYER_MISSING"
+						return
+					end
+					local acceptedTick = RoundService.getFixedTick()
+					barrier.acceptedTick = acceptedTick
+					barrier.scheduledPlayer = target
+					barrier.scheduledIntent = barrier.pending[targetId]
+					barrier.scheduledIntentTick = acceptedTick + 4
+					submitProductionIntent(driver, barrier.pending[driverId], acceptedTick)
+				end
+				return
+			end
+		end
 		if barrier ~= nil and barrier.mode == "happy" then
 			local modelUserId = ensurePlayer(player)
 			if modelUserId == nil or barrier.pending[modelUserId] ~= nil then
@@ -907,6 +967,14 @@ local function start()
 				state.lastInputServerTick = nil
 				state.lastInputClientTick = nil
 				state.lastInputRewindTicks = nil
+				local barrier = runtime.studioSemanticBarrier
+				if barrier ~= nil then
+					table.clear(barrier.pending)
+					barrier.acceptedTick = nil
+					barrier.scheduledPlayer = nil
+					barrier.scheduledIntent = nil
+					barrier.scheduledIntentTick = nil
+				end
 				runtime.studioHistoricalLos = caseName ~= "wall-historical-los"
 				runtime.studioCurrentLos = caseName ~= "wall-current-los"
 				local phase: Phase = if caseName == "phase1-zero-damage" then "Phase1" else "Phase2"
@@ -914,29 +982,20 @@ local function start()
 				resetSemanticModel(phase, 90, if caseName == "teleport-range" then 20 else 4)
 				state.caseBaselineHealth = healthSnapshot()
 				local nowTick = RoundService.getFixedTick()
-				if caseName == "dash-iframe" then
-					local ordered = orderedStudioPlayers()
-					local targetId = if ordered[2] == nil
-						then nil
-						else modelUserIdForPlayer(ordered[2])
-					if targetId ~= nil then
-						runtime.model.submit(targetId, {
-							sequence = 1,
-							action = "Dash",
-							state = "Begin",
-							clientTick = nowTick,
-							cameraYaw = math.pi,
-							rttMs = 100,
-						}, nowTick + 5)
-					end
-				end
-				controlRemote:FireClient(player, {
+				local executePayload = {
 					kind = "execute",
 					index = index,
 					caseName = caseName,
 					serverTick = nowTick,
 					phase = phase,
-				})
+				}
+				controlRemote:FireClient(player, executePayload)
+				if caseName == "dash-iframe" then
+					local ordered = orderedStudioPlayers()
+					if ordered[2] ~= nil then
+						controlRemote:FireClient(ordered[2], executePayload)
+					end
+				end
 			end)
 		)
 	end

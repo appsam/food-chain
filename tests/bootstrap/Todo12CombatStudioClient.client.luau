@@ -264,11 +264,19 @@ control.OnClientEvent:Connect(function(payload)
 		prepareNextFailure()
 		return
 	end
-	if payload.kind ~= "execute" or semanticRole ~= 1 then
+	if payload.kind ~= "execute" then
 		return
 	end
 	local caseName = payload.caseName
 	local phase = payload.phase
+	if caseName == "dash-iframe" and semanticRole == 2 then
+		sequence += 1
+		sendSemanticIntent("Dash", "Begin", sequence, semanticClientTick(), math.pi, phase)
+		return
+	end
+	if semanticRole ~= 1 then
+		return
+	end
 	if caseName == "nan-yaw" then
 		sequence += 1
 		sendSemanticIntent("Attack", "Begin", sequence, semanticClientTick(), 0 / 0, phase)

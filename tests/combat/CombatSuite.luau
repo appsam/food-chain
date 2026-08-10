@@ -547,6 +547,28 @@ table.insert(tests, {
 			equal(caseResult.name, FAILURE_CASES[index], `ordered failure {index}`)
 			equal(caseResult.reason, expected[caseResult.name], `exact reason {caseResult.name}`)
 			equal(caseResult.unauthorizedMutation, false, `zero health mutation {caseResult.name}`)
+			if caseResult.name == "dash-iframe" then
+				local attackAccepted: { [string]: unknown }? = nil
+				local dashAccepted: { [string]: unknown }? = nil
+				local veto: { [string]: unknown }? = nil
+				for _, event in caseResult.trace :: { { [string]: unknown } } do
+					if event.kind == "action-accepted" and event.action == "Attack" then
+						attackAccepted = event
+					elseif event.kind == "action-accepted" and event.action == "Dash" then
+						dashAccepted = event
+					elseif event.kind == "damage-vetoed" then
+						veto = event
+					end
+				end
+				truthy(attackAccepted ~= nil, "dash case attack trace")
+				truthy(dashAccepted ~= nil, "dash case target-client trace")
+				truthy(veto ~= nil, "dash case iframe veto trace")
+				local attackEvent = attackAccepted :: { [string]: unknown }
+				local dashEvent = dashAccepted :: { [string]: unknown }
+				local vetoEvent = veto :: { [string]: unknown }
+				equal(dashEvent.tick, (attackEvent.tick :: number) + 4, "target dash at T+4")
+				equal(vetoEvent.tick, (attackEvent.tick :: number) + 11, "attack veto at T+11")
+			end
 		end
 		return {
 			caseResults = state.caseResults,
@@ -1121,6 +1143,46 @@ table.insert(tests, {
 			pendingUntilTick = accepted.hitTick,
 			resolvedTick = absoluteTick + 11,
 			decoderProductionIntegration = true,
+		}
+	end,
+})
+
+table.insert(tests, {
+	name = "two-client-dash-relative-ticks-veto-hit",
+	class = "failure",
+	run = function(_seed: number)
+		local attackTick = 600
+		local model = CombatModel.new({ seed = 41001, phase = "Phase2", initialTick = attackTick })
+		model.seedPlayer(101, Vector3.new(0, 0, 0), 0, 90)
+		model.seedPlayer(202, Vector3.new(0, 0, 4), math.pi, 90)
+		local attack = model.submit(101, {
+			sequence = 1,
+			action = "Attack",
+			state = "Begin",
+			clientTick = attackTick,
+			cameraYaw = 0,
+			rttMs = 100,
+		}, attackTick)
+		truthy(attack.ok, "client attack accepted at T")
+		model.step(attackTick + 4)
+		local dash = model.submit(202, {
+			sequence = 1,
+			action = "Dash",
+			state = "Begin",
+			clientTick = attackTick + 4,
+			cameraYaw = math.pi,
+			rttMs = 100,
+		}, attackTick + 4)
+		truthy(dash.ok, "target client dash accepted at T+4")
+		model.step(attackTick + 11)
+		local snapshot = model.snapshot()
+		equal(snapshot.players[202].healthUnits, 90, "T+11 hit vetoed inside iframe")
+		equal(snapshot.diagnostics.currentVetoes, 1, "one iframe veto")
+		return {
+			attackTick = attackTick,
+			dashTick = attackTick + 4,
+			hitTick = attackTick + 11,
+			iframeEndExclusive = attackTick + 12,
 		}
 	end,
 })
