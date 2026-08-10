@@ -6,6 +6,7 @@ local RunService = game:GetService("RunService")
 local Stats = game:GetService("Stats")
 local StudioTestService = game:GetService("StudioTestService")
 local PerformanceSampler = require(ReplicatedStorage.Shared.Combat.PerformanceSampler)
+local RoundConfig = require(ReplicatedStorage.Shared.Config.Round)
 
 local args = StudioTestService:GetTestArgs()
 if type(args) ~= "string" or string.sub(args, 1, 7) ~= "todo12:" then
@@ -71,6 +72,10 @@ local function sendSemanticIntent(
 	phase: unknown
 )
 	input:FireServer(command, state, intentSequence, clientTick, cameraYaw, phase)
+end
+
+local function semanticClientTick(): number
+	return math.floor(workspace:GetServerTimeNow() * RoundConfig.TicksPerSecond)
 end
 
 local function prepareNextFailure()
@@ -263,29 +268,43 @@ control.OnClientEvent:Connect(function(payload)
 		return
 	end
 	local caseName = payload.caseName
-	local serverTick = payload.serverTick
 	local phase = payload.phase
 	if caseName == "nan-yaw" then
 		sequence += 1
-		sendSemanticIntent("Attack", "Begin", sequence, serverTick, 0 / 0, phase)
+		sendSemanticIntent("Attack", "Begin", sequence, semanticClientTick(), 0 / 0, phase)
 	elseif caseName == "nan-vector" then
 		sequence += 1
-		sendSemanticIntent("Attack", "Begin", sequence, serverTick, Vector3.new(0 / 0, 0, 0), phase)
+		sendSemanticIntent(
+			"Attack",
+			"Begin",
+			sequence,
+			semanticClientTick(),
+			Vector3.new(0 / 0, 0, 0),
+			phase
+		)
 	elseif caseName == "attack-rate" then
 		sequence += 1
-		sendSemanticIntent("Attack", "Begin", sequence, serverTick, 0, phase)
+		sendSemanticIntent("Attack", "Begin", sequence, semanticClientTick(), 0, phase)
 		sequence += 1
-		sendSemanticIntent("Attack", "Begin", sequence, serverTick, 0, phase)
+		sendSemanticIntent("Attack", "Begin", sequence, semanticClientTick(), 0, phase)
 	elseif caseName == "replay" then
 		sequence += 1
-		sendSemanticIntent("Attack", "Begin", sequence, serverTick, 0, phase)
-		sendSemanticIntent("Attack", "Begin", sequence, serverTick, 0, phase)
+		local replayTick = semanticClientTick()
+		sendSemanticIntent("Attack", "Begin", sequence, replayTick, 0, phase)
+		sendSemanticIntent("Attack", "Begin", sequence, replayTick, 0, phase)
 	elseif caseName == "stale-timestamp" then
 		sequence += 1
-		sendSemanticIntent("Attack", "Begin", sequence, math.max(0, serverTick - 60), 0, phase)
+		sendSemanticIntent(
+			"Attack",
+			"Begin",
+			sequence,
+			math.max(0, semanticClientTick() - 60),
+			0,
+			phase
+		)
 	else
 		sequence += 1
-		sendSemanticIntent("Attack", "Begin", sequence, serverTick, 0, phase)
+		sendSemanticIntent("Attack", "Begin", sequence, semanticClientTick(), 0, phase)
 	end
 end)
 
@@ -317,7 +336,7 @@ start.OnClientEvent:Connect(function(payload)
 	if semanticMode == "happy" then
 		sequence += 1
 		local yaw = if semanticRole == 1 then 0 else math.pi
-		sendSemanticIntent("Attack", "Begin", sequence, payload.serverTick, yaw, "Phase2")
+		sendSemanticIntent("Attack", "Begin", sequence, semanticClientTick(), yaw, "Phase2")
 	elseif semanticMode == "failure" then
 		failureIndex = 0
 		prepareNextFailure()

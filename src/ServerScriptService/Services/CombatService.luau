@@ -86,6 +86,12 @@ type StudioProfile = {
 	caseBaselineHealth: { [number]: number },
 	pendingUntilTick: number?,
 	semanticDriverUserId: number?,
+	lastInputOutcome: string?,
+	lastInputReason: string?,
+	lastInputSequence: number?,
+	lastInputServerTick: number?,
+	lastInputClientTick: number?,
+	lastInputRewindTicks: number?,
 }
 type StudioSemanticBarrier = {
 	mode: string,
@@ -757,6 +763,12 @@ local function start()
 			}, nowTick)
 			else { ok = false, reason = "COMBAT_CHARACTER_UNAVAILABLE" }
 		if profileState ~= nil then
+			profileState.lastInputOutcome = if result.ok then "model-accepted" else "model-rejected"
+			profileState.lastInputReason = result.reason
+			profileState.lastInputSequence = intent.sequence
+			profileState.lastInputServerTick = nowTick
+			profileState.lastInputClientTick = intent.clientTick
+			profileState.lastInputRewindTicks = result.rewindTicks
 			if result.ok then
 				profileState.modelAccepted += 1
 			else
@@ -822,6 +834,12 @@ local function start()
 		publishResult(player, sequence, profile, inputResult, RoundService.getFixedTick())
 		local state = if type(profile) == "string" then runtime.studioProfiles[profile] else nil
 		if state ~= nil and state.currentCase ~= nil then
+			state.lastInputOutcome = "input-rejected"
+			state.lastInputReason = inputResult.reason
+			state.lastInputSequence = sequence
+			state.lastInputServerTick = RoundService.getFixedTick()
+			state.lastInputClientTick = if type(tuple[4]) == "number" then tuple[4] else nil
+			state.lastInputRewindTicks = nil
 			local caseName = state.currentCase
 			if
 				caseName == "nan-yaw"
@@ -873,6 +891,12 @@ local function start()
 				local caseName = FAILURE_CASES[index]
 				state.currentCase = caseName
 				state.caseStep = 0
+				state.lastInputOutcome = nil
+				state.lastInputReason = nil
+				state.lastInputSequence = nil
+				state.lastInputServerTick = nil
+				state.lastInputClientTick = nil
+				state.lastInputRewindTicks = nil
 				runtime.studioHistoricalLos = caseName ~= "wall-historical-los"
 				runtime.studioCurrentLos = caseName ~= "wall-current-los"
 				local phase: Phase = if caseName == "phase1-zero-damage" then "Phase1" else "Phase2"
@@ -1102,6 +1126,12 @@ local function beginStudioProfile(profile: string): boolean
 		caseBaselineHealth = {},
 		pendingUntilTick = nil,
 		semanticDriverUserId = nil,
+		lastInputOutcome = nil,
+		lastInputReason = nil,
+		lastInputSequence = nil,
+		lastInputServerTick = nil,
+		lastInputClientTick = nil,
+		lastInputRewindTicks = nil,
 	}
 	local args = exactTodo12Args()
 	local mode = if args == nil then "" else args[3]

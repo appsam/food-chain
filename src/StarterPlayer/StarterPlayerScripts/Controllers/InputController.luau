@@ -5,6 +5,7 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local UserInputService = game:GetService("UserInputService")
 
 local ActionMap = require(ReplicatedStorage.Shared.Input.ActionMap)
+local RoundConfig = require(ReplicatedStorage.Shared.Config.Round)
 local CameraController = require(script.Parent.CameraController)
 local InputInterpreter = require(ReplicatedStorage.Shared.Input.InputInterpreter)
 local JumpPolicy = require(ReplicatedStorage.Shared.Input.JumpPolicy)
@@ -51,7 +52,7 @@ local function cameraYaw(): number
 end
 
 local function clientTick(): number
-	return math.floor(workspace.DistributedGameTime * 1000)
+	return math.floor(workspace:GetServerTimeNow() * RoundConfig.TicksPerSecond)
 end
 
 local function physicalFor(input: InputObject): (string?, string?)

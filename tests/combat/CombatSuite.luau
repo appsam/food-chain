@@ -453,10 +453,23 @@ table.insert(tests, {
 				local currentCase = if state == nil then nil else state.currentCase
 				local caseCount = if state == nil then 0 else #state.caseResults
 				local invalidReason = if state == nil then nil else state.semanticInvalidReason
+				local inputOutcome = if state == nil then nil else state.lastInputOutcome
+				local inputReason = if state == nil then nil else state.lastInputReason
+				local inputSequence = if state == nil then nil else state.lastInputSequence
+				local inputServerTick = if state == nil then nil else state.lastInputServerTick
+				local inputClientTick = if state == nil then nil else state.lastInputClientTick
+				local inputRewindTicks = if state == nil then nil else state.lastInputRewindTicks
+				local pendingUntilTick = if state == nil then nil else state.pendingUntilTick
 				error(
 					`COMBAT_FAILURE_SEMANTIC_TIMEOUT:currentCase={tostring(currentCase)}:caseResults={caseCount}:invalidReason={tostring(
 						invalidReason
-					)}`
+					)}:lastInputOutcome={tostring(inputOutcome)}:lastInputReason={tostring(
+						inputReason
+					)}:lastInputSequence={tostring(inputSequence)}:lastInputServerTick={tostring(
+						inputServerTick
+					)}:lastInputClientTick={tostring(inputClientTick)}:lastInputRewindTicks={tostring(
+						inputRewindTicks
+					)}:pendingUntilTick={tostring(pendingUntilTick)}`
 				)
 			end
 			task.wait(0.05)
@@ -991,6 +1004,34 @@ table.insert(tests, {
 			"replay"
 		)
 		return model.snapshot().diagnostics
+	end,
+})
+
+table.insert(tests, {
+	name = "teleport-range-first-case-enters-pending-and-resolves",
+	class = "failure",
+	run = function(_seed: number)
+		local model = fixture()
+		model.seedPlayer(101, Vector3.new(0, 0, 0), 0, 90)
+		model.seedPlayer(202, Vector3.new(0, 0, 20), math.pi, 90)
+		local accepted = model.submit(101, {
+			sequence = 1,
+			action = "Attack",
+			state = "Begin",
+			clientTick = 600,
+			cameraYaw = 0,
+			rttMs = 100,
+		}, 600)
+		truthy(accepted.ok, "first case production intent accepted")
+		equal(accepted.hitTick, 611, "first case pending hit tick")
+		equal(accepted.rewindTicks, 6, "first case rewind allowance")
+		model.step(610)
+		equal(model.snapshot().players[202].healthUnits, 90, "no early mutation")
+		model.step(611)
+		local resolved = model.snapshot()
+		equal(resolved.players[202].healthUnits, 90, "teleport range resolves with zero damage")
+		equal(resolved.diagnostics.damagePackets, 0, "teleport range emits no damage packet")
+		return { acceptedTick = 600, pendingUntilTick = accepted.hitTick, resolvedTick = 611 }
 	end,
 })
 
