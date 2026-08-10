@@ -10,6 +10,9 @@ local Workspace = game:GetService("Workspace")
 
 local Gadgets = require(ReplicatedStorage.Shared.Config.Gadgets)
 local GadgetModel = require(ReplicatedStorage.Shared.Gadgets.GadgetModel)
+local InventoryModel = require(ReplicatedStorage.Shared.Inventory.InventoryModel)
+local ProfileStorePort = require(ReplicatedStorage.Shared.Ports.ProfileStore)
+local CraftingService = require(ServerScriptService.Services.CraftingService)
 local InventoryService = require(ServerScriptService.Services.InventoryService)
 local RoundService = require(script.Parent.RoundService)
 
@@ -39,6 +42,11 @@ type Summary = {
 	finalizedRefunds: number,
 	placedTriggersObserved: number,
 	zeroDamagePushes: number,
+	authoritativeSealBefore: string,
+	authoritativeSealAfter: string,
+	authoritativeTheftBefore: string,
+	authoritativeTheftAfter: string,
+	authoritativeCraftResult: string,
 }
 type UserDiagnostic = {
 	ready: number,
@@ -60,9 +68,21 @@ type LifecycleDiagnostic = {
 	resultRemoteFires: number,
 	terminalResultFires: number,
 }
+type ProfileBinding = { key: string, ownerToken: string }
+type ProfileStore = ProfileStorePort.ProfileStore
+type GadgetRawRef = InventoryModel.GadgetRawRef
+type GadgetTransferRef = InventoryModel.GadgetTransferRef
+type StartDependencies = {
+	profileStore: ProfileStore,
+	profileBinding: (Player) -> ProfileBinding,
+	failureHarness: ((number, number, string) -> (GadgetModel.Harness, ProfileStore, string))?,
+}
+type PreparedInventory =
+	{ kind: "SealCharm", actor: Player, target: nil, reference: GadgetRawRef }
+	| { kind: "ThiefGlove", actor: Player, target: Player, reference: GadgetTransferRef }
 type Runtime = {
 	model: GadgetModel.Harness,
-	store: any,
+	store: ProfileStore,
 	roundId: number,
 	remote: RemoteEvent,
 	result: RemoteEvent,
@@ -83,6 +103,8 @@ type Runtime = {
 	readyCount: number,
 	diagnostics: { [number]: UserDiagnostic },
 	lifecycle: LifecycleDiagnostic,
+	profileBinding: (Player) -> ProfileBinding,
+	failureHarness: ((number, number, string) -> (GadgetModel.Harness, ProfileStore, string))?,
 }
 
 local GadgetService = {}
@@ -133,78 +155,6 @@ local function ownedRemote(name: string): RemoteEvent
 	return remote
 end
 
-local function memoryStore()
-	local records: { [string]: any } = {}
-	local store = {}
-	function store:seed(key: string, token: string, stock: { [string]: number })
-		records[key] = {
-			revision = 1,
-			ownerToken = token,
-			profile = {
-				coins = 200,
-				namedStock = table.clone(stock),
-				lastCommittedEconomySeq = 0,
-				gadgetCooldowns = {},
-				pendingGadgetOps = {},
-				roundSettlements = {},
-			},
-		}
-	end
-	function store:read(key: string): any?
-		local value = records[key]
-		return if value then table.clone(value) else nil
-	end
-	function store:compareUpdate(request: any): any
-		local value = records[request.key]
-		if value == nil or value.revision ~= request.expectedRevision then
-			return { ok = false, reason = "CONFLICT" }
-		end
-		if value.ownerToken ~= request.ownerToken then
-			return { ok = false, reason = "OWNER_TOKEN_REJECTED" }
-		end
-		local profile = value.profile
-		if request.economySeq <= profile.lastCommittedEconomySeq then
-			return { ok = false, reason = "ECONOMY_SEQ_NON_MONOTONIC" }
-		end
-		for id, delta in request.stockDeltas do
-			local amount = (profile.namedStock[id] or 0) + delta
-			if amount < 0 then
-				return { ok = false, reason = "MUTATION_REJECTED" }
-			end
-			profile.namedStock[id] = amount
-		end
-		local mutation = request.gadgetMutation
-		if mutation ~= nil and mutation.kind == "reserve" then
-			local op = mutation.operation
-			profile.gadgetCooldowns[op.gadgetId] = op.cooldownAfter
-			profile.pendingGadgetOps[op.opId] = table.clone(op)
-		elseif mutation ~= nil then
-			local roundKey = tostring(mutation.roundId)
-			if mutation.kind == "finalizeRound" then
-				for _, op in profile.pendingGadgetOps do
-					if op.roundId == mutation.roundId and op.status == "PENDING" then
-						op.status = "FINALIZED"
-					end
-				end
-				profile.roundSettlements[roundKey] = "FINALIZED"
-			elseif profile.roundSettlements[roundKey] ~= "FINALIZED" then
-				for _, op in profile.pendingGadgetOps do
-					if op.roundId == mutation.roundId and op.status == "PENDING" then
-						profile.namedStock[op.gadgetId] += 1
-						profile.gadgetCooldowns[op.gadgetId] = op.cooldownBefore
-						op.status = "ABORT_REFUNDED"
-					end
-				end
-				profile.roundSettlements[roundKey] = "ABORT_REFUNDED"
-			end
-		end
-		profile.lastCommittedEconomySeq = request.economySeq
-		value.revision += 1
-		return { ok = true, snapshot = self:read(request.key) }
-	end
-	return store
-end
-
 local function roots(player: Player): (BasePart?, Humanoid?)
 	local character = player.Character
 	if character == nil then
@@ -237,6 +187,28 @@ local function vectorText(value: Vector3?): string
 		return "nil"
 	end
 	return string.format("%.2f,%.2f,%.2f", value.X, value.Y, value.Z)
+end
+
+local function inventoryIdentity(snapshot: any, itemId: string?): string
+	if snapshot == nil or itemId == nil then
+		return "missing"
+	end
+	for _, player in snapshot.players do
+		for _, slot in player.slots do
+			local item = slot.item
+			if item ~= nil and item.itemId == itemId then
+				return table.concat({
+					tostring(player.userId),
+					tostring(slot.slotId),
+					tostring(slot.version),
+					tostring(item.version),
+					item.state,
+					tostring(item.sealedUntil or 0),
+				}, ":")
+			end
+		end
+	end
+	return "missing"
 end
 
 local function userDiagnostic(runtime: Runtime, player: Player): UserDiagnostic
@@ -318,17 +290,116 @@ local function nearestTarget(player: Player, maximum: number): (Player?, string?
 	return best, nil
 end
 
-local function seedPlayer(runtime: Runtime, player: Player, equipped: string?)
-	local key = tostring(player.UserId)
-	local token = `session:{runtime.roundId}:{player.UserId}`
-	local stock = { SealCharm = 3, ThiefGlove = 3, DecoyOffering = 3, PushPlate = 3 }
-	runtime.store:seed(key, token, stock)
-	local raw = {
-		{ itemId = `P{player.UserId}-A` },
-		{ itemId = `P{player.UserId}-B` },
-		{ itemId = `P{player.UserId}-C` },
+local function inventoryKey(request: GadgetModel.ActivateRequest): string
+	return `{request.userId}:{request.economySeq}`
+end
+
+local function authoritativeInventoryPort(): GadgetModel.InventoryPort
+	local preparedByOperation: { [string]: PreparedInventory } = {}
+	return {
+		prepare = function(request: GadgetModel.ActivateRequest): GadgetModel.Result
+			local actor = Players:GetPlayerByUserId(request.userId)
+			if actor == nil then
+				return { ok = false, reason = "GADGET_INVENTORY_ACTOR_MISSING" }
+			end
+			local nowValue = request.nowTick / 60
+			if request.gadgetId == "SealCharm" then
+				local reference, failure = InventoryService.sealCandidateForGadget(actor, nowValue)
+				if reference == nil then
+					return { ok = false, reason = failure or "SEAL_TARGET_INVALID" }
+				end
+				preparedByOperation[inventoryKey(request)] = {
+					kind = "SealCharm",
+					actor = actor,
+					target = nil,
+					reference = reference,
+				}
+				return { ok = true, itemId = reference.itemId }
+			elseif request.gadgetId == "ThiefGlove" then
+				local targetId = request.targetUserId
+				local target = if targetId then Players:GetPlayerByUserId(targetId) else nil
+				if
+					target == nil
+					or (target:GetAttribute("FoodChainTheftImmuneUntilTick") or 0)
+						> request.nowTick
+				then
+					return { ok = false, reason = "THEFT_TARGET_INVALID" }
+				end
+				local reference, failure =
+					InventoryService.theftCandidateForGadget(actor, target, nowValue)
+				if reference == nil then
+					return { ok = false, reason = failure or "THEFT_TARGET_INVALID" }
+				end
+				preparedByOperation[inventoryKey(request)] = {
+					kind = "ThiefGlove",
+					actor = actor,
+					target = target,
+					reference = reference,
+				}
+				return {
+					ok = true,
+					itemId = reference.source.itemId,
+					targetUserId = target.UserId,
+				}
+			end
+			return { ok = true }
+		end,
+		commit = function(request: GadgetModel.ActivateRequest): GadgetModel.Result
+			local key = inventoryKey(request)
+			local prepared = preparedByOperation[key]
+			preparedByOperation[key] = nil
+			if prepared == nil or prepared.actor.Parent ~= Players then
+				return { ok = false, reason = "GADGET_INVENTORY_PREPARATION_STALE" }
+			end
+			if prepared.kind == "SealCharm" then
+				local cfg = config("SealCharm")
+				local result = InventoryService.sealRawForGadget(
+					prepared.actor,
+					prepared.reference,
+					request.nowTick / 60,
+					(request.nowTick + cfg.Values.protectionTicks) / 60
+				)
+				return {
+					ok = result.ok,
+					reason = result.reason,
+					itemId = result.itemId,
+				}
+			end
+			local target = prepared.target
+			if target == nil or target.Parent ~= Players then
+				return { ok = false, reason = "THEFT_TARGET_INVALID" }
+			end
+			local result = InventoryService.transferRawForGadget(
+				prepared.actor,
+				target,
+				prepared.reference,
+				request.nowTick / 60
+			)
+			if result.ok then
+				local cfg = config("ThiefGlove")
+				target:SetAttribute(
+					"FoodChainTheftImmuneUntilTick",
+					request.nowTick + cfg.Values.victimImmunityTicks
+				)
+			end
+			return {
+				ok = result.ok,
+				reason = result.reason,
+				itemId = result.itemId,
+				targetUserId = target.UserId,
+			}
+		end,
 	}
-	runtime.model.seedPlayer(player.UserId, key, token, equipped or "VineSnare", raw)
+end
+
+local function seedPlayer(runtime: Runtime, player: Player, equipped: string?)
+	local binding = runtime.profileBinding(player)
+	runtime.model.seedPlayer(
+		player.UserId,
+		binding.key,
+		binding.ownerToken,
+		equipped or "VineSnare"
+	)
 end
 
 local function prepareStudioWorld(runtime: Runtime): boolean
@@ -364,6 +435,7 @@ local function prepareStudioWorld(runtime: Runtime): boolean
 		diagnostic.expectedIntents = if index == 1 then 2 else 1
 		diagnostic.rootPosition = vectorText(root.Position)
 	end
+	InventoryService.prepareGadgetStudioInventoryForTests(players)
 	runtime.model.setPhase("Phase1Main", math.floor(Workspace:GetServerTimeNow() * 60))
 	runtime.studioPrepared = true
 	return true
@@ -541,24 +613,12 @@ local function applyWorldEffect(
 	elseif gadgetId == "SealCharm" then
 		actor:SetAttribute("FoodChainSealedItemId", result.itemId)
 		actor:SetAttribute("FoodChainSealUntilTick", request.nowTick + cfg.Values.protectionTicks)
-		InventoryService.sealRawForGadget(
-			actor,
-			result.itemId :: string,
-			request.nowTick / 60,
-			(request.nowTick + cfg.Values.protectionTicks) / 60
-		)
 	elseif gadgetId == "ThiefGlove" and target ~= nil then
 		target:SetAttribute(
 			"FoodChainTheftImmuneUntilTick",
 			request.nowTick + cfg.Values.victimImmunityTicks
 		)
 		actor:SetAttribute("FoodChainStolenItemId", result.itemId)
-		InventoryService.transferRawForGadget(
-			actor,
-			target,
-			result.itemId :: string,
-			request.nowTick / 60
-		)
 	else
 		return false
 	end
@@ -623,9 +683,18 @@ local function activate(
 		userDiagnostic(runtime, player).targetPosition =
 			vectorText((target :: Player).Character:GetPivot().Position)
 	elseif gadgetId == "SealCharm" then
-		request.selectedItemId = `P{player.UserId}-A`
+		request.selectedItemId = nil
 	end
+	local inventoryBefore = InventoryService.getGadgetSnapshot()
 	local result = runtime.model.activate(request)
+	local inventoryAfter = InventoryService.getGadgetSnapshot()
+	if gadgetId == "SealCharm" and result.itemId ~= nil then
+		runtime.summary.authoritativeSealBefore = inventoryIdentity(inventoryBefore, result.itemId)
+		runtime.summary.authoritativeSealAfter = inventoryIdentity(inventoryAfter, result.itemId)
+	elseif gadgetId == "ThiefGlove" and result.itemId ~= nil then
+		runtime.summary.authoritativeTheftBefore = inventoryIdentity(inventoryBefore, result.itemId)
+		runtime.summary.authoritativeTheftAfter = inventoryIdentity(inventoryAfter, result.itemId)
+	end
 	if
 		result.ok and applyWorldEffect(runtime, player, gadgetId, request, result, position, target)
 	then
@@ -654,6 +723,90 @@ local function terminalResult(runtime: Runtime, player: Player, result: GadgetMo
 	runtime.lifecycle.terminalResultFires += 1
 	userDiagnostic(runtime, player).result += 1
 	player:SetAttribute("Todo11GadgetResult", "OK")
+end
+
+local function demonstrateAuthoritativeCraft(): string
+	local inventory = InventoryService.getGadgetSnapshot()
+	local crafting = CraftingService.getActiveHarness()
+	if inventory == nil or crafting == nil then
+		return "CRAFT_BOUNDARY_UNAVAILABLE"
+	end
+	local thief: Player? = nil
+	local stolenItemId: string? = nil
+	for _, player in sortedPlayers() do
+		local value = player:GetAttribute("FoodChainStolenItemId")
+		if type(value) == "string" then
+			thief = player
+			stolenItemId = value
+			break
+		end
+	end
+	if thief == nil or stolenItemId == nil then
+		return "CRAFT_STOLEN_ITEM_MISSING"
+	end
+	local stolenSlot: any = nil
+	local fangSlot: any = nil
+	for _, player in inventory.players do
+		if player.userId == thief.UserId then
+			for _, slot in player.slots do
+				if slot.item ~= nil and slot.item.itemId == stolenItemId then
+					stolenSlot = slot
+				elseif slot.item ~= nil and slot.item.ingredientId == "Fang" then
+					fangSlot = slot
+				end
+			end
+		end
+	end
+	if stolenSlot == nil or fangSlot == nil then
+		return "CRAFT_INPUT_IDENTITY_MISSING"
+	end
+	local roster: { number } = {}
+	for _, player in sortedPlayers() do
+		table.insert(roster, player.UserId)
+	end
+	local startedAt = Workspace:GetServerTimeNow()
+	local begun = crafting.beginRound(11011, roster, startedAt)
+	local phased = crafting.setPhase("Phase1Main", 0)
+	if not begun.ok or not phased.ok then
+		return `CRAFT_SETUP_FAILED:{tostring(begun.reason)}:{tostring(phased.reason)}`
+	end
+	local started = crafting.start({
+		userId = thief.UserId,
+		roundId = 11011,
+		faceId = 1,
+		recipeId = "Predator",
+		slotA = stolenSlot.slotId,
+		slotB = fangSlot.slotId,
+		slotAVersion = stolenSlot.version,
+		slotBVersion = fangSlot.version,
+		sequence = 1,
+		nonce = `todo11-authoritative-craft:{thief.UserId}`,
+		localTick = 100,
+		inRange = true,
+	})
+	if not started.ok then
+		return `CRAFT_START_FAILED:{tostring(started.reason)}`
+	end
+	crafting.step(250)
+	local after = InventoryService.getGadgetSnapshot()
+	if after == nil then
+		return "CRAFT_AFTER_SNAPSHOT_MISSING"
+	end
+	for _, player in after.players do
+		if player.userId == thief.UserId then
+			if player.active[1] ~= "Predator" then
+				return `CRAFT_ACTIVE_MISMATCH:{tostring(player.active[1])}`
+			end
+			if
+				inventoryIdentity(after, stolenItemId) ~= "missing"
+				or inventoryIdentity(after, fangSlot.item.itemId) ~= "missing"
+			then
+				return "CRAFT_INPUT_NOT_CONSUMED"
+			end
+			return `OK:{thief.UserId}:{stolenItemId}:{fangSlot.item.itemId}:Predator`
+		end
+	end
+	return "CRAFT_PLAYER_MISSING"
 end
 
 local function runHappy(runtime: Runtime, player: Player): GadgetModel.Result
@@ -702,6 +855,7 @@ local function runHappy(runtime: Runtime, player: Player): GadgetModel.Result
 		if finalize.ok then
 			runtime.summary.premiumFinalized = runtime.summary.premiumReserved
 		end
+		runtime.summary.authoritativeCraftResult = demonstrateAuthoritativeCraft()
 	end
 	return result
 end
@@ -719,6 +873,8 @@ local FAILURE_CLASSES = {
 	"range",
 	"los",
 	"push_route",
+	"inventory_seal_reject",
+	"inventory_transfer_reject",
 	"transition",
 }
 
@@ -734,12 +890,51 @@ local function runFailure(runtime: Runtime, player: Player, raw: unknown): Gadge
 	if className == nil then
 		return { ok = false, reason = "STUDIO_FAILURE_INTENT_COMPLETE" }
 	end
-	local store = memoryStore()
-	local model = GadgetModel.new(store, 700 + slot)
-	local key = tostring(player.UserId)
-	local token = `failure:{slot}:{player.UserId}`
-	store:seed(key, token, { SealCharm = 2, PushPlate = 2 })
-	model.seedPlayer(player.UserId, key, token, "SealCharm", { { itemId = "raw-a" } })
+	local result: GadgetModel.Result
+	if className == "inventory_seal_reject" or className == "inventory_transfer_reject" then
+		local gadgetId = if className == "inventory_seal_reject" then "SealCharm" else "ThiefGlove"
+		local binding = runtime.profileBinding(player)
+		local beforeProfile = runtime.store:read(binding.key)
+		seedPlayer(runtime, player, gadgetId)
+		InventoryService.rejectNextGadgetMutationForStudioTests(
+			if gadgetId == "SealCharm" then "seal" else "transfer",
+			if gadgetId == "SealCharm"
+				then "INVENTORY_FORCED_SEAL_REJECTION"
+				else "INVENTORY_FORCED_TRANSFER_REJECTION"
+		)
+		result = activate(runtime, player, gadgetId, count, nil)
+		local afterProfile = runtime.store:read(binding.key)
+		local opId = `{player.UserId}:{runtime.roundId}:{count}`
+		local op = if afterProfile then afterProfile.profile.pendingGadgetOps[opId] else nil
+		if
+			result.ok
+			or beforeProfile == nil
+			or afterProfile == nil
+			or afterProfile.profile.namedStock[gadgetId] ~= beforeProfile.profile.namedStock[gadgetId]
+			or (afterProfile.profile.gadgetCooldowns[gadgetId] or 0) ~= (beforeProfile.profile.gadgetCooldowns[gadgetId] or 0)
+			or op == nil
+			or op.status ~= "ABORT_REFUNDED"
+		then
+			runtime.summary.unauthorizedMutations += 1
+		end
+		runtime.summary.abortRefunds += 1
+		runtime.summary.failureClassesObserved += 1
+		table.insert(runtime.trace, {
+			userId = player.UserId,
+			stage = `failure:{className}`,
+			gadgetId = gadgetId,
+			sequence = count,
+			ok = result.ok,
+			reason = result.reason or "OK",
+			opId = result.opId,
+			effectId = result.effectId,
+		})
+		return result
+	end
+	if runtime.failureHarness == nil then
+		return { ok = false, reason = "GADGET_FAILURE_HARNESS_NOT_INJECTED" }
+	end
+	local model, store, key = runtime.failureHarness(700 + slot, player.UserId, "SealCharm")
 	local request = {
 		userId = player.UserId,
 		gadgetId = "SealCharm",
@@ -747,7 +942,6 @@ local function runFailure(runtime: Runtime, player: Player, raw: unknown): Gadge
 		nowTick = 100,
 		selectedItemId = "raw-a",
 	}
-	local result: GadgetModel.Result
 	if
 		className == "before_reserve"
 		or className == "after_reserve"
@@ -886,13 +1080,20 @@ local function decode(raw: unknown): (number?, string?)
 	return seq, nil
 end
 
-local function start()
+local function start(dependencies: StartDependencies)
 	if active ~= nil then
 		return
 	end
-	local store = memoryStore()
+	if
+		dependencies == nil
+		or dependencies.profileStore == nil
+		or type(dependencies.profileBinding) ~= "function"
+	then
+		error("GADGET_PROFILE_STORE_INJECTION_REQUIRED")
+	end
+	local store = dependencies.profileStore
 	local runtime: Runtime = {
-		model = GadgetModel.new(store, 1),
+		model = GadgetModel.new(store, 1, authoritativeInventoryPort()),
 		store = store,
 		roundId = 1,
 		remote = ownedRemote(REQUEST_REMOTE),
@@ -923,6 +1124,11 @@ local function start()
 			finalizedRefunds = 0,
 			placedTriggersObserved = 0,
 			zeroDamagePushes = 0,
+			authoritativeSealBefore = "missing",
+			authoritativeSealAfter = "missing",
+			authoritativeTheftBefore = "missing",
+			authoritativeTheftAfter = "missing",
+			authoritativeCraftResult = "pending",
 		},
 		studioCounts = {},
 		studioPrepared = false,
@@ -936,6 +1142,8 @@ local function start()
 			resultRemoteFires = 0,
 			terminalResultFires = 0,
 		},
+		profileBinding = dependencies.profileBinding,
+		failureHarness = dependencies.failureHarness,
 	}
 	active = runtime
 	for _, player in Players:GetPlayers() do

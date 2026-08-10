@@ -1,6 +1,8 @@
 --!strict
 
 local ServerScriptService = game:GetService("ServerScriptService")
+local HttpService = game:GetService("HttpService")
+local RunService = game:GetService("RunService")
 
 type WorldBuilder = { rebuild: () -> Instance }
 type InputService = { start: () -> RemoteEvent }
@@ -8,7 +10,41 @@ type RoundService = { start: () -> () }
 type SpawnService = { start: () -> () }
 type InventoryService = { start: () -> () }
 type CraftingService = { start: () -> () }
-type GadgetService = { start: () -> () }
+type ProfileBinding = { key: string, ownerToken: string }
+type GadgetOperation = {
+	opId: string,
+	roundId: number,
+	economySeq: number,
+	gadgetId: string,
+	stockBefore: number,
+	cooldownBefore: number,
+	cooldownAfter: number,
+	status: string,
+}
+type ProfileData = {
+	coins: number,
+	namedStock: { [string]: number },
+	lastCommittedEconomySeq: number,
+	gadgetCooldowns: { [string]: number },
+	pendingGadgetOps: { [string]: GadgetOperation },
+	roundSettlements: { [string]: string },
+}
+type ProfileStore = {
+	seed: (self: ProfileStore, string, string, ProfileData) -> (),
+	read: (self: ProfileStore, string) -> unknown,
+	compareUpdate: (self: ProfileStore, unknown) -> unknown,
+}
+type GadgetHarness = { seedPlayer: (number, string, string, string) -> () }
+type VirtualInventory = {
+	port: unknown,
+	seed: (number, { { itemId: string } }) -> (),
+}
+type GadgetDependencies = {
+	profileStore: ProfileStore,
+	profileBinding: (Player) -> ProfileBinding,
+	failureHarness: (number, number, string) -> (GadgetHarness, ProfileStore, string),
+}
+type GadgetService = { start: (GadgetDependencies) -> () }
 
 local startupOrder: { string } = {
 	"Services",
@@ -18,6 +54,65 @@ local startupOrder: { string } = {
 	"Crafting",
 	"Gadgets",
 }
+
+local function studioGadgetDependencies(): GadgetDependencies
+	if not RunService:IsStudio() then
+		error("GADGET_PROFILE_STORE_NOT_CONFIGURED")
+	end
+	local support = ServerScriptService:WaitForChild("Tests"):WaitForChild("Support")
+	local VirtualProfileStore = require(support:WaitForChild("VirtualProfileStore"))
+	local VirtualGadgetInventory = require(support:WaitForChild("VirtualGadgetInventory"))
+	local GadgetModel = require(game:GetService("ReplicatedStorage").Shared.Gadgets.GadgetModel)
+	local store = VirtualProfileStore.new()
+	local bindings: { [number]: ProfileBinding } = {}
+	local function profileBinding(player: Player): ProfileBinding
+		local existing = bindings[player.UserId]
+		if existing ~= nil then
+			return existing
+		end
+		local binding = {
+			key = `player:{player.UserId}`,
+			ownerToken = HttpService:GenerateGUID(false),
+		}
+		store:seed(binding.key, binding.ownerToken, {
+			coins = 200,
+			namedStock = { SealCharm = 3, ThiefGlove = 3, DecoyOffering = 3, PushPlate = 3 },
+			lastCommittedEconomySeq = 0,
+			gadgetCooldowns = {},
+			pendingGadgetOps = {},
+			roundSettlements = {},
+		})
+		bindings[player.UserId] = binding
+		return binding
+	end
+	local function failureHarness(
+		roundId: number,
+		userId: number,
+		gadgetId: string
+	): (GadgetHarness, ProfileStore, string)
+		local fixtureStore = VirtualProfileStore.new()
+		local key = `failure:{roundId}:{userId}`
+		local token = HttpService:GenerateGUID(false)
+		fixtureStore:seed(key, token, {
+			coins = 200,
+			namedStock = { SealCharm = 2, ThiefGlove = 2, DecoyOffering = 2, PushPlate = 2 },
+			lastCommittedEconomySeq = 0,
+			gadgetCooldowns = {},
+			pendingGadgetOps = {},
+			roundSettlements = {},
+		})
+		local inventory: VirtualInventory = VirtualGadgetInventory.new()
+		inventory.seed(userId, { { itemId = "raw-a" }, { itemId = "raw-b" }, { itemId = "raw-c" } })
+		local model = GadgetModel.new(fixtureStore, roundId, inventory.port)
+		model.seedPlayer(userId, key, token, gadgetId)
+		return model, fixtureStore, key
+	end
+	return {
+		profileStore = store,
+		profileBinding = profileBinding,
+		failureHarness = failureHarness,
+	}
+end
 
 local function startBoundary(boundary: string): ()
 	if boundary == "Services" then
@@ -102,7 +197,7 @@ local function startBoundary(boundary: string): ()
 			error("GADGET_SERVICE_EXPORT_INVALID")
 		end
 		local service: GadgetService = loaded
-		service.start()
+		service.start(studioGadgetDependencies())
 	end
 end
 

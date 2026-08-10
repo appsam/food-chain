@@ -16,6 +16,20 @@ export type RawItem = {
 	version: number,
 	sealedUntil: number?,
 }
+export type GadgetRawRef = {
+	userId: number,
+	slotId: number,
+	slotVersion: number,
+	itemId: string,
+	itemVersion: number,
+	state: "Bag" | "ReservedForCraft",
+	sealedUntil: number?,
+}
+export type GadgetTransferRef = {
+	source: GadgetRawRef,
+	destinationSlotId: number,
+	destinationSlotVersion: number,
+}
 export type SlotView = {
 	slotId: number,
 	version: number,
@@ -122,8 +136,8 @@ export type Harness = {
 	consumeCraft: (CraftReservation, RecipeId, string, number) -> Result,
 	choosePending: (number, "Active1" | "Active2" | "New", string, number) -> Result,
 	setGadgetBoundary: (number, string?, number) -> Result,
-	sealRawForGadget: (number, string, number, number) -> Result,
-	transferRawForGadget: (number, number, string, number) -> Result,
+	sealRawForGadget: (number, GadgetRawRef, number, number) -> Result,
+	transferRawForGadget: (number, number, GadgetTransferRef, number) -> Result,
 	setUtilityBoundary: (number, string?) -> Result,
 	step: (number) -> Result,
 	disconnect: (number, number) -> Result,
@@ -982,7 +996,7 @@ function InventoryModel.new(): Harness
 
 	local function sealRawForGadget(
 		userId: number,
-		itemId: string,
+		reference: GadgetRawRef,
 		now: number,
 		sealedUntil: number
 	): Result
@@ -995,16 +1009,27 @@ function InventoryModel.new(): Harness
 		then
 			return { ok = false, reason = "GADGET_INVENTORY_UNAVAILABLE" }
 		end
+		if reference.userId ~= userId then
+			return { ok = false, reason = "SEAL_TARGET_INVALID" }
+		end
 		for _, slot in player.slots do
 			local item = slot.item
-			if item ~= nil and item.itemId == itemId then
-				if item.state ~= "Bag" or (item.sealedUntil or 0) > now then
+			if slot.slotId == reference.slotId then
+				if
+					item == nil
+					or item.itemId ~= reference.itemId
+					or slot.version ~= reference.slotVersion
+					or item.version ~= reference.itemVersion
+					or item.state ~= "Bag"
+					or reference.state ~= "Bag"
+					or (item.sealedUntil or 0) > now
+				then
 					return { ok = false, reason = "SEAL_TARGET_INVALID" }
 				end
 				item.sealedUntil = sealedUntil
 				item.version += 1
 				slot.version += 1
-				return { ok = true, reason = "GADGET_ITEM_SEALED", itemId = itemId }
+				return { ok = true, reason = "GADGET_ITEM_SEALED", itemId = item.itemId }
 			end
 		end
 		return { ok = false, reason = "SEAL_TARGET_INVALID" }
@@ -1013,7 +1038,7 @@ function InventoryModel.new(): Harness
 	local function transferRawForGadget(
 		actorUserId: number,
 		targetUserId: number,
-		itemId: string,
+		reference: GadgetTransferRef,
 		now: number
 	): Result
 		local actor = playerFor(actorUserId)
@@ -1026,7 +1051,7 @@ function InventoryModel.new(): Harness
 		for _, slot in target.slots do
 			if slot.item ~= nil then
 				targetCount += 1
-				if slot.item.itemId == itemId then
+				if slot.slotId == reference.source.slotId then
 					sourceSlot = slot
 				end
 			end
@@ -1034,11 +1059,18 @@ function InventoryModel.new(): Harness
 		local destinationSlotId = firstEmpty(actor)
 		local item = if sourceSlot then sourceSlot.item else nil
 		if
-			targetCount < 3
-			or destinationSlotId == nil
+			reference.source.userId ~= targetUserId
+			or targetCount < 3
+			or destinationSlotId ~= reference.destinationSlotId
 			or item == nil
+			or item.itemId ~= reference.source.itemId
+			or (sourceSlot :: SlotView).version ~= reference.source.slotVersion
+			or item.version ~= reference.source.itemVersion
 			or item.state ~= "Bag"
+			or reference.source.state ~= "Bag"
 			or (item.sealedUntil or 0) > now
+			or actor.slots[reference.destinationSlotId].version
+				~= reference.destinationSlotVersion
 		then
 			return { ok = false, reason = "THEFT_TARGET_INVALID" }
 		end
@@ -1048,7 +1080,7 @@ function InventoryModel.new(): Harness
 		destination.item = item
 		destination.version += 1
 		item.version += 1
-		return { ok = true, reason = "GADGET_ITEM_STOLEN", itemId = itemId }
+		return { ok = true, reason = "GADGET_ITEM_STOLEN", itemId = item.itemId }
 	end
 
 	local function snapshot(): Snapshot

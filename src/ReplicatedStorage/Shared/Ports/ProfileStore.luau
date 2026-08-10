@@ -39,6 +39,7 @@ export type UpdateRequest = {
 
 export type GadgetMutation =
 	{ kind: "reserve", operation: GadgetOperation }
+	| { kind: "abortOperation", opId: string }
 	| { kind: "finalizeRound", roundId: number }
 	| { kind: "reconcileAbort", roundId: number }
 

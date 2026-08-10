@@ -6,6 +6,7 @@ local Players = game:GetService("Players")
 local HttpService = game:GetService("HttpService")
 local GadgetModel = require(ReplicatedStorage.Shared.Gadgets.GadgetModel)
 local VirtualProfileStore = require(ServerScriptService.Tests.Support.VirtualProfileStore)
+local VirtualGadgetInventory = require(ServerScriptService.Tests.Support.VirtualGadgetInventory)
 local GadgetService = require(ServerScriptService.Services.GadgetService)
 
 local function expect(value: boolean, message: string)
@@ -23,26 +24,17 @@ local function profile(stockId: string, stock: number): any
 		roundSettlements = {},
 	}
 end
-local function seed(stockId: string, stock: number): (any, any)
+local function seed(stockId: string, stock: number): (any, any, any)
 	local store = VirtualProfileStore.new()
+	local inventory = VirtualGadgetInventory.new()
 	store:seed("p1", "token-1", profile(stockId, stock))
 	store:seed("p2", "token-2", profile(stockId, stock))
-	local model = GadgetModel.new(store, 41)
-	model.seedPlayer(
-		1,
-		"p1",
-		"token-1",
-		stockId,
-		{ { itemId = "a" }, { itemId = "b" }, { itemId = "c" } }
-	)
-	model.seedPlayer(
-		2,
-		"p2",
-		"token-2",
-		stockId,
-		{ { itemId = "d" }, { itemId = "e", sealedUntil = 9999 }, { itemId = "f" } }
-	)
-	return store, model
+	inventory.seed(1, { { itemId = "a" }, { itemId = "b" }, { itemId = "c" } })
+	inventory.seed(2, { { itemId = "d" }, { itemId = "e", sealedUntil = 9999 }, { itemId = "f" } })
+	local model = GadgetModel.new(store, 41, inventory.port)
+	model.seedPlayer(1, "p1", "token-1", stockId)
+	model.seedPlayer(2, "p2", "token-2", stockId)
+	return store, model, inventory
 end
 
 local function studioDiagnosticError(expectedMode: string, code: string): never
@@ -156,10 +148,34 @@ local function studioBoundaryObservable(expectedMode: string): any
 					summary.zeroDamagePushes == 1,
 					"TODO11_ZERO_DAMAGE_PUSH_COUNT"
 				)
+				local authoritativeSealBefore = summary.authoritativeSealBefore
+				local authoritativeSealAfter = summary.authoritativeSealAfter
+				local authoritativeTheftBefore = summary.authoritativeTheftBefore
+				local authoritativeTheftAfter = summary.authoritativeTheftAfter
+				local authoritativeCraftResult = summary.authoritativeCraftResult
+				studioExpect(
+					expectedMode,
+					authoritativeSealBefore ~= "missing"
+						and authoritativeSealAfter ~= "missing"
+						and authoritativeSealBefore ~= authoritativeSealAfter,
+					"TODO11_AUTHORITATIVE_SEAL_IDENTITY"
+				)
+				studioExpect(
+					expectedMode,
+					authoritativeTheftBefore ~= "missing"
+						and authoritativeTheftAfter ~= "missing"
+						and authoritativeTheftBefore ~= authoritativeTheftAfter,
+					"TODO11_AUTHORITATIVE_THEFT_IDENTITY"
+				)
+				studioExpect(
+					expectedMode,
+					string.sub(authoritativeCraftResult, 1, 3) == "OK:",
+					"TODO11_AUTHORITATIVE_CRAFT_RESULT"
+				)
 			else
 				studioExpect(
 					expectedMode,
-					summary.failureClassesObserved >= 13,
+					summary.failureClassesObserved >= 15,
 					"TODO11_FAILURE_CLASS_COUNT"
 				)
 				studioExpect(
@@ -196,6 +212,16 @@ local function studioBoundaryObservable(expectedMode: string): any
 					expectedMode,
 					reasons.GADGET_PHASE_LOCKED == true,
 					"TODO11_TRANSITION_REJECTION"
+				)
+				studioExpect(
+					expectedMode,
+					reasons.INVENTORY_FORCED_SEAL_REJECTION == true,
+					"TODO11_FORCED_SEAL_REJECTION"
+				)
+				studioExpect(
+					expectedMode,
+					reasons.INVENTORY_FORCED_TRANSFER_REJECTION == true,
+					"TODO11_FORCED_TRANSFER_REJECTION"
 				)
 			end
 			return {
@@ -332,6 +358,69 @@ table.insert(tests, {
 		})
 		expect(retry.ok and model.snapshot().effectCount == 1, "retry emits cached operation once")
 		return { beforeStock = 3, afterStock = 2, effects = 1 }
+	end,
+})
+table.insert(tests, {
+	name = "authoritative-inventory-rejection-refunds-once",
+	class = "failure",
+	run = function(_seed: number)
+		local sealStore, sealModel, sealInventory = seed("SealCharm", 3)
+		sealInventory.rejectNext("SealCharm", "INVENTORY_FORCED_SEAL_REJECTION")
+		local seal = sealModel.activate({
+			userId = 1,
+			gadgetId = "SealCharm",
+			economySeq = 1,
+			nowTick = 100,
+			selectedItemId = "a",
+		})
+		local sealReplay = sealModel.activate({
+			userId = 1,
+			gadgetId = "SealCharm",
+			economySeq = 1,
+			nowTick = 100,
+			selectedItemId = "a",
+		})
+		local sealProfile = sealStore:read("p1").profile
+		expect(
+			not seal.ok and seal.reason == "INVENTORY_FORCED_SEAL_REJECTION",
+			"seal failure propagated"
+		)
+		expect(not sealReplay.ok and sealReplay.replay == true, "seal failure cached")
+		expect(sealProfile.namedStock.SealCharm == 3, "seal stock refunded once")
+		expect(sealProfile.gadgetCooldowns.SealCharm == 0, "seal cooldown restored")
+		expect(sealProfile.pendingGadgetOps["1:41:1"].status == "ABORT_REFUNDED", "seal op aborted")
+		expect(sealModel.snapshot().effectCount == 0, "seal effect not counted")
+		expect(sealModel.snapshot().players[1].globalLockUntil == 0, "seal global lock not applied")
+
+		local theftStore, theftModel, theftInventory = seed("ThiefGlove", 3)
+		theftInventory.rejectNext("ThiefGlove", "INVENTORY_FORCED_TRANSFER_REJECTION")
+		local theft = theftModel.activate({
+			userId = 1,
+			gadgetId = "ThiefGlove",
+			economySeq = 1,
+			nowTick = 100,
+			targetUserId = 2,
+		})
+		local theftProfile = theftStore:read("p1").profile
+		expect(
+			not theft.ok and theft.reason == "INVENTORY_FORCED_TRANSFER_REJECTION",
+			"transfer failure propagated"
+		)
+		expect(theftProfile.namedStock.ThiefGlove == 3, "theft stock refunded once")
+		expect(theftProfile.gadgetCooldowns.ThiefGlove == 0, "theft cooldown restored")
+		expect(
+			theftProfile.pendingGadgetOps["1:41:1"].status == "ABORT_REFUNDED",
+			"theft op aborted"
+		)
+		expect(theftModel.snapshot().effectCount == 0, "theft effect not counted")
+		expect((theftInventory.snapshot().immunity[2] or 0) == 0, "theft immunity not applied")
+		return {
+			sealReason = seal.reason,
+			theftReason = theft.reason,
+			sealStock = 3,
+			theftStock = 3,
+			refundedExactlyOnce = true,
+		}
 	end,
 })
 table.insert(tests, {
@@ -500,7 +589,7 @@ table.insert(tests, {
 	name = "theft-counters-caps-and-shared-placement",
 	class = "happy",
 	run = function(_seed: number)
-		local _, theft = seed("ThiefGlove", 2)
+		local _, theft, theftInventory = seed("ThiefGlove", 2)
 		local stolen = theft.activate({
 			userId = 1,
 			gadgetId = "ThiefGlove",
@@ -509,8 +598,7 @@ table.insert(tests, {
 			targetUserId = 2,
 		})
 		expect(stolen.ok and stolen.itemId == "d", "server sorted eligible target item")
-		local victim = theft.snapshot().players[2]
-		expect(victim.theftImmuneUntil == 1810, "30 second immunity")
+		expect(theftInventory.snapshot().immunity[2] == 1810, "30 second immunity")
 		local store = VirtualProfileStore.new()
 		store:seed("p", "t", profile("VineSnare", 0))
 		local placed = GadgetModel.new(store, 41)

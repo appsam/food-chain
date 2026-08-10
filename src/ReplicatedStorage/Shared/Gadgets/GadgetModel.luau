@@ -2,9 +2,9 @@
 
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local Gadgets = require(ReplicatedStorage.Shared.Config.Gadgets)
+local ProfileStorePort = require(ReplicatedStorage.Shared.Ports.ProfileStore)
 
-type ProfileStore = any
-type RawItem = { itemId: string, sealedUntil: number?, reserved: boolean? }
+type ProfileStore = ProfileStorePort.ProfileStore
 type PlayerState = {
 	userId: number,
 	profileKey: string,
@@ -12,8 +12,6 @@ type PlayerState = {
 	equipped: string,
 	globalLockUntil: number,
 	freeCooldowns: { [string]: number },
-	rawItems: { RawItem },
-	theftImmuneUntil: number,
 	placed: string?,
 	effects: { [string]: number },
 }
@@ -38,8 +36,12 @@ export type Result = {
 	itemId: string?,
 	replay: boolean?,
 }
+export type InventoryPort = {
+	prepare: (ActivateRequest) -> Result,
+	commit: (ActivateRequest) -> Result,
+}
 export type Harness = {
-	seedPlayer: (number, string, string, string, { RawItem }?) -> (),
+	seedPlayer: (number, string, string, string) -> (),
 	setPhase: (string, number) -> (),
 	activate: (ActivateRequest) -> Result,
 	finalizeRound: (number, number, boolean) -> Result,
@@ -63,26 +65,12 @@ end
 local function finiteWhole(n: number): boolean
 	return n == n and n ~= math.huge and n ~= -math.huge and n % 1 == 0
 end
-local function cloneRaw(items: { RawItem }): { RawItem }
-	local out = {} :: { RawItem }
-	for _, item in items do
-		table.insert(out, table.clone(item))
-	end
-	return out
-end
-
-function Model.new(store: ProfileStore, roundId: number): Harness
+function Model.new(store: ProfileStore, roundId: number, inventoryPort: InventoryPort?): Harness
 	local phase = "Phase1Main"
 	local players: { [number]: PlayerState } = {}
 	local emitted: { [string]: Result } = {}
 	local effectCount = 0
-	local function seedPlayer(
-		userId: number,
-		key: string,
-		token: string,
-		equipped: string,
-		raw: { RawItem }?
-	)
+	local function seedPlayer(userId: number, key: string, token: string, equipped: string)
 		players[userId] = {
 			userId = userId,
 			profileKey = key,
@@ -90,8 +78,6 @@ function Model.new(store: ProfileStore, roundId: number): Harness
 			equipped = equipped,
 			globalLockUntil = 0,
 			freeCooldowns = {},
-			rawItems = cloneRaw(raw or {}),
-			theftImmuneUntil = 0,
 			placed = nil,
 			effects = {},
 		}
@@ -104,12 +90,6 @@ function Model.new(store: ProfileStore, roundId: number): Harness
 				table.clear(p.effects)
 			end
 		end
-	end
-	local function targetFor(actorId: number, requested: number?): PlayerState?
-		if requested == nil or requested == actorId then
-			return nil
-		end
-		return players[requested]
 	end
 	local function effect(req: ActivateRequest, actor: PlayerState, cfg: any, opId: string): Result
 		if emitted[opId] then
@@ -128,49 +108,24 @@ function Model.new(store: ProfileStore, roundId: number): Harness
 		elseif req.gadgetId == "SmokePouch" then
 			actor.effects.ConcealedUntil = req.nowTick + cfg.Values.concealTicks
 		elseif req.gadgetId == "SealCharm" then
-			local found: RawItem? = nil
-			for _, item in actor.rawItems do
-				if item.itemId == req.selectedItemId then
-					found = item
-				end
+			if inventoryPort == nil then
+				return { ok = false, reason = "GADGET_INVENTORY_ADAPTER_REQUIRED" }
 			end
-			if found == nil or found.reserved or (found.sealedUntil or 0) > req.nowTick then
-				return { ok = false, reason = "SEAL_TARGET_INVALID" }
+			local committed = inventoryPort.commit(req)
+			if not committed.ok then
+				return committed
 			end
-			found.sealedUntil = req.nowTick + cfg.Values.protectionTicks
-			result.itemId = found.itemId
+			result.itemId = committed.itemId
 		elseif req.gadgetId == "ThiefGlove" then
-			local target = targetFor(actor.userId, req.targetUserId)
-			if
-				target == nil
-				or #target.rawItems < cfg.Values.minimumTargetItems
-				or target.theftImmuneUntil > req.nowTick
-			then
-				return { ok = false, reason = "THEFT_TARGET_INVALID" }
+			if inventoryPort == nil then
+				return { ok = false, reason = "GADGET_INVENTORY_ADAPTER_REQUIRED" }
 			end
-			local candidates = {} :: { RawItem }
-			for _, item in target.rawItems do
-				if not item.reserved and (item.sealedUntil or 0) <= req.nowTick then
-					table.insert(candidates, item)
-				end
+			local committed = inventoryPort.commit(req)
+			if not committed.ok then
+				return committed
 			end
-			table.sort(candidates, function(a, b)
-				return a.itemId < b.itemId
-			end)
-			local stolen = candidates[1]
-			if stolen == nil then
-				return { ok = false, reason = "THEFT_NO_ELIGIBLE_ITEM" }
-			end
-			for i, item in target.rawItems do
-				if item == stolen then
-					table.remove(target.rawItems, i)
-					break
-				end
-			end
-			table.insert(actor.rawItems, stolen)
-			target.theftImmuneUntil = req.nowTick + cfg.Values.victimImmunityTicks
-			result.targetUserId = target.userId
-			result.itemId = stolen.itemId
+			result.targetUserId = committed.targetUserId
+			result.itemId = committed.itemId
 		elseif req.gadgetId == "PushPlate" then
 			if
 				not finiteWhole(req.pushDistance or -1)
@@ -184,6 +139,39 @@ function Model.new(store: ProfileStore, roundId: number): Harness
 		result.effectId = `effect:{roundId}:{effectCount}`
 		emitted[opId] = table.clone(result)
 		return result
+	end
+	local function abortReserved(actor: PlayerState, economySeq: number, opId: string): Result
+		local reserved = store:read(actor.profileKey)
+		if reserved == nil then
+			return { ok = false, reason = "GADGET_ABORT_PROFILE_MISSING", opId = opId }
+		end
+		local aborted = store:compareUpdate({
+			key = actor.profileKey,
+			expectedRevision = reserved.revision,
+			ownerToken = actor.ownerToken,
+			economySeq = economySeq,
+			coinDelta = 0,
+			stockDeltas = {},
+			gadgetMutation = { kind = "abortOperation", opId = opId },
+		})
+		if not aborted.ok then
+			return { ok = false, reason = aborted.reason or "GADGET_ABORT_FAILED", opId = opId }
+		end
+		return { ok = true }
+	end
+	local function prepareInventory(req: ActivateRequest): Result
+		if req.gadgetId ~= "SealCharm" and req.gadgetId ~= "ThiefGlove" then
+			return { ok = true }
+		end
+		if inventoryPort == nil then
+			return { ok = false, reason = "GADGET_INVENTORY_ADAPTER_REQUIRED" }
+		end
+		local prepared = inventoryPort.prepare(req)
+		if prepared.ok then
+			req.selectedItemId = prepared.itemId
+			req.targetUserId = prepared.targetUserId or req.targetUserId
+		end
+		return prepared
 	end
 	local function activate(req: ActivateRequest): Result
 		local actor = players[req.userId]
@@ -223,7 +211,24 @@ function Model.new(store: ProfileStore, roundId: number): Harness
 			if old.status ~= "PENDING" or old.roundId ~= roundId then
 				return { ok = false, reason = "GADGET_OP_SETTLED" }
 			end
-			return effect(req, actor, cfg, opId)
+			local prepared = prepareInventory(req)
+			if not prepared.ok then
+				local aborted = abortReserved(actor, req.economySeq, opId)
+				if not aborted.ok then
+					return aborted
+				end
+				emitted[opId] = table.clone(prepared)
+				return prepared
+			end
+			local retried = effect(req, actor, cfg, opId)
+			if not retried.ok then
+				local aborted = abortReserved(actor, req.economySeq, opId)
+				if not aborted.ok then
+					return aborted
+				end
+				emitted[opId] = table.clone(retried)
+			end
+			return retried
 		end
 		local cooldowns = profile.profile.gadgetCooldowns or {}
 		local deadline = if PREMIUM[req.gadgetId]
@@ -242,35 +247,9 @@ function Model.new(store: ProfileStore, roundId: number): Harness
 		then
 			return { ok = false, reason = "PUSH_ROUTE_INVALID" }
 		end
-		if req.gadgetId == "SealCharm" then
-			local valid = false
-			for _, i in actor.rawItems do
-				if
-					i.itemId == req.selectedItemId
-					and not i.reserved
-					and (i.sealedUntil or 0) <= req.nowTick
-				then
-					valid = true
-				end
-			end
-			if not valid then
-				return { ok = false, reason = "SEAL_TARGET_INVALID" }
-			end
-		end
-		if req.gadgetId == "ThiefGlove" then
-			local t = targetFor(actor.userId, req.targetUserId)
-			if t == nil or #t.rawItems < 3 or t.theftImmuneUntil > req.nowTick then
-				return { ok = false, reason = "THEFT_TARGET_INVALID" }
-			end
-			local eligible = false
-			for _, item in t.rawItems do
-				if not item.reserved and (item.sealedUntil or 0) <= req.nowTick then
-					eligible = true
-				end
-			end
-			if not eligible then
-				return { ok = false, reason = "THEFT_NO_ELIGIBLE_ITEM" }
-			end
+		local prepared = prepareInventory(req)
+		if not prepared.ok then
+			return prepared
 		end
 		if req.inject == "before_reserve" then
 			return { ok = false, reason = "INJECT_BEFORE_RESERVE" }
@@ -311,11 +290,18 @@ function Model.new(store: ProfileStore, roundId: number): Harness
 		else
 			actor.freeCooldowns[req.gadgetId] = req.nowTick + cfg.CooldownTicks
 		end
-		actor.globalLockUntil = req.nowTick + Gadgets.GlobalUseLockTicks
 		local result = effect(req, actor, cfg, opId)
 		if not result.ok then
+			if PREMIUM[req.gadgetId] then
+				local aborted = abortReserved(actor, req.economySeq, opId)
+				if not aborted.ok then
+					return aborted
+				end
+			end
+			emitted[opId] = table.clone(result)
 			return result
 		end
+		actor.globalLockUntil = req.nowTick + Gadgets.GlobalUseLockTicks
 		if req.inject == "after_effect" or req.inject == "response_loss" then
 			return { ok = false, reason = string.upper(req.inject :: string), opId = opId }
 		end
@@ -348,8 +334,6 @@ function Model.new(store: ProfileStore, roundId: number): Harness
 				equipped = p.equipped,
 				globalLockUntil = p.globalLockUntil,
 				freeCooldowns = table.clone(p.freeCooldowns),
-				rawItems = cloneRaw(p.rawItems),
-				theftImmuneUntil = p.theftImmuneUntil,
 				placed = p.placed,
 				effects = table.clone(p.effects),
 			}

@@ -17,6 +17,8 @@ type PickupRequest = InventoryModel.PickupRequest
 type ConfirmRequest = InventoryModel.ConfirmRequest
 type Result = InventoryModel.Result
 type Harness = InventoryModel.Harness
+type GadgetRawRef = InventoryModel.GadgetRawRef
+type GadgetTransferRef = InventoryModel.GadgetTransferRef
 
 type Runtime = {
 	model: Harness,
@@ -41,12 +43,20 @@ export type StudioTrace = {
 local InventoryService = {}
 local activeRuntime: Runtime? = nil
 local studioTraces: { StudioTrace } = {}
+local forcedGadgetRejection: { kind: string, reason: string }? = nil
 
 local function studioAccessAllowed(): boolean
 	local rawArgs: unknown = StudioTestService:GetTestArgs()
 	return RunService:IsStudio()
 		and type(rawArgs) == "string"
 		and string.sub(rawArgs, 1, 16) == "todo9:inventory:"
+end
+
+local function gadgetStudioAccessAllowed(): boolean
+	local rawArgs: unknown = StudioTestService:GetTestArgs()
+	return RunService:IsStudio()
+		and type(rawArgs) == "string"
+		and string.sub(rawArgs, 1, 7) == "todo11:"
 end
 
 local function serverSequence(runtime: Runtime, userId: number): number
@@ -100,6 +110,30 @@ local function withPlayerLock(runtime: Runtime, userId: number, operation: () ->
 	runtime.busy[userId] = true
 	local ok, resultOrError = pcall(operation)
 	runtime.busy[userId] = nil
+	if not ok then
+		warn("INVENTORY_TRANSACTION_ERROR:" .. tostring(resultOrError))
+		return { ok = false, reason = "INVENTORY_TRANSACTION_FAILED" }
+	end
+	return resultOrError
+end
+
+local function withPlayersLock(
+	runtime: Runtime,
+	firstUserId: number,
+	secondUserId: number,
+	operation: () -> Result
+): Result
+	if firstUserId == secondUserId then
+		return { ok = false, reason = "INVENTORY_TRANSACTION_PARTIES_INVALID" }
+	end
+	if runtime.busy[firstUserId] or runtime.busy[secondUserId] then
+		return { ok = false, reason = "INVENTORY_TRANSACTION_BUSY" }
+	end
+	runtime.busy[firstUserId] = true
+	runtime.busy[secondUserId] = true
+	local ok, resultOrError = pcall(operation)
+	runtime.busy[firstUserId] = nil
+	runtime.busy[secondUserId] = nil
 	if not ok then
 		warn("INVENTORY_TRANSACTION_ERROR:" .. tostring(resultOrError))
 		return { ok = false, reason = "INVENTORY_TRANSACTION_FAILED" }
@@ -442,7 +476,7 @@ end
 
 local function sealRawForGadget(
 	player: Player,
-	itemId: string,
+	reference: GadgetRawRef,
 	nowValue: number,
 	sealedUntil: number
 ): Result
@@ -450,24 +484,195 @@ local function sealRawForGadget(
 	if runtime == nil or player.Parent ~= Players then
 		return { ok = false, reason = "INVENTORY_SERVICE_NOT_ACTIVE" }
 	end
+	if forcedGadgetRejection ~= nil and forcedGadgetRejection.kind == "seal" then
+		local failure = forcedGadgetRejection
+		forcedGadgetRejection = nil
+		return { ok = false, reason = failure.reason }
+	end
 	return withPlayerLock(runtime, player.UserId, function(): Result
-		return runtime.model.sealRawForGadget(player.UserId, itemId, nowValue, sealedUntil)
+		local result =
+			runtime.model.sealRawForGadget(player.UserId, reference, nowValue, sealedUntil)
+		updateAttributes(runtime)
+		return result
 	end)
 end
 
 local function transferRawForGadget(
 	actor: Player,
 	target: Player,
-	itemId: string,
+	reference: GadgetTransferRef,
 	nowValue: number
 ): Result
 	local runtime = activeRuntime
 	if runtime == nil or actor.Parent ~= Players or target.Parent ~= Players then
 		return { ok = false, reason = "INVENTORY_SERVICE_NOT_ACTIVE" }
 	end
-	return withPlayerLock(runtime, actor.UserId, function(): Result
-		return runtime.model.transferRawForGadget(actor.UserId, target.UserId, itemId, nowValue)
+	if forcedGadgetRejection ~= nil and forcedGadgetRejection.kind == "transfer" then
+		local failure = forcedGadgetRejection
+		forcedGadgetRejection = nil
+		return { ok = false, reason = failure.reason }
+	end
+	return withPlayersLock(runtime, actor.UserId, target.UserId, function(): Result
+		local result =
+			runtime.model.transferRawForGadget(actor.UserId, target.UserId, reference, nowValue)
+		updateAttributes(runtime)
+		return result
 	end)
+end
+
+local function rawReferences(runtime: Runtime, userId: number): { GadgetRawRef }?
+	for _, player in runtime.model.snapshot().players do
+		if player.userId == userId then
+			local references: { GadgetRawRef } = {}
+			for _, slot in player.slots do
+				local item = slot.item
+				if item ~= nil then
+					table.insert(references, {
+						userId = userId,
+						slotId = slot.slotId,
+						slotVersion = slot.version,
+						itemId = item.itemId,
+						itemVersion = item.version,
+						state = item.state,
+						sealedUntil = item.sealedUntil,
+					})
+				end
+			end
+			table.sort(references, function(left, right)
+				return left.slotId < right.slotId
+			end)
+			return references
+		end
+	end
+	return nil
+end
+
+local function sealCandidateForGadget(player: Player, nowValue: number): (GadgetRawRef?, string?)
+	local runtime = activeRuntime
+	if runtime == nil or player.Parent ~= Players then
+		return nil, "INVENTORY_SERVICE_NOT_ACTIVE"
+	end
+	local references = rawReferences(runtime, player.UserId)
+	if references == nil then
+		return nil, "GADGET_INVENTORY_UNAVAILABLE"
+	end
+	for _, reference in references do
+		if reference.state == "Bag" and (reference.sealedUntil or 0) <= nowValue then
+			return reference, nil
+		end
+	end
+	return nil, "SEAL_TARGET_INVALID"
+end
+
+local function theftCandidateForGadget(
+	actor: Player,
+	target: Player,
+	nowValue: number
+): (GadgetTransferRef?, string?)
+	local runtime = activeRuntime
+	if runtime == nil or actor.Parent ~= Players or target.Parent ~= Players then
+		return nil, "INVENTORY_SERVICE_NOT_ACTIVE"
+	end
+	local actorReferences = rawReferences(runtime, actor.UserId)
+	local targetReferences = rawReferences(runtime, target.UserId)
+	if actorReferences == nil or targetReferences == nil or #targetReferences < 3 then
+		return nil, "THEFT_TARGET_INVALID"
+	end
+	local occupied: { [number]: boolean } = {}
+	for _, reference in actorReferences do
+		occupied[reference.slotId] = true
+	end
+	local destinationSlotId: number? = nil
+	for slotId = 1, 6 do
+		if not occupied[slotId] then
+			destinationSlotId = slotId
+			break
+		end
+	end
+	if destinationSlotId == nil then
+		return nil, "THEFT_TARGET_INVALID"
+	end
+	local source: GadgetRawRef? = nil
+	for _, reference in targetReferences do
+		if reference.state == "Bag" and (reference.sealedUntil or 0) <= nowValue then
+			source = reference
+			break
+		end
+	end
+	if source == nil then
+		return nil, "THEFT_NO_ELIGIBLE_ITEM"
+	end
+	local actorSnapshot = runtime.model.snapshot()
+	for _, player in actorSnapshot.players do
+		if player.userId == actor.UserId then
+			local slot = player.slots[destinationSlotId]
+			return {
+				source = source,
+				destinationSlotId = destinationSlotId,
+				destinationSlotVersion = slot.version,
+			},
+				nil
+		end
+	end
+	return nil, "GADGET_INVENTORY_UNAVAILABLE"
+end
+
+local function prepareGadgetStudioInventoryForTests(players: { Player }): any
+	if not gadgetStudioAccessAllowed() then
+		error("GADGET_INVENTORY_STUDIO_SETUP_DENIED")
+	end
+	local runtime = activeRuntime
+	if runtime == nil or #players ~= 6 then
+		error("GADGET_INVENTORY_STUDIO_SETUP_INVALID")
+	end
+	local roster: { number } = {}
+	for _, player in players do
+		table.insert(roster, player.UserId)
+	end
+	local roundId = 11011
+	local begun = runtime.model.beginRound(roundId, roster, now())
+	if not begun.ok then
+		error(`GADGET_INVENTORY_STUDIO_BEGIN_FAILED:{tostring(begun.reason)}`)
+	end
+	runtime.model.setPhase("Phase1Main", now())
+	local ingredients: { IngredientId } = { "Claw", "Fang", "Venom", "Shell" }
+	for _, player in players do
+		for index, ingredientId in ingredients do
+			local request: PickupRequest = {
+				userId = player.UserId,
+				roundId = roundId,
+				nonce = `todo11-seed:{player.UserId}:{index}`,
+				clientSequence = index,
+				now = now(),
+				pickupId = `todo11-seed-pickup:{player.UserId}:{index}`,
+				pickupVersion = 1,
+				pickupGeneration = 1,
+				ingredientId = ingredientId,
+			}
+			local inserted = runtime.model.commitPickup(request, index)
+			if not inserted.ok then
+				error(`GADGET_INVENTORY_STUDIO_SEED_FAILED:{tostring(inserted.reason)}`)
+			end
+		end
+	end
+	updateAttributes(runtime)
+	return runtime.model.snapshot()
+end
+
+local function getGadgetSnapshot(): any?
+	local runtime = activeRuntime
+	return if runtime then runtime.model.snapshot() else nil
+end
+
+local function rejectNextGadgetMutationForStudioTests(kind: string, reason: string)
+	if
+		not gadgetStudioAccessAllowed()
+		or (kind ~= "seal" and kind ~= "transfer")
+		or reason == ""
+	then
+		error("GADGET_INVENTORY_REJECTION_INJECTION_DENIED")
+	end
+	forcedGadgetRejection = { kind = kind, reason = reason }
 end
 
 local function getStudioTraceForStudioTests(): { StudioTrace }
@@ -492,6 +697,11 @@ InventoryService.getActiveHarnessForStudioTests = getActiveHarnessForStudioTests
 InventoryService.getActiveHarness = getActiveHarness
 InventoryService.sealRawForGadget = sealRawForGadget
 InventoryService.transferRawForGadget = transferRawForGadget
+InventoryService.sealCandidateForGadget = sealCandidateForGadget
+InventoryService.theftCandidateForGadget = theftCandidateForGadget
+InventoryService.prepareGadgetStudioInventoryForTests = prepareGadgetStudioInventoryForTests
+InventoryService.getGadgetSnapshot = getGadgetSnapshot
+InventoryService.rejectNextGadgetMutationForStudioTests = rejectNextGadgetMutationForStudioTests
 InventoryService.getStudioTraceForStudioTests = getStudioTraceForStudioTests
 InventoryService.clearStudioTraceForStudioTests = clearStudioTraceForStudioTests
 

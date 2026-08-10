@@ -28,6 +28,7 @@ type Request = {
 	stockDeltas: { [string]: number },
 	gadgetMutation: (
 		{ kind: "reserve", operation: GadgetOperation }
+		| { kind: "abortOperation", opId: string }
 		| { kind: "finalizeRound", roundId: number }
 		| { kind: "reconcileAbort", roundId: number }
 	)?,
@@ -118,7 +119,9 @@ function Store.compareUpdate(self: StoreState, request: Request): Result
 	if current.ownerToken ~= request.ownerToken then
 		return rejected("OWNER_TOKEN_REJECTED")
 	end
-	if request.economySeq == current.profile.lastCommittedEconomySeq then
+	local isAbort = request.gadgetMutation ~= nil
+		and request.gadgetMutation.kind == "abortOperation"
+	if request.economySeq == current.profile.lastCommittedEconomySeq and not isAbort then
 		return rejected("ECONOMY_SEQ_DUPLICATE")
 	end
 	if request.economySeq < current.profile.lastCommittedEconomySeq then
@@ -142,7 +145,9 @@ function Store.compareUpdate(self: StoreState, request: Request): Result
 		end
 		nextProfile.namedStock[stockId] = nextAmount
 	end
-	nextProfile.lastCommittedEconomySeq = request.economySeq
+	if not isAbort then
+		nextProfile.lastCommittedEconomySeq = request.economySeq
+	end
 	local mutation = request.gadgetMutation
 	if mutation ~= nil then
 		local cooldowns = nextProfile.gadgetCooldowns :: { [string]: number }
@@ -155,6 +160,14 @@ function Store.compareUpdate(self: StoreState, request: Request): Result
 			end
 			cooldowns[op.gadgetId] = op.cooldownAfter
 			pending[op.opId] = table.clone(op)
+		elseif mutation.kind == "abortOperation" then
+			local op = pending[mutation.opId]
+			if op == nil or op.status ~= "PENDING" then
+				return rejected("GADGET_OP_NOT_PENDING")
+			end
+			nextProfile.namedStock[op.gadgetId] = (nextProfile.namedStock[op.gadgetId] or 0) + 1
+			cooldowns[op.gadgetId] = op.cooldownBefore
+			op.status = "ABORT_REFUNDED"
 		elseif mutation.kind == "finalizeRound" then
 			for _, op in pairs(pending) do
 				if op.roundId == mutation.roundId and op.status == "PENDING" then
