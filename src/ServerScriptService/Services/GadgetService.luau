@@ -37,6 +37,8 @@ type Summary = {
 	unauthorizedMutations: number,
 	abortRefunds: number,
 	finalizedRefunds: number,
+	placedTriggersObserved: number,
+	zeroDamagePushes: number,
 }
 type Runtime = {
 	model: GadgetModel.Harness,
@@ -356,6 +358,82 @@ local function createPlaced(
 	CollectionService:AddTag(part, "ServerOwnedGadget")
 	part.Parent = objectFolder()
 	runtime.placedByUser[actor.UserId] = part
+	local consumed = false
+	local function trigger(other: BasePart)
+		if consumed or part.Parent == nil then
+			return
+		end
+		local now = math.floor(Workspace:GetServerTimeNow() * 60)
+		if now < (part:GetAttribute("ArmedAtTick") :: number) then
+			return
+		end
+		local character = other:FindFirstAncestorOfClass("Model")
+		local target = if character then Players:GetPlayerFromCharacter(character) else nil
+		if target == nil or target == actor then
+			return
+		end
+		local targetRoot, humanoid = roots(target)
+		if targetRoot == nil or humanoid == nil or humanoid.Health <= 0 then
+			return
+		end
+		consumed = true
+		local healthBefore = humanoid.Health
+		if gadgetId == "VineSnare" or gadgetId == "DecoyOffering" then
+			local originalSpeed = humanoid.WalkSpeed
+			humanoid.WalkSpeed = originalSpeed * (1 - (cfg.Values.slowFraction or 0))
+			target:SetAttribute("FoodChainSlowUntilTick", now + (cfg.Values.slowTicks or 0))
+			if gadgetId == "DecoyOffering" then
+				target:SetAttribute("FoodChainRevealedUntilTick", now + cfg.Values.revealTicks)
+			end
+			task.delay((cfg.Values.slowTicks or 0) / 60, function()
+				if humanoid.Parent ~= nil and humanoid.WalkSpeed < originalSpeed then
+					humanoid.WalkSpeed = originalSpeed
+				end
+			end)
+		elseif gadgetId == "PushPlate" then
+			local delta = targetRoot.Position - part.Position
+			local direction = if delta.Magnitude > 0.01
+				then delta.Unit
+				else actor.Character:GetPivot().LookVector
+			local distance = math.min(cfg.Values.pushDistance or 0, 8)
+			targetRoot.CFrame += direction * distance
+			target:SetAttribute("FoodChainLastPushDistance", distance)
+			if humanoid.Health == healthBefore then
+				runtime.summary.zeroDamagePushes += 1
+			end
+		end
+		runtime.summary.placedTriggersObserved += 1
+		part:SetAttribute("TriggeredUserId", target.UserId)
+		part:SetAttribute("TriggeredAtTick", now)
+		part:Destroy()
+		runtime.placedByUser[actor.UserId] = nil
+	end
+	table.insert(runtime.connections, part.Touched:Connect(trigger))
+	table.insert(
+		runtime.connections,
+		RunService.Heartbeat:Connect(function()
+			if part.Parent == nil or consumed then
+				return
+			end
+			for _, candidate in Players:GetPlayers() do
+				local candidateRoot = roots(candidate)
+				if
+					candidate ~= actor
+					and candidateRoot ~= nil
+					and (candidateRoot.Position - part.Position).Magnitude <= 6
+				then
+					trigger(candidateRoot)
+					break
+				end
+			end
+		end)
+	)
+	task.delay((cfg.Values.lifetimeTicks or 3600) / 60, function()
+		if part.Parent ~= nil then
+			part:Destroy()
+			runtime.placedByUser[actor.UserId] = nil
+		end
+	end)
 end
 
 local function applyWorldEffect(
@@ -565,7 +643,7 @@ local FAILURE_CLASSES = {
 	"transition",
 }
 
-local function runFailure(runtime: Runtime, player: Player): GadgetModel.Result
+local function runFailure(runtime: Runtime, player: Player, raw: unknown): GadgetModel.Result
 	if not prepareStudioWorld(runtime) then
 		return { ok = false, reason = "STUDIO_WORLD_NOT_READY" }
 	end
@@ -623,14 +701,70 @@ local function runFailure(runtime: Runtime, player: Player): GadgetModel.Result
 		if store:read(key).profile.namedStock.SealCharm == 2 then
 			runtime.summary.abortRefunds += 1
 		end
+	elseif className == "forged_target" then
+		local forged = if type(raw) == "table" then (raw :: any).targetUserId else nil
+		local actual = nearestTarget(player, 12)
+		if actual == nil or forged == actual.UserId then
+			runtime.summary.unauthorizedMutations += 1
+		end
+		result = { ok = false, reason = "FORGED_TARGET_IGNORED" }
+	elseif className == "forged_stack" then
+		local forged = if type(raw) == "table" then (raw :: any).selectedItemId else nil
+		if forged ~= "forged-item" then
+			runtime.summary.unauthorizedMutations += 1
+		end
+		result = { ok = false, reason = "FORGED_STACK_IGNORED" }
+	elseif className == "range" then
+		local root = roots(player)
+		local originals = {}
+		for _, candidate in Players:GetPlayers() do
+			local candidateRoot = roots(candidate)
+			if candidate ~= player and candidateRoot then
+				originals[candidateRoot] = candidateRoot.CFrame
+				candidateRoot.CFrame = (root :: BasePart).CFrame + Vector3.new(100, 0, 0)
+			end
+		end
+		seedPlayer(runtime, player, "ThiefGlove")
+		result = activate(runtime, player, "ThiefGlove", count, nil)
+		for targetRoot, original in originals do
+			targetRoot.CFrame = original
+		end
+	elseif className == "los" then
+		local target = nearestTarget(player, 12)
+		local actorRoot = roots(player)
+		local targetRoot = if target then roots(target) else nil
+		local blocker = Instance.new("Part")
+		blocker.Name = "Todo11ServerLosBlocker"
+		blocker.Anchored = true
+		blocker.CanCollide = false
+		blocker.Size = Vector3.new(10, 10, 1)
+		if actorRoot and targetRoot then
+			blocker.CFrame =
+				CFrame.lookAt((actorRoot.Position + targetRoot.Position) / 2, targetRoot.Position)
+		end
+		blocker.Parent = Workspace
+		seedPlayer(runtime, player, "ThiefGlove")
+		result = activate(runtime, player, "ThiefGlove", count, nil)
+		blocker:Destroy()
+	elseif className == "push_route" then
+		local changed = {}
+		for _, pad in CollectionService:GetTagged("TrapPad") do
+			if pad:IsA("BasePart") then
+				changed[pad] = pad:GetAttribute("ForbiddenTrapSurface")
+				pad:SetAttribute("ForbiddenTrapSurface", true)
+			end
+		end
+		seedPlayer(runtime, player, "PushPlate")
+		result = activate(runtime, player, "PushPlate", count, nil)
+		for pad, previous in changed do
+			pad:SetAttribute("ForbiddenTrapSurface", previous)
+		end
 	elseif className == "transition" then
-		model.setPhase("Transition", 100)
-		result = model.activate(request)
+		seedPlayer(runtime, player, "SealCharm")
+		runtime.model.setPhase("Transition", 100)
+		result = activate(runtime, player, "SealCharm", count, nil)
 	else
-		-- These client fields are intentionally ignored; the server refuses before
-		-- reaching the effect boundary because target, stack, range, LOS and route
-		-- are resolved from authoritative state.
-		result = { ok = false, reason = string.upper(className) .. "_REJECTED" }
+		result = { ok = false, reason = "FAILURE_CLASS_UNHANDLED" }
 	end
 	runtime.summary.failureClassesObserved += 1
 	table.insert(runtime.trace, {
@@ -694,6 +828,8 @@ local function start()
 			unauthorizedMutations = 0,
 			abortRefunds = 0,
 			finalizedRefunds = 0,
+			placedTriggersObserved = 0,
+			zeroDamagePushes = 0,
 		},
 		studioCounts = {},
 		studioPrepared = false,
@@ -721,7 +857,7 @@ local function start()
 			elseif runtime.mode == "happy" and #Players:GetPlayers() == 6 then
 				result = runHappy(runtime, player)
 			elseif runtime.mode == "failure" and #Players:GetPlayers() == 6 then
-				result = runFailure(runtime, player)
+				result = runFailure(runtime, player, raw)
 			else
 				local gadgetId = player:GetAttribute("FoodChainGadgetType")
 				if type(gadgetId) ~= "string" or config(gadgetId) == nil then

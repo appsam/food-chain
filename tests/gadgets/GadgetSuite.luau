@@ -73,6 +73,9 @@ local function studioBoundaryObservable(expectedMode: string): any
 			)
 			local trace = GadgetService.getStudioTraceForStudioTests()
 			local summary = GadgetService.getWorldSnapshotForStudioTests()
+			if expectedMode == "happy" and summary.placedTriggersObserved < 3 then
+				continue
+			end
 			expect(summary.mode == expectedMode, "distinct Studio mode")
 			expect(summary.uniqueIntentUsers == 6, "six distinct client intent users")
 			expect(summary.serverAuthorityViolations == 0, "server authority held")
@@ -83,11 +86,21 @@ local function studioBoundaryObservable(expectedMode: string): any
 				expect(summary.replayEffectDelta == 0, "same-player replay emits once")
 				expect(summary.premiumReserved == 4, "four premium reserves")
 				expect(summary.premiumFinalized == 4, "four premium finalizations")
+				expect(summary.placedTriggersObserved == 3, "three placed gadgets triggered")
+				expect(summary.zeroDamagePushes == 1, "push moved without damage")
 			else
 				expect(summary.failureClassesObserved >= 13, "full adversarial failure surface")
 				expect(summary.unauthorizedMutations == 0, "forgeries mutate nothing")
 				expect(summary.abortRefunds >= 1, "aborted operation refunded")
 				expect(summary.finalizedRefunds == 0, "finalized operation not refunded")
+				local reasons = {}
+				for _, entry in trace do
+					reasons[entry.reason] = true
+				end
+				expect(reasons.GADGET_TARGET_RANGE == true, "server range rejection")
+				expect(reasons.GADGET_TARGET_LOS == true, "server LOS rejection")
+				expect(reasons.GADGET_PLACEMENT_UNSAFE == true, "server route rejection")
+				expect(reasons.GADGET_PHASE_LOCKED == true, "transition rejection")
 			end
 			return {
 				players = 6,
