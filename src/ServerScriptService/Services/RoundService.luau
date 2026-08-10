@@ -937,7 +937,7 @@ local function exactTodo13RoundArgs(rawArgs: string): boolean
 	local parts = string.split(rawArgs, ":")
 	local placeBytes = tonumber(parts[9])
 	if
-		#parts ~= 11
+		#parts ~= 10
 		or parts[1] ~= "todo13"
 		or parts[2] ~= "round"
 		or parts[3] ~= "failure"

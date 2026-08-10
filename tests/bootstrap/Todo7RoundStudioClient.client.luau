@@ -8,7 +8,7 @@ local rawArgs: unknown = StudioTestService:GetTestArgs()
 local function exactTodo13RoundFailure(args: string): boolean
 	local parts = string.split(args, ":")
 	if
-		#parts ~= 11
+		#parts ~= 10
 		or parts[1] ~= "todo13"
 		or parts[2] ~= "round"
 		or parts[3] ~= "failure"
