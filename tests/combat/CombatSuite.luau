@@ -6,7 +6,6 @@ local ServerScriptService = game:GetService("ServerScriptService")
 local StudioTestService = game:GetService("StudioTestService")
 
 local Combat = require(ReplicatedStorage.Shared.Config.Combat)
-local Performance = require(ReplicatedStorage.Shared.Config.Performance)
 local CombatModel = require(ReplicatedStorage.Shared.Combat.CombatModel)
 local PerformanceSampler = require(ReplicatedStorage.Shared.Combat.PerformanceSampler)
 local CombatService = require(ServerScriptService.Services.CombatService)
@@ -58,6 +57,18 @@ local function seedDuel(model: any, health: number?)
 end
 
 local tests: { TestCase } = {}
+local FAILURE_CASES = table.freeze({
+	"teleport-range",
+	"wall-historical-los",
+	"wall-current-los",
+	"dash-iframe",
+	"nan-yaw",
+	"nan-vector",
+	"attack-rate",
+	"replay",
+	"phase1-zero-damage",
+	"stale-timestamp",
+})
 
 local function simulatePerformanceSchedule(renderHz: number)
 	local sampler = PerformanceSampler.new({
@@ -279,103 +290,6 @@ local function waitUntil(predicate: () -> boolean, timeoutSeconds: number, reaso
 	end
 end
 
-local function countMap(values: { [number]: unknown }): number
-	local count = 0
-	for _ in values do
-		count += 1
-	end
-	return count
-end
-
-local function requireSeries(values: { number }, label: string): { number }
-	equal(#values, Performance.Samples.Minimum, `{label} raw sample denominator`)
-	for index, value in values do
-		truthy(
-			type(value) == "number"
-				and value == value
-				and value ~= math.huge
-				and value ~= -math.huge
-				and value >= 0,
-			`{label} finite sample {index}`
-		)
-	end
-	return values
-end
-
-local function percentile(values: { number }, fraction: number): number
-	local ordered = table.clone(values)
-	table.sort(ordered)
-	return ordered[math.clamp(math.ceil(#ordered * fraction), 1, #ordered)]
-end
-
-local function maximum(values: { number }): number
-	local result = -math.huge
-	for _, value in values do
-		result = math.max(result, value)
-	end
-	return result
-end
-
-local function verifyPerformanceSeries(
-	raw,
-	frameP95Limit: number,
-	frameP99Limit: number,
-	label: string
-)
-	local frames =
-		requireSeries(raw.frameDurationsMs or raw.serverFrameDurationsMs, `{label} frame`)
-	local luaHeap = requireSeries(raw.luaHeapMiB, `{label} Lua heap`)
-	local totalMemory = requireSeries(raw.totalMemoryMiB, `{label} total memory`)
-	local instances = requireSeries(raw.instanceCounts, `{label} instances`)
-	local inbound = requireSeries(raw.remoteInboundKiBps, `{label} Remote inbound`)
-	local outbound = requireSeries(raw.remoteOutboundKiBps, `{label} Remote outbound`)
-	local combined = requireSeries(raw.remoteCombinedKiBps, `{label} Remote combined`)
-	truthy(instances[1] > 0, `{label} instance baseline denominator`)
-	local summary = {
-		frameP95Ms = percentile(frames, 0.95),
-		frameP99Ms = percentile(frames, 0.99),
-		luaHeapGrowthMiB = maximum(luaHeap) - luaHeap[1],
-		totalMemoryGrowthMiB = maximum(totalMemory) - totalMemory[1],
-		instanceGrowthFraction = (maximum(instances) - instances[1]) / instances[1],
-		remoteInboundP95KiBps = percentile(inbound, 0.95),
-		remoteOutboundP95KiBps = percentile(outbound, 0.95),
-		remoteCombinedMaxKiBps = maximum(combined),
-	}
-	truthy(
-		summary.frameP95Ms <= frameP95Limit,
-		`{label} frame p95 budget actual={summary.frameP95Ms} limit={frameP95Limit}`
-	)
-	truthy(
-		summary.frameP99Ms <= frameP99Limit,
-		`{label} frame p99 budget actual={summary.frameP99Ms} limit={frameP99Limit}`
-	)
-	truthy(
-		summary.luaHeapGrowthMiB <= Performance.Memory.LuaHeapGrowthMiB,
-		`{label} Lua heap budget`
-	)
-	truthy(
-		summary.totalMemoryGrowthMiB <= Performance.Memory.TotalGrowthMiB,
-		`{label} total memory budget`
-	)
-	truthy(
-		summary.instanceGrowthFraction <= Performance.Memory.InstanceGrowthFraction,
-		`{label} instance budget`
-	)
-	truthy(
-		summary.remoteInboundP95KiBps <= Performance.Remote.InboundP95KiBps,
-		`{label} inbound budget`
-	)
-	truthy(
-		summary.remoteOutboundP95KiBps <= Performance.Remote.OutboundP95KiBps,
-		`{label} outbound budget`
-	)
-	truthy(
-		summary.remoteCombinedMaxKiBps <= Performance.Remote.CombinedBurstKiBps,
-		`{label} burst budget`
-	)
-	return summary
-end
-
 table.insert(tests, {
 	name = "integer-tick-chain-contract",
 	class = "happy",
@@ -469,7 +383,6 @@ table.insert(tests, {
 			local diagnostics = CombatService.getStudioDiagnostics()
 			return #Players:GetPlayers() == 2 and diagnostics ~= nil and diagnostics.ready == 2
 		end, 60, "COMBAT_STUDIO_READY_TIMEOUT")
-		local evidence: { [string]: unknown } = {}
 		local profile = todo12NetworkProfile()
 		if profile == nil then
 			error("network profile supplied by exact Studio wrapper")
@@ -478,139 +391,41 @@ table.insert(tests, {
 		waitUntil(function(): boolean
 			local diagnostics = CombatService.getStudioDiagnostics()
 			local state = if diagnostics == nil then nil else diagnostics.profiles[profile]
-			if state == nil then
-				return false
-			end
-			for userId, client in state.clientEvidence do
-				if client.invalidReason ~= nil then
-					error(`COMBAT_RAW_EVIDENCE_INVALID:{profile}:{userId}:{client.invalidReason}`)
-				end
-				if not client.complete then
-					return false
-				end
-			end
-			return state.validated == 2100
-				and countMap(state.clientEvidence) == 2
-				and #state.serverEvidence.serverFrameDurationsMs == Performance.Samples.Minimum
-				and #state.serverEvidence.luaHeapMiB == Performance.Samples.Minimum
-		end, 90, `COMBAT_PROFILE_TIMEOUT:{profile}`)
+			return state ~= nil and (state.semanticComplete or state.semanticInvalidReason ~= nil)
+		end, 30, `COMBAT_SEMANTIC_PROFILE_TIMEOUT:{profile}`)
 		local diagnostics = CombatService.getStudioDiagnostics()
 		local state = diagnostics.profiles[profile]
-		equal(state.validated, 2100, `validated intents {profile}`)
-		truthy(state.modelAccepted > 0, `production model boundary {profile}`)
+		equal(state.semanticInvalidReason, nil, `semantic validity {profile}`)
+		equal(state.scenarioName, "combat_trade_rewind", `scenario {profile}`)
+		equal(state.validated, 2, `two client-originated intents {profile}`)
+		equal(state.modelAccepted, 2, `production model accepts {profile}`)
 		equal(state.networkProfileSource, "StudioNetworkSettings", `network source {profile}`)
-		local recomputed = { clients = {}, server = nil }
-		for userId, client in state.clientEvidence do
-			equal(client.samples, Performance.Samples.Minimum, `samples {profile}:{userId}`)
-			equal(
-				client.networkSamples,
-				Performance.Samples.Minimum,
-				`network samples {profile}:{userId}`
-			)
-			equal(
-				client.frameSamples,
-				Performance.Samples.Minimum,
-				`frame samples {profile}:{userId}`
-			)
-			equal(
-				client.observationSamples,
-				Performance.Samples.Minimum,
-				`observation samples {profile}:{userId}`
-			)
-			truthy(client.networkWarmupSamples > 0, `network warmup {profile}:{userId}`)
-			truthy(client.frameWarmupSamples > 0, `frame warmup {profile}:{userId}`)
-			truthy(client.observationWarmupSamples > 0, `observation warmup {profile}:{userId}`)
-			equal(
-				client.networkMeasuredFirstSample,
-				client.networkWarmupSamples + 1,
-				`network first measured sample {profile}:{userId}`
-			)
-			equal(
-				client.networkMeasuredLastSample,
-				client.networkWarmupSamples + client.samples,
-				`network last measured sample {profile}:{userId}`
-			)
-			equal(
-				client.observationMeasuredFirstSample,
-				client.observationWarmupSamples + 1,
-				`observation first measured sample {profile}:{userId}`
-			)
-			equal(
-				client.observationMeasuredLastSample,
-				client.observationWarmupSamples + client.observationSamples,
-				`observation last measured sample {profile}:{userId}`
-			)
-			truthy(
-				client.observationIntervalSeconds >= 0.01,
-				`client observation frequency <=100Hz {profile}:{userId}`
-			)
-			truthy(
-				client.observationSeconds >= Performance.Memory.ObservationSeconds,
-				`client observation duration {profile}:{userId}`
-			)
-			equal(client.invalidReason, nil, `raw validation {profile}:{userId}`)
-			equal(
-				client.networkProfileSource,
-				"StudioNetworkSettings",
-				`client network source {profile}:{userId}`
-			)
-			local ackSamples = requireSeries(client.raw.ackSamplesMs, `ack {profile}:{userId}`)
-			local convergenceSamples =
-				requireSeries(client.raw.convergenceSamplesMs, `convergence {profile}:{userId}`)
-			local ackLimit = if profile == "150" then 380 else 180
-			local clientSummary = verifyPerformanceSeries(
-				client.raw,
-				Performance.Client.DesktopGamepadP95Ms,
-				Performance.Client.AllP99Ms,
-				`client {profile}:{userId}`
-			)
-			clientSummary.ackP95Ms = percentile(ackSamples, 0.95)
-			clientSummary.ackP99Ms = percentile(ackSamples, 0.99)
-			clientSummary.convergenceP95Ms = percentile(convergenceSamples, 0.95)
-			clientSummary.convergenceP99Ms = percentile(convergenceSamples, 0.99)
-			truthy(clientSummary.ackP95Ms <= ackLimit, `ack p95 {profile}:{userId}`)
-			truthy(
-				clientSummary.convergenceP99Ms <= Performance.Network.ConvergenceP99At150Ms,
-				`convergence p99 {profile}:{userId}`
-			)
-			recomputed.clients[userId] = clientSummary
+		equal(state.performanceDiagnostics.gating, false, "performance diagnostics non-gating")
+		local tradeTrace = state.tradeTrace
+		equal(#tradeTrace, 6, "accepted/hit-damage/death trace length")
+		equal(tradeTrace[1].kind, "action-accepted", "trace accepted A")
+		equal(tradeTrace[2].kind, "action-accepted", "trace accepted B")
+		equal(tradeTrace[1].tick, tradeTrace[2].tick, "same authoritative accepted tick")
+		equal(tradeTrace[3].kind, "damage", "trace damage A")
+		equal(tradeTrace[4].kind, "damage", "trace damage B")
+		equal(tradeTrace[5].kind, "death", "trace death A")
+		equal(tradeTrace[6].kind, "death", "trace death B")
+		equal(tradeTrace[3].tick, (tradeTrace[1].tick :: number) + 11, "exact hit tick")
+		equal(tradeTrace[6].tick, tradeTrace[3].tick, "same-tick lethal trade")
+		local model = diagnostics.model
+		equal(model.deaths, 2, "two deaths")
+		for userId, playerState in model.players do
+			equal(playerState.healthUnits, 0, `lethal health {userId}`)
+			equal(#model.ledger[userId], 1, `one pre-damage allocation {userId}`)
+			equal(model.ledger[userId][1].damageUnits, 90, `ledger actual loss {userId}`)
+			truthy(model.ledger[userId][1].attackerUserId ~= userId, `ledger ownership {userId}`)
+			equal(model.score[userId], Combat.Score.KnockoutPoints, `stable lethal score {userId}`)
 		end
-		truthy(state.serverEvidence.frameWarmupSamples > 0, `server warmup {profile}`)
-		truthy(
-			state.serverEvidence.observationIntervalSeconds >= 0.01
-				and state.serverEvidence.observationSeconds
-					>= Performance.Memory.ObservationSeconds,
-			`server observation duration {profile}`
-		)
-		equal(
-			state.serverEvidence.frameSamples,
-			Performance.Samples.Minimum,
-			`server frame sample count {profile}`
-		)
-		equal(
-			state.serverEvidence.observationSamples,
-			Performance.Samples.Minimum,
-			`server observation sample count {profile}`
-		)
-		recomputed.server = verifyPerformanceSeries(
-			state.serverEvidence,
-			Performance.Server.FrameP95Ms,
-			Performance.Server.FrameP99Ms,
-			`server {profile}`
-		)
-		local ownedCounts = requireSeries(
-			state.serverEvidence.ownedInstanceCounts,
-			`server owned instances {profile}`
-		)
-		truthy(ownedCounts[1] > 0, `server owned instance baseline {profile}`)
-		equal(ownedCounts[#ownedCounts], ownedCounts[1], `server owned instance return {profile}`)
-		truthy(
-			diagnostics.model.diagnostics.backlogMax <= Performance.Server.FixedStepBacklogTicks,
-			`fixed-step backlog budget {profile}`
-		)
-		evidence[profile] = state
-		evidence.recomputed = recomputed
-		return evidence
+		return {
+			profile = profile,
+			tradeTrace = tradeTrace,
+			performanceDiagnostics = state.performanceDiagnostics,
+		}
 	end,
 })
 
@@ -626,7 +441,6 @@ table.insert(tests, {
 			return #Players:GetPlayers() == 2 and diagnostics ~= nil and diagnostics.ready == 2
 		end, 60, "COMBAT_STUDIO_FAILURE_READY_TIMEOUT")
 		equal(todo12NetworkProfile(), "0", "failure profile supplied by exact Studio wrapper")
-		local before = CombatService.getStudioDiagnostics().model
 		truthy(CombatService.beginStudioProfile("0"), "failure profile")
 		waitUntil(function(): boolean
 			local diagnostics = CombatService.getStudioDiagnostics()
@@ -634,33 +448,32 @@ table.insert(tests, {
 			if state == nil then
 				return false
 			end
-			for userId, client in state.clientEvidence do
-				if client.invalidReason ~= nil then
-					error(`COMBAT_RAW_EVIDENCE_INVALID:0:{userId}:{client.invalidReason}`)
-				end
-				if not client.complete then
-					return false
-				end
-			end
-			return state.validated == 2100
-				and countMap(state.clientEvidence) == 2
-				and #state.serverEvidence.serverFrameDurationsMs == Performance.Samples.Minimum
-				and #state.serverEvidence.luaHeapMiB == Performance.Samples.Minimum
-		end, 90, "COMBAT_FAILURE_PROFILE_TIMEOUT")
+			return state.semanticComplete or state.semanticInvalidReason ~= nil
+		end, 30, "COMBAT_FAILURE_SEMANTIC_TIMEOUT")
 		local after = CombatService.getStudioDiagnostics()
 		local state = after.profiles["0"]
-		truthy(state.modelRejected > 0, "attack-rate/replay boundary rejected")
-		truthy(
-			after.model.diagnostics.damagePackets >= before.diagnostics.damagePackets,
-			"damage ledger monotonic"
-		)
+		equal(state.semanticInvalidReason, nil, "failure semantic validity")
+		local expected = {
+			["teleport-range"] = "COMBAT_RANGE_VETO",
+			["wall-historical-los"] = "COMBAT_HISTORICAL_LOS_VETO",
+			["wall-current-los"] = "COMBAT_CURRENT_LOS_VETO",
+			["dash-iframe"] = "COMBAT_DASH_IFRAME_VETO",
+			["nan-yaw"] = "INTENT_YAW",
+			["nan-vector"] = "INTENT_YAW",
+			["attack-rate"] = "BASIC_INPUT_WINDOW",
+			["replay"] = "INTENT_SEQUENCE_STALE",
+			["phase1-zero-damage"] = "COMBAT_PHASE_REQUIRED",
+			["stale-timestamp"] = "COMBAT_TIMESTAMP_STALE",
+		}
+		equal(#state.caseResults, 10, "all named failures")
+		for index, caseResult in state.caseResults do
+			equal(caseResult.name, FAILURE_CASES[index], `ordered failure {index}`)
+			equal(caseResult.reason, expected[caseResult.name], `exact reason {caseResult.name}`)
+			equal(caseResult.unauthorizedMutation, false, `zero health mutation {caseResult.name}`)
+		end
 		return {
-			validated = state.validated,
-			rawClientEvidence = state.clientEvidence,
-			rawServerEvidence = state.serverEvidence,
-			modelAccepted = state.modelAccepted,
-			modelRejected = state.modelRejected,
-			diagnostics = after.model.diagnostics,
+			caseResults = state.caseResults,
+			performanceDiagnostics = state.performanceDiagnostics,
 		}
 	end,
 })

@@ -11,6 +11,7 @@ local PHASE_ATTRIBUTE = "FoodChainPhase"
 type Intent = InputIntentContract.Intent
 type Result = { ok: boolean, reason: string?, intent: Intent? }
 type ValidatedIntentHandler = (Player, Intent) -> ()
+type IntentResultHandler = (Player, Result, { unknown }) -> ()
 export type Harness = {
 	handle: (playerKey: string, tuple: { unknown }) -> Result,
 	resetPlayer: (playerKey: string) -> (),
@@ -21,6 +22,7 @@ local activeHarness: Harness? = nil
 local connections: { RBXScriptConnection } = {}
 local ownsRemote = false
 local validatedIntentHandler: ValidatedIntentHandler? = nil
+local intentResultHandler: IntentResultHandler? = nil
 
 local function newHarness(getPhase: (string) -> string): Harness
 	local lastSequence: { [string]: number } = {}
@@ -111,7 +113,12 @@ local function start(): RemoteEvent
 		remote.OnServerEvent:Connect(function(player: Player, ...: unknown)
 			local mounted = activeHarness
 			if mounted ~= nil then
-				local result = mounted.handle(tostring(player.UserId), { ... })
+				local tuple = { ... }
+				local result = mounted.handle(tostring(player.UserId), tuple)
+				local resultHandler = intentResultHandler
+				if resultHandler ~= nil then
+					resultHandler(player, result, tuple)
+				end
 				local handler = validatedIntentHandler
 				if result.ok and result.intent ~= nil and handler ~= nil then
 					handler(player, result.intent)
@@ -135,9 +142,14 @@ local function setValidatedIntentHandler(handler: ValidatedIntentHandler?)
 	validatedIntentHandler = handler
 end
 
+local function setIntentResultHandler(handler: IntentResultHandler?)
+	intentResultHandler = handler
+end
+
 return table.freeze({
 	newHarness = newHarness,
 	start = start,
 	stop = stop,
 	setValidatedIntentHandler = setValidatedIntentHandler,
+	setIntentResultHandler = setIntentResultHandler,
 })

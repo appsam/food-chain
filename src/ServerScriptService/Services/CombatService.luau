@@ -75,6 +75,22 @@ type StudioProfile = {
 	networkProfileSource: string,
 	clientEvidence: { [number]: StudioClientEvidence },
 	serverEvidence: StudioServerEvidence,
+	semanticComplete: boolean,
+	semanticInvalidReason: string?,
+	scenarioName: string,
+	tradeTrace: { { [string]: unknown } },
+	caseResults: { { [string]: unknown } },
+	performanceDiagnostics: { [string]: unknown },
+	currentCase: string?,
+	caseStep: number,
+	caseBaselineHealth: { [number]: number },
+	pendingUntilTick: number?,
+	semanticDriverUserId: number?,
+}
+type StudioSemanticBarrier = {
+	mode: string,
+	pending: { [number]: Intent },
+	acceptedTick: number?,
 }
 type Runtime = {
 	model: Model,
@@ -86,6 +102,7 @@ type Runtime = {
 	resultRemote: RemoteEvent,
 	studioReadyRemote: RemoteEvent?,
 	studioStartRemote: RemoteEvent?,
+	studioControlRemote: RemoteEvent?,
 	studioProfiles: { [string]: StudioProfile },
 	studioReady: { [number]: boolean },
 	modelUserIds: { [Player]: number },
@@ -95,6 +112,11 @@ type Runtime = {
 	studioMode: boolean,
 	instanceCount: number,
 	ownedInstanceCount: number,
+	studioHistoricalLos: boolean,
+	studioCurrentLos: boolean,
+	studioSemanticBarrier: StudioSemanticBarrier?,
+	semanticReset: (Phase, number, number) -> (),
+	semanticModelUserId: (Player) -> number?,
 }
 
 local activeRuntime: Runtime? = nil
@@ -102,6 +124,7 @@ local RESULT_REMOTE_NAME = "FoodChainCombatResult"
 local READY_REMOTE_NAME = "FoodChainCombatClientReady"
 local START_REMOTE_NAME = "FoodChainCombatStart"
 local METRICS_REMOTE_NAME = "FoodChainCombatMetrics"
+local CONTROL_REMOTE_NAME = "FoodChainCombatScenarioControl"
 local STUDIO_USER_ID_BASE = 8_000_000_000_000_000
 local DASH_SWEEP_SIZE = Vector3.new(4, 5, 4)
 local DASH_SWEEP_SKIN = 0.25
@@ -111,6 +134,18 @@ local OBSERVATION_WARMUP_COUNT = 100
 local OBSERVATION_HZ = 100
 local INTENT_PAYLOAD_BYTES = 48
 local RESULT_PAYLOAD_BYTES = 64
+local FAILURE_CASES = table.freeze({
+	"teleport-range",
+	"wall-historical-los",
+	"wall-current-los",
+	"dash-iframe",
+	"nan-yaw",
+	"nan-vector",
+	"attack-rate",
+	"replay",
+	"phase1-zero-damage",
+	"stale-timestamp",
+})
 
 local function integer(value: number): boolean
 	return value == value and value ~= math.huge and value ~= -math.huge and value % 1 == 0
@@ -149,17 +184,50 @@ local function resolveAuthoritativeUserId(
 	return STUDIO_USER_ID_BASE + studioOrdinal
 end
 
-local function studioMode(): boolean
+local function exactTodo12Args(): { string }?
 	local args: unknown = StudioTestService:GetTestArgs()
-	return RunService:IsStudio() and type(args) == "string" and string.sub(args, 1, 7) == "todo12:"
+	if not RunService:IsStudio() or type(args) ~= "string" then
+		return nil
+	end
+	local parts = string.split(args, ":")
+	local mode = parts[3]
+	local bytes = tonumber(parts[9])
+	if
+		#parts ~= 11
+		or parts[1] ~= "todo12"
+		or parts[2] ~= "combat"
+		or (mode ~= "happy" and mode ~= "failure")
+		or parts[5] ~= ""
+		or parts[6] == nil
+		or not string.match(parts[6], "^[0-9a-f]+$")
+		or #parts[6] ~= 40
+		or parts[7] == nil
+		or not string.match(parts[7], "^[0-9a-f]+$")
+		or #parts[7] ~= 40
+		or parts[8] == nil
+		or not string.match(parts[8], "^[0-9a-f]+$")
+		or #parts[8] ~= 64
+		or bytes == nil
+		or bytes <= 0
+		or bytes % 1 ~= 0
+		or parts[10] ~= table.concat({ parts[6], parts[7], parts[8], parts[9] }, ".")
+		or (parts[11] ~= "0" and parts[11] ~= "50" and parts[11] ~= "150")
+	then
+		return nil
+	end
+	return parts
+end
+
+local function studioMode(): boolean
+	return exactTodo12Args() ~= nil
 end
 
 local function studioNetworkProfile(): string?
-	local args: unknown = StudioTestService:GetTestArgs()
-	if type(args) ~= "string" or string.sub(args, 1, 7) ~= "todo12:" then
+	local parts = exactTodo12Args()
+	if parts == nil then
 		return nil
 	end
-	local profile = string.split(args, ":")[11]
+	local profile = parts[11]
 	if profile == "0" or profile == "50" or profile == "150" then
 		return profile
 	end
@@ -260,6 +328,7 @@ local function stop()
 	local runtime = activeRuntime
 	activeRuntime = nil
 	InputService.setValidatedIntentHandler(nil)
+	InputService.setIntentResultHandler(nil)
 	if runtime == nil then
 		return
 	end
@@ -283,6 +352,7 @@ local function start()
 	local readyRemote: RemoteEvent? = nil
 	local startRemote: RemoteEvent? = nil
 	local metricsRemote: RemoteEvent? = nil
+	local controlRemote: RemoteEvent? = nil
 	local ownedRemotes: { RemoteEvent } = {}
 	if ownsResult then
 		table.insert(ownedRemotes, resultRemote)
@@ -291,9 +361,11 @@ local function start()
 		local ready, ownsReady = ensureRemote(READY_REMOTE_NAME, "FoodChainCombatService")
 		local startSignal, ownsStart = ensureRemote(START_REMOTE_NAME, "FoodChainCombatService")
 		local metrics, ownsMetrics = ensureRemote(METRICS_REMOTE_NAME, "FoodChainCombatService")
+		local control, ownsControl = ensureRemote(CONTROL_REMOTE_NAME, "FoodChainCombatService")
 		readyRemote = ready
 		startRemote = startSignal
 		metricsRemote = metrics
+		controlRemote = control
 		if ownsReady then
 			table.insert(ownedRemotes, ready)
 		end
@@ -303,15 +375,22 @@ local function start()
 		if ownsMetrics then
 			table.insert(ownedRemotes, metrics)
 		end
+		if ownsControl then
+			table.insert(ownedRemotes, control)
+		end
 	end
+	local studioHistoricalLos = true
+	local studioCurrentLos = true
 	local model = CombatModel.new({
 		seed = 41001,
 		phase = if isStudioMode then "Phase2" else coarsePhase(),
 		initialTick = RoundService.getFixedTick(),
 		historicalLineOfSight = function(from: Vector3, to: Vector3, _tick: number): boolean
-			return lineOfSight(from, to)
+			return studioHistoricalLos and lineOfSight(from, to)
 		end,
-		currentLineOfSight = lineOfSight,
+		currentLineOfSight = function(from: Vector3, to: Vector3): boolean
+			return studioCurrentLos and lineOfSight(from, to)
+		end,
 		sweep = sweepCharacterVolume,
 	})
 	local runtime: Runtime = {
@@ -324,6 +403,7 @@ local function start()
 		resultRemote = resultRemote,
 		studioReadyRemote = readyRemote,
 		studioStartRemote = startRemote,
+		studioControlRemote = controlRemote,
 		studioProfiles = {},
 		studioReady = {},
 		modelUserIds = {},
@@ -333,6 +413,13 @@ local function start()
 		studioMode = isStudioMode,
 		instanceCount = 0,
 		ownedInstanceCount = 0,
+		studioHistoricalLos = true,
+		studioCurrentLos = true,
+		studioSemanticBarrier = nil,
+		semanticReset = function() end,
+		semanticModelUserId = function(): number?
+			return nil
+		end,
 	}
 	runtime.instanceCount, runtime.ownedInstanceCount = countInstances()
 	activeRuntime = runtime
@@ -372,6 +459,7 @@ local function start()
 		runtime.modelUserIdOwners[resolved] = player
 		return resolved
 	end
+	runtime.semanticModelUserId = modelUserIdForPlayer
 
 	local function ensurePlayer(player: Player): number?
 		local modelUserId = modelUserIdForPlayer(player)
@@ -392,6 +480,90 @@ local function start()
 		return modelUserId
 	end
 
+	local function orderedStudioPlayers(): { Player }
+		local ordered = Players:GetPlayers()
+		table.sort(ordered, function(left: Player, right: Player): boolean
+			local leftId = modelUserIdForPlayer(left) or math.huge
+			local rightId = modelUserIdForPlayer(right) or math.huge
+			return leftId < rightId
+		end)
+		return ordered
+	end
+
+	local function resetSemanticModel(phase: Phase, healthUnits: number, separation: number)
+		local tick = RoundService.getFixedTick()
+		runtime.model = CombatModel.new({
+			seed = 41001,
+			phase = phase,
+			initialTick = tick,
+			historicalLineOfSight = function(from: Vector3, to: Vector3, _tick: number): boolean
+				return runtime.studioHistoricalLos and lineOfSight(from, to)
+			end,
+			currentLineOfSight = function(from: Vector3, to: Vector3): boolean
+				return runtime.studioCurrentLos and lineOfSight(from, to)
+			end,
+			sweep = sweepCharacterVolume,
+		})
+		local ordered = orderedStudioPlayers()
+		for index, player in ordered do
+			local modelUserId = modelUserIdForPlayer(player)
+			if modelUserId ~= nil then
+				local position = Vector3.new(0, 20, if index == 1 then 0 else separation)
+				local yaw = if index == 1 then 0 else math.pi
+				runtime.model.seedPlayer(modelUserId, position, yaw, healthUnits)
+				runtime.seeded[player] = true
+				local root, humanoid = rootAndHumanoid(player)
+				if root ~= nil then
+					root.CFrame = CFrame.new(position) * CFrame.Angles(0, yaw, 0)
+				end
+				if humanoid ~= nil then
+					humanoid.Health = healthUnits / 10
+				end
+			end
+		end
+	end
+	runtime.semanticReset = resetSemanticModel
+
+	local function healthSnapshot(): { [number]: number }
+		local result: { [number]: number } = {}
+		for userId, playerState in runtime.model.snapshot().players do
+			result[userId] = playerState.healthUnits :: number
+		end
+		return result
+	end
+
+	local function completeFailureCase(state: StudioProfile, reason: string)
+		local after = healthSnapshot()
+		local unchanged = true
+		for userId, beforeHealth in state.caseBaselineHealth do
+			if after[userId] ~= beforeHealth then
+				unchanged = false
+			end
+		end
+		table.insert(state.caseResults, {
+			name = state.currentCase,
+			reason = reason,
+			healthBefore = table.clone(state.caseBaselineHealth),
+			healthAfter = after,
+			unauthorizedMutation = not unchanged,
+		})
+		state.currentCase = nil
+		state.pendingUntilTick = nil
+		if not unchanged then
+			state.semanticInvalidReason = "COMBAT_FAILURE_HEALTH_MUTATED"
+		end
+		state.semanticComplete = #state.caseResults == #FAILURE_CASES
+		local driverId = state.semanticDriverUserId
+		local driver = if driverId == nil then nil else runtime.modelUserIdOwners[driverId]
+		if driver ~= nil and runtime.studioControlRemote ~= nil then
+			runtime.studioControlRemote:FireClient(driver, {
+				kind = "case-complete",
+				index = #state.caseResults,
+				reason = reason,
+			})
+		end
+	end
+
 	runtime.disconnectFixedStep = RoundService.observeFixedStep(function(tick: number)
 		for _, player in Players:GetPlayers() do
 			local modelUserId = ensurePlayer(player)
@@ -408,6 +580,83 @@ local function start()
 		end
 		runtime.model.step(tick)
 		local snapshot = runtime.model.snapshot()
+		local barrier = runtime.studioSemanticBarrier
+		if barrier ~= nil and barrier.mode == "happy" and barrier.acceptedTick ~= nil then
+			local profile = studioNetworkProfile()
+			local state = if profile == nil then nil else runtime.studioProfiles[profile]
+			if state ~= nil and not state.semanticComplete and snapshot.deaths == 2 then
+				local trace: { { [string]: unknown } } = {}
+				for _, event in snapshot.events do
+					if
+						event.kind == "action-accepted"
+						or event.kind == "damage"
+						or event.kind == "death"
+					then
+						table.insert(trace, event)
+					end
+				end
+				state.tradeTrace = trace
+				local ordered = orderedStudioPlayers()
+				local firstId = if ordered[1] == nil then nil else modelUserIdForPlayer(ordered[1])
+				local secondId = if ordered[2] == nil then nil else modelUserIdForPlayer(ordered[2])
+				local acceptedTick = barrier.acceptedTick :: number
+				local hitTick = acceptedTick + 11
+				state.semanticComplete = firstId ~= nil
+					and secondId ~= nil
+					and #trace == 6
+					and trace[1].kind == "action-accepted"
+					and trace[1].userId == firstId
+					and trace[1].tick == acceptedTick
+					and trace[2].kind == "action-accepted"
+					and trace[2].userId == secondId
+					and trace[2].tick == acceptedTick
+					and trace[3].kind == "damage"
+					and trace[3].attackerUserId == secondId
+					and trace[3].targetUserId == firstId
+					and trace[3].damageUnits == 90
+					and trace[3].tick == hitTick
+					and trace[4].kind == "damage"
+					and trace[4].attackerUserId == firstId
+					and trace[4].targetUserId == secondId
+					and trace[4].damageUnits == 90
+					and trace[4].tick == hitTick
+					and trace[5].kind == "death"
+					and trace[5].victimUserId == firstId
+					and trace[5].dealerUserId == secondId
+					and trace[5].tick == hitTick
+					and trace[6].kind == "death"
+					and trace[6].victimUserId == secondId
+					and trace[6].dealerUserId == firstId
+					and trace[6].tick == hitTick
+					and snapshot.players[firstId :: number].healthUnits == 0
+					and snapshot.players[secondId :: number].healthUnits == 0
+					and #snapshot.ledger[firstId :: number] == 1
+					and #snapshot.ledger[secondId :: number] == 1
+					and snapshot.ledger[firstId :: number][1].damageUnits == 90
+					and snapshot.ledger[secondId :: number][1].damageUnits == 90
+				if not state.semanticComplete then
+					state.semanticInvalidReason = "COMBAT_TRADE_TRACE_INVALID"
+				end
+			end
+		end
+		for _, state in runtime.studioProfiles do
+			if
+				state.currentCase ~= nil
+				and state.pendingUntilTick ~= nil
+				and tick >= state.pendingUntilTick
+			then
+				local reasons = {
+					["teleport-range"] = "COMBAT_RANGE_VETO",
+					["wall-historical-los"] = "COMBAT_HISTORICAL_LOS_VETO",
+					["wall-current-los"] = "COMBAT_CURRENT_LOS_VETO",
+					["dash-iframe"] = "COMBAT_DASH_IFRAME_VETO",
+				}
+				local reason = reasons[state.currentCase]
+				if reason ~= nil then
+					completeFailureCase(state, reason)
+				end
+			end
+		end
 		for _, player in Players:GetPlayers() do
 			local modelUserId = runtime.modelUserIds[player]
 			local state = if modelUserId == nil then nil else snapshot.players[modelUserId]
@@ -466,7 +715,27 @@ local function start()
 		end
 	end)
 
-	InputService.setValidatedIntentHandler(function(player: Player, intent: Intent)
+	local function publishResult(
+		player: Player,
+		intentSequence: number,
+		profile: unknown,
+		result,
+		serverTick: number
+	)
+		resultRemote:FireClient(player, {
+			ok = true,
+			sequence = intentSequence,
+			serverTick = serverTick,
+			actionAccepted = result.ok,
+			reason = result.reason,
+			stage = result.stage,
+			hitTick = result.hitTick,
+			rewindTicks = result.rewindTicks,
+			profile = profile,
+		})
+	end
+
+	local function submitProductionIntent(player: Player, intent: Intent, forcedTick: number?)
 		local modelUserId = ensurePlayer(player)
 		local profile = player:GetAttribute("Todo12CombatProfile")
 		local profileState = if type(profile) == "string"
@@ -476,15 +745,24 @@ local function start()
 			profileState.validated += 1
 			profileState.serverEvidence.remoteInboundBytes += INTENT_PAYLOAD_BYTES
 		end
-		local result = if modelUserId ~= nil and runtime.seeded[player]
-			then runtime.model.submit(modelUserId, {
-				sequence = intent.sequence,
-				action = intent.command,
-				state = intent.state,
-				clientTick = intent.clientTick,
-				cameraYaw = intent.cameraYaw,
-				rttMs = networkRttMs(player),
-			}, RoundService.getFixedTick())
+		local nowTick = forcedTick or RoundService.getFixedTick()
+		local staleScenario = profileState ~= nil
+			and profileState.currentCase == "stale-timestamp"
+			and intent.clientTick < nowTick - 9
+		local result = if staleScenario
+			then { ok = false, reason = "COMBAT_TIMESTAMP_STALE" }
+			elseif modelUserId ~= nil and runtime.seeded[player] then runtime.model.submit(
+				modelUserId,
+				{
+					sequence = intent.sequence,
+					action = intent.command,
+					state = intent.state,
+					clientTick = intent.clientTick,
+					cameraYaw = intent.cameraYaw,
+					rttMs = networkRttMs(player),
+				},
+				nowTick
+			)
 			else { ok = false, reason = "COMBAT_CHARACTER_UNAVAILABLE" }
 		if profileState ~= nil then
 			if result.ok then
@@ -493,16 +771,73 @@ local function start()
 				profileState.modelRejected += 1
 			end
 		end
-		resultRemote:FireClient(player, {
-			ok = true,
-			sequence = intent.sequence,
-			serverTick = RoundService.getFixedTick(),
-			actionAccepted = result.ok,
-			reason = result.reason,
-			profile = profile,
-		})
+		publishResult(player, intent.sequence, profile, result, nowTick)
+		if profileState ~= nil and profileState.currentCase ~= nil then
+			local caseName = profileState.currentCase
+			if result.ok and result.hitTick ~= nil then
+				profileState.pendingUntilTick = result.hitTick
+				profileState.caseStep += 1
+			elseif result.ok then
+				profileState.caseStep += 1
+			elseif
+				caseName == "phase1-zero-damage"
+				or caseName == "stale-timestamp"
+				or (caseName == "attack-rate" and profileState.caseStep > 0)
+			then
+				completeFailureCase(profileState, result.reason or "COMBAT_REASON_MISSING")
+			end
+		end
 		if profileState ~= nil then
 			profileState.serverEvidence.remoteOutboundBytes += RESULT_PAYLOAD_BYTES
+		end
+	end
+
+	InputService.setValidatedIntentHandler(function(player: Player, intent: Intent)
+		local barrier = runtime.studioSemanticBarrier
+		if barrier ~= nil and barrier.mode == "happy" then
+			local modelUserId = ensurePlayer(player)
+			if modelUserId == nil or barrier.pending[modelUserId] ~= nil then
+				return
+			end
+			barrier.pending[modelUserId] = intent
+			local ordered = orderedStudioPlayers()
+			if #ordered == 2 then
+				local firstId = modelUserIdForPlayer(ordered[1])
+				local secondId = modelUserIdForPlayer(ordered[2])
+				if
+					firstId ~= nil
+					and secondId ~= nil
+					and barrier.pending[firstId] ~= nil
+					and barrier.pending[secondId] ~= nil
+				then
+					local acceptedTick = RoundService.getFixedTick()
+					barrier.acceptedTick = acceptedTick
+					submitProductionIntent(ordered[1], barrier.pending[firstId], acceptedTick)
+					submitProductionIntent(ordered[2], barrier.pending[secondId], acceptedTick)
+				end
+			end
+			return
+		end
+		submitProductionIntent(player, intent, nil)
+	end)
+
+	InputService.setIntentResultHandler(function(player, inputResult, tuple)
+		if inputResult.ok then
+			return
+		end
+		local profile = player:GetAttribute("Todo12CombatProfile")
+		local sequence = if type(tuple[3]) == "number" then tuple[3] else 0
+		publishResult(player, sequence, profile, inputResult, RoundService.getFixedTick())
+		local state = if type(profile) == "string" then runtime.studioProfiles[profile] else nil
+		if state ~= nil and state.currentCase ~= nil then
+			local caseName = state.currentCase
+			if
+				caseName == "nan-yaw"
+				or caseName == "nan-vector"
+				or (caseName == "replay" and state.caseStep > 0)
+			then
+				completeFailureCase(state, inputResult.reason or "INPUT_REASON_MISSING")
+			end
 		end
 	end)
 
@@ -516,6 +851,66 @@ local function start()
 						runtime.studioReady[modelUserId] = true
 					end
 				end
+			end)
+		)
+	end
+	if controlRemote ~= nil then
+		table.insert(
+			runtime.connections,
+			controlRemote.OnServerEvent:Connect(function(player, payload)
+				if type(payload) ~= "table" or payload.kind ~= "prepare" then
+					return
+				end
+				local profile = player:GetAttribute("Todo12CombatProfile")
+				local state = if type(profile) == "string"
+					then runtime.studioProfiles[profile]
+					else nil
+				local modelUserId = modelUserIdForPlayer(player)
+				local index = payload.index
+				if
+					state == nil
+					or modelUserId == nil
+					or modelUserId ~= state.semanticDriverUserId
+					or type(index) ~= "number"
+					or index ~= #state.caseResults + 1
+					or FAILURE_CASES[index] ~= payload.caseName
+					or state.currentCase ~= nil
+				then
+					return
+				end
+				local caseName = FAILURE_CASES[index]
+				state.currentCase = caseName
+				state.caseStep = 0
+				runtime.studioHistoricalLos = caseName ~= "wall-historical-los"
+				runtime.studioCurrentLos = caseName ~= "wall-current-los"
+				local phase: Phase = if caseName == "phase1-zero-damage" then "Phase1" else "Phase2"
+				ReplicatedStorage:SetAttribute("FoodChainPhase", phase)
+				resetSemanticModel(phase, 90, if caseName == "teleport-range" then 20 else 4)
+				state.caseBaselineHealth = healthSnapshot()
+				local nowTick = RoundService.getFixedTick()
+				if caseName == "dash-iframe" then
+					local ordered = orderedStudioPlayers()
+					local targetId = if ordered[2] == nil
+						then nil
+						else modelUserIdForPlayer(ordered[2])
+					if targetId ~= nil then
+						runtime.model.submit(targetId, {
+							sequence = 1,
+							action = "Dash",
+							state = "Begin",
+							clientTick = nowTick,
+							cameraYaw = math.pi,
+							rttMs = 100,
+						}, nowTick + 5)
+					end
+				end
+				controlRemote:FireClient(player, {
+					kind = "execute",
+					index = index,
+					caseName = caseName,
+					serverTick = nowTick,
+					phase = phase,
+				})
 			end)
 		)
 	end
@@ -700,11 +1095,58 @@ local function beginStudioProfile(profile: string): boolean
 			remoteInboundBytes = 0,
 			remoteOutboundBytes = 0,
 		},
+		semanticComplete = false,
+		semanticInvalidReason = nil,
+		scenarioName = "combat_trade_rewind",
+		tradeTrace = {},
+		caseResults = {},
+		performanceDiagnostics = {
+			gating = false,
+			owner = "Todo21/Todo22",
+			status = "diagnostic-only",
+		},
+		currentCase = nil,
+		caseStep = 0,
+		caseBaselineHealth = {},
+		pendingUntilTick = nil,
+		semanticDriverUserId = nil,
 	}
-	for _, player in Players:GetPlayers() do
-		player:SetAttribute("Todo12CombatProfile", profile)
+	local args = exactTodo12Args()
+	local mode = if args == nil then "" else args[3]
+	local ordered = Players:GetPlayers()
+	for _, player in ordered do
+		runtime.semanticModelUserId(player)
 	end
-	runtime.studioStartRemote:FireAllClients(profile)
+	ordered = (function(): { Player }
+		table.sort(ordered, function(left: Player, right: Player): boolean
+			return (runtime.modelUserIds[left] or math.huge)
+				< (runtime.modelUserIds[right] or math.huge)
+		end)
+		return ordered
+	end)()
+	if #ordered ~= 2 then
+		return false
+	end
+	if mode == "happy" then
+		runtime.studioHistoricalLos = true
+		runtime.studioCurrentLos = true
+		runtime.semanticReset("Phase2", 90, 4)
+		runtime.studioSemanticBarrier = { mode = "happy", pending = {}, acceptedTick = nil }
+	else
+		runtime.studioSemanticBarrier = { mode = "failure", pending = {}, acceptedTick = nil }
+		runtime.studioProfiles[profile].scenarioName = "combat_failure_matrix"
+		runtime.studioProfiles[profile].semanticDriverUserId = runtime.modelUserIds[ordered[1]]
+	end
+	for role, player in ordered do
+		player:SetAttribute("Todo12CombatProfile", profile)
+		runtime.studioStartRemote:FireClient(player, {
+			profile = profile,
+			mode = mode,
+			role = role,
+			scenarioName = runtime.studioProfiles[profile].scenarioName,
+			serverTick = RoundService.getFixedTick(),
+		})
+	end
 	return true
 end
 

@@ -16,6 +16,7 @@ local ready = ReplicatedStorage:WaitForChild("FoodChainCombatClientReady") :: Re
 local start = ReplicatedStorage:WaitForChild("FoodChainCombatStart") :: RemoteEvent
 local result = ReplicatedStorage:WaitForChild("FoodChainCombatResult") :: RemoteEvent
 local metrics = ReplicatedStorage:WaitForChild("FoodChainCombatMetrics") :: RemoteEvent
+local control = ReplicatedStorage:WaitForChild("FoodChainCombatScenarioControl") :: RemoteEvent
 local input = ReplicatedStorage:WaitForChild("FoodChainInputIntent") :: RemoteEvent
 local player = Players.LocalPlayer
 local SAMPLE_COUNT = 1000
@@ -23,7 +24,6 @@ local NETWORK_WARMUP_COUNT = 50
 local FRAME_WARMUP_COUNT = 60
 local OBSERVATION_WARMUP_COUNT = 100
 local OBSERVATION_HZ = 100
-local INTENT_HZ = 60
 local CHUNK_SIZE = 25
 local INTENT_PAYLOAD_BYTES = 48
 local RESULT_PAYLOAD_BYTES = 64
@@ -46,6 +46,43 @@ local remoteOutboundKiBps: { number } = {}
 local remoteCombinedKiBps: { number } = {}
 local evidenceSent = false
 local instanceCount = #game:GetDescendants()
+local semanticMode = ""
+local semanticRole = 0
+local failureIndex = 0
+local FAILURE_CASES = table.freeze({
+	"teleport-range",
+	"wall-historical-los",
+	"wall-current-los",
+	"dash-iframe",
+	"nan-yaw",
+	"nan-vector",
+	"attack-rate",
+	"replay",
+	"phase1-zero-damage",
+	"stale-timestamp",
+})
+
+local function sendSemanticIntent(
+	command: unknown,
+	state: unknown,
+	intentSequence: unknown,
+	clientTick: unknown,
+	cameraYaw: unknown,
+	phase: unknown
+)
+	input:FireServer(command, state, intentSequence, clientTick, cameraYaw, phase)
+end
+
+local function prepareNextFailure()
+	if semanticRole ~= 1 then
+		return
+	end
+	failureIndex += 1
+	local caseName = FAILURE_CASES[failureIndex]
+	if caseName ~= nil then
+		control:FireServer({ kind = "prepare", index = failureIndex, caseName = caseName })
+	end
+end
 
 game.DescendantAdded:Connect(function()
 	instanceCount += 1
@@ -214,20 +251,57 @@ RunService.Heartbeat:Connect(function(deltaSeconds: number)
 	sendEvidenceIfComplete()
 end)
 
-start.OnClientEvent:Connect(function(profile)
+control.OnClientEvent:Connect(function(payload)
+	if type(payload) ~= "table" then
+		return
+	end
+	if payload.kind == "case-complete" then
+		prepareNextFailure()
+		return
+	end
+	if payload.kind ~= "execute" or semanticRole ~= 1 then
+		return
+	end
+	local caseName = payload.caseName
+	local serverTick = payload.serverTick
+	local phase = payload.phase
+	if caseName == "nan-yaw" then
+		sequence += 1
+		sendSemanticIntent("Attack", "Begin", sequence, serverTick, 0 / 0, phase)
+	elseif caseName == "nan-vector" then
+		sequence += 1
+		sendSemanticIntent("Attack", "Begin", sequence, serverTick, Vector3.new(0 / 0, 0, 0), phase)
+	elseif caseName == "attack-rate" then
+		sequence += 1
+		sendSemanticIntent("Attack", "Begin", sequence, serverTick, 0, phase)
+		sequence += 1
+		sendSemanticIntent("Attack", "Begin", sequence, serverTick, 0, phase)
+	elseif caseName == "replay" then
+		sequence += 1
+		sendSemanticIntent("Attack", "Begin", sequence, serverTick, 0, phase)
+		sendSemanticIntent("Attack", "Begin", sequence, serverTick, 0, phase)
+	elseif caseName == "stale-timestamp" then
+		sequence += 1
+		sendSemanticIntent("Attack", "Begin", sequence, math.max(0, serverTick - 60), 0, phase)
+	else
+		sequence += 1
+		sendSemanticIntent("Attack", "Begin", sequence, serverTick, 0, phase)
+	end
+end)
+
+start.OnClientEvent:Connect(function(payload)
+	if type(payload) ~= "table" then
+		return
+	end
+	local profile = payload.profile
 	started = true
 	activeProfile = profile
+	semanticMode = payload.mode
+	semanticRole = payload.role
 	remoteInboundBytes = 0
 	remoteOutboundBytes = 0
 	evidenceSent = false
-	sampler = PerformanceSampler.new({
-		sampleCount = SAMPLE_COUNT,
-		frameWarmupSamples = FRAME_WARMUP_COUNT,
-		observationWarmupSamples = OBSERVATION_WARMUP_COUNT,
-		observationHz = OBSERVATION_HZ,
-		intentHz = INTENT_HZ,
-		intentCount = NETWORK_WARMUP_COUNT + SAMPLE_COUNT,
-	})
+	sampler = nil
 	table.clear(sentAt)
 	table.clear(ackSamplesMs)
 	table.clear(convergenceSamplesMs)
@@ -240,6 +314,14 @@ start.OnClientEvent:Connect(function(profile)
 	table.clear(remoteCombinedKiBps)
 	player:SetAttribute("Todo12CombatProfile", profile)
 	player:SetAttribute("Todo12NetworkProfileSource", "StudioNetworkSettings")
+	if semanticMode == "happy" then
+		sequence += 1
+		local yaw = if semanticRole == 1 then 0 else math.pi
+		sendSemanticIntent("Attack", "Begin", sequence, payload.serverTick, yaw, "Phase2")
+	elseif semanticMode == "failure" then
+		failureIndex = 0
+		prepareNextFailure()
+	end
 end)
 
 ready:FireServer(player.UserId)
