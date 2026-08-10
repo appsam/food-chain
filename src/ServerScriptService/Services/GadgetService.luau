@@ -688,12 +688,18 @@ local function activate(
 	local inventoryBefore = InventoryService.getGadgetSnapshot()
 	local result = runtime.model.activate(request)
 	local inventoryAfter = InventoryService.getGadgetSnapshot()
-	if gadgetId == "SealCharm" and result.itemId ~= nil then
-		runtime.summary.authoritativeSealBefore = inventoryIdentity(inventoryBefore, result.itemId)
-		runtime.summary.authoritativeSealAfter = inventoryIdentity(inventoryAfter, result.itemId)
-	elseif gadgetId == "ThiefGlove" and result.itemId ~= nil then
-		runtime.summary.authoritativeTheftBefore = inventoryIdentity(inventoryBefore, result.itemId)
-		runtime.summary.authoritativeTheftAfter = inventoryIdentity(inventoryAfter, result.itemId)
+	if result.replay ~= true then
+		if gadgetId == "SealCharm" and result.itemId ~= nil then
+			runtime.summary.authoritativeSealBefore =
+				inventoryIdentity(inventoryBefore, result.itemId)
+			runtime.summary.authoritativeSealAfter =
+				inventoryIdentity(inventoryAfter, result.itemId)
+		elseif gadgetId == "ThiefGlove" and result.itemId ~= nil then
+			runtime.summary.authoritativeTheftBefore =
+				inventoryIdentity(inventoryBefore, result.itemId)
+			runtime.summary.authoritativeTheftAfter =
+				inventoryIdentity(inventoryAfter, result.itemId)
+		end
 	end
 	if
 		result.ok and applyWorldEffect(runtime, player, gadgetId, request, result, position, target)

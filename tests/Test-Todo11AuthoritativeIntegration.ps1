@@ -27,6 +27,7 @@ Assert-Contains $suite 'authoritative-inventory-rejection-refunds-once' 'TODO11_
 Assert-Contains $suite 'authoritativeSealBefore' 'TODO11_HAPPY_SEAL_IDENTITY_ORACLE_MISSING'
 Assert-Contains $suite 'authoritativeTheftBefore' 'TODO11_HAPPY_THEFT_IDENTITY_ORACLE_MISSING'
 Assert-Contains $suite 'authoritativeCraftResult' 'TODO11_HAPPY_CRAFT_ORACLE_MISSING'
+Assert-Contains $service 'if result\.replay ~= true then\s+if gadgetId == "SealCharm"' 'TODO11_REPLAY_OVERWRITES_AUTHORITATIVE_IDENTITY'
 
 [pscustomobject]@{
     ok = $true
@@ -34,4 +35,5 @@ Assert-Contains $suite 'authoritativeCraftResult' 'TODO11_HAPPY_CRAFT_ORACLE_MIS
     authoritativeVersions = $true
     rejectionCompensated = $true
     studioIdentityOracle = $true
+    replayPreservesIdentityTransition = $true
 } | ConvertTo-Json -Compress
