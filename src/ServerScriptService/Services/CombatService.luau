@@ -92,6 +92,13 @@ type StudioProfile = {
 	lastInputServerTick: number?,
 	lastInputClientTick: number?,
 	lastInputRewindTicks: number?,
+	dashControlAcks: { [number]: boolean },
+	dashBarrierPendingCount: number,
+	dashTargetInputOutcome: string?,
+	dashTargetInputReason: string?,
+	dashTargetInputSequence: number?,
+	dashTargetModelOutcome: string?,
+	dashTargetModelReason: string?,
 }
 type StudioSemanticBarrier = {
 	mode: string,
@@ -565,6 +572,13 @@ local function start()
 			unauthorizedMutation = not unchanged,
 			completionTick = RoundService.getFixedTick(),
 			trace = failureTrace,
+			dashControlAcks = table.clone(state.dashControlAcks),
+			dashBarrierPendingCount = state.dashBarrierPendingCount,
+			dashTargetInputOutcome = state.dashTargetInputOutcome,
+			dashTargetInputReason = state.dashTargetInputReason,
+			dashTargetInputSequence = state.dashTargetInputSequence,
+			dashTargetModelOutcome = state.dashTargetModelOutcome,
+			dashTargetModelReason = state.dashTargetModelReason,
 		})
 		state.currentCase = nil
 		state.pendingUntilTick = nil
@@ -802,6 +816,13 @@ local function start()
 			else
 				profileState.modelRejected += 1
 			end
+			if
+				profileState.currentCase == "dash-iframe"
+				and modelUserId ~= profileState.semanticDriverUserId
+			then
+				profileState.dashTargetModelOutcome = if result.ok then "accepted" else "rejected"
+				profileState.dashTargetModelReason = result.reason
+			end
 		end
 		publishResult(player, intent.sequence, profile, result, nowTick)
 		if profileState ~= nil and profileState.currentCase ~= nil then
@@ -841,6 +862,16 @@ local function start()
 					return
 				end
 				barrier.pending[modelUserId] = intent
+				local pendingCount = 0
+				for _ in barrier.pending do
+					pendingCount += 1
+				end
+				state.dashBarrierPendingCount = pendingCount
+				if modelUserId ~= driverId then
+					state.dashTargetInputOutcome = "validated"
+					state.dashTargetInputReason = nil
+					state.dashTargetInputSequence = intent.sequence
+				end
 				local targetId: number? = nil
 				for candidateId in runtime.modelUserIdOwners do
 					if candidateId ~= driverId then
@@ -911,6 +942,12 @@ local function start()
 			state.lastInputClientTick = if type(tuple[4]) == "number" then tuple[4] else nil
 			state.lastInputRewindTicks = nil
 			local caseName = state.currentCase
+			local modelUserId = runtime.modelUserIds[player]
+			if caseName == "dash-iframe" and modelUserId ~= state.semanticDriverUserId then
+				state.dashTargetInputOutcome = "rejected"
+				state.dashTargetInputReason = inputResult.reason
+				state.dashTargetInputSequence = sequence
+			end
 			if
 				caseName == "nan-yaw"
 				or caseName == "nan-vector"
@@ -938,7 +975,7 @@ local function start()
 		table.insert(
 			runtime.connections,
 			controlRemote.OnServerEvent:Connect(function(player, payload)
-				if type(payload) ~= "table" or payload.kind ~= "prepare" then
+				if type(payload) ~= "table" then
 					return
 				end
 				local profile = player:GetAttribute("Todo12CombatProfile")
@@ -946,6 +983,26 @@ local function start()
 					then runtime.studioProfiles[profile]
 					else nil
 				local modelUserId = modelUserIdForPlayer(player)
+				if payload.kind == "execute-ack" then
+					if
+						state ~= nil
+						and modelUserId ~= nil
+						and state.currentCase == payload.caseName
+						and payload.index == #state.caseResults + 1
+						and (payload.role == 1 or payload.role == 2)
+					then
+						local expectedRole = if modelUserId == state.semanticDriverUserId
+							then 1
+							else 2
+						if payload.role == expectedRole then
+							state.dashControlAcks[expectedRole] = true
+						end
+					end
+					return
+				end
+				if payload.kind ~= "prepare" then
+					return
+				end
 				local index = payload.index
 				if
 					state == nil
@@ -967,6 +1024,13 @@ local function start()
 				state.lastInputServerTick = nil
 				state.lastInputClientTick = nil
 				state.lastInputRewindTicks = nil
+				table.clear(state.dashControlAcks)
+				state.dashBarrierPendingCount = 0
+				state.dashTargetInputOutcome = nil
+				state.dashTargetInputReason = nil
+				state.dashTargetInputSequence = nil
+				state.dashTargetModelOutcome = nil
+				state.dashTargetModelReason = nil
 				local barrier = runtime.studioSemanticBarrier
 				if barrier ~= nil then
 					table.clear(barrier.pending)
@@ -989,13 +1053,7 @@ local function start()
 					serverTick = nowTick,
 					phase = phase,
 				}
-				controlRemote:FireClient(player, executePayload)
-				if caseName == "dash-iframe" then
-					local ordered = orderedStudioPlayers()
-					if ordered[2] ~= nil then
-						controlRemote:FireClient(ordered[2], executePayload)
-					end
-				end
+				controlRemote:FireAllClients(executePayload)
 			end)
 		)
 	end
@@ -1201,6 +1259,13 @@ local function beginStudioProfile(profile: string): boolean
 		lastInputServerTick = nil,
 		lastInputClientTick = nil,
 		lastInputRewindTicks = nil,
+		dashControlAcks = {},
+		dashBarrierPendingCount = 0,
+		dashTargetInputOutcome = nil,
+		dashTargetInputReason = nil,
+		dashTargetInputSequence = nil,
+		dashTargetModelOutcome = nil,
+		dashTargetModelReason = nil,
 	}
 	local args = exactTodo12Args()
 	local mode = if args == nil then "" else args[3]

@@ -506,6 +506,17 @@ table.insert(tests, {
 				local inputClientTick = if state == nil then nil else state.lastInputClientTick
 				local inputRewindTicks = if state == nil then nil else state.lastInputRewindTicks
 				local pendingUntilTick = if state == nil then nil else state.pendingUntilTick
+				local dashAck1 = if state == nil then nil else state.dashControlAcks[1]
+				local dashAck2 = if state == nil then nil else state.dashControlAcks[2]
+				local dashPendingCount = if state == nil then nil else state.dashBarrierPendingCount
+				local dashTargetInput = if state == nil then nil else state.dashTargetInputOutcome
+				local dashTargetInputReason = if state == nil
+					then nil
+					else state.dashTargetInputReason
+				local dashTargetModel = if state == nil then nil else state.dashTargetModelOutcome
+				local dashTargetModelReason = if state == nil
+					then nil
+					else state.dashTargetModelReason
 				error(
 					`COMBAT_FAILURE_SEMANTIC_TIMEOUT:currentCase={tostring(currentCase)}:caseResults={caseCount}:invalidReason={tostring(
 						invalidReason
@@ -515,7 +526,15 @@ table.insert(tests, {
 						inputServerTick
 					)}:lastInputClientTick={tostring(inputClientTick)}:lastInputRewindTicks={tostring(
 						inputRewindTicks
-					)}:pendingUntilTick={tostring(pendingUntilTick)}`
+					)}:pendingUntilTick={tostring(pendingUntilTick)}:dashAck1={tostring(
+						dashAck1
+					)}:dashAck2={tostring(dashAck2)}:dashPendingCount={tostring(
+						dashPendingCount
+					)}:dashTargetInput={tostring(dashTargetInput)}:dashTargetInputReason={tostring(
+						dashTargetInputReason
+					)}:dashTargetModel={tostring(dashTargetModel)}:dashTargetModelReason={tostring(
+						dashTargetModelReason
+					)}`
 				)
 			end
 			task.wait(0.05)
@@ -548,6 +567,15 @@ table.insert(tests, {
 			equal(caseResult.reason, expected[caseResult.name], `exact reason {caseResult.name}`)
 			equal(caseResult.unauthorizedMutation, false, `zero health mutation {caseResult.name}`)
 			if caseResult.name == "dash-iframe" then
+				equal(caseResult.dashControlAcks[1], true, "driver execute control ack")
+				equal(caseResult.dashControlAcks[2], true, "target execute control ack")
+				equal(caseResult.dashBarrierPendingCount, 2, "two validated client intents")
+				equal(caseResult.dashTargetInputOutcome, "validated", "target InputService outcome")
+				equal(
+					caseResult.dashTargetModelOutcome,
+					"accepted",
+					"target production model outcome"
+				)
 				local attackAccepted: { [string]: unknown }? = nil
 				local dashAccepted: { [string]: unknown }? = nil
 				local veto: { [string]: unknown }? = nil
@@ -1155,6 +1183,7 @@ table.insert(tests, {
 		local model = CombatModel.new({ seed = 41001, phase = "Phase2", initialTick = attackTick })
 		model.seedPlayer(101, Vector3.new(0, 0, 0), 0, 90)
 		model.seedPlayer(202, Vector3.new(0, 0, 4), math.pi, 90)
+		model.recordGeometry(attackTick)
 		local attack = model.submit(101, {
 			sequence = 1,
 			action = "Attack",

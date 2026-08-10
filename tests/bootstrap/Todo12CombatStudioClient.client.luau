@@ -269,6 +269,12 @@ control.OnClientEvent:Connect(function(payload)
 	end
 	local caseName = payload.caseName
 	local phase = payload.phase
+	control:FireServer({
+		kind = "execute-ack",
+		index = payload.index,
+		caseName = caseName,
+		role = semanticRole,
+	})
 	if caseName == "dash-iframe" and semanticRole == 2 then
 		sequence += 1
 		sendSemanticIntent("Dash", "Begin", sequence, semanticClientTick(), math.pi, phase)
