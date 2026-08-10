@@ -1438,6 +1438,58 @@ table.insert(tests, {
 })
 
 table.insert(tests, {
+	name = "queued-model-evaluation-uses-authoritative-receipt-tick",
+	class = "failure",
+	run = function(_seed: number)
+		local receivedTick = 107_182_287_828
+		local modelTick = 107_182_287_837
+		local queued = CombatModel.new({ seed = 41035, phase = "Phase2", initialTick = modelTick })
+		queued.seedPlayer(101, Vector3.new(0, 0, 0), 0, 90)
+		queued.seedPlayer(202, Vector3.new(0, 0, 4), math.pi, 90)
+		local accepted = queued.submit(101, {
+			sequence = 1,
+			action = "Attack",
+			state = "Begin",
+			clientTick = 107_182_287_827,
+			cameraYaw = 0,
+			rttMs = 0,
+		}, modelTick, receivedTick)
+		truthy(accepted.ok, "age-one at authoritative receipt survives server queue")
+		equal(accepted.hitTick, modelTick + 11, "action schedule remains anchored to model tick")
+		equal(
+			queued.snapshot().events[1].rewindTick,
+			modelTick - 6,
+			"rewind authority remains capped at model now-6"
+		)
+
+		local stale = CombatModel.new({ seed = 41035, phase = "Phase2", initialTick = modelTick })
+		stale.seedPlayer(101, Vector3.new(0, 0, 0), 0, 90)
+		stale.seedPlayer(202, Vector3.new(0, 0, 4), math.pi, 90)
+		local before = stale.snapshot().players[202].healthUnits
+		local rejected = stale.submit(101, {
+			sequence = 1,
+			action = "Attack",
+			state = "Begin",
+			clientTick = receivedTick - 8,
+			cameraYaw = 0,
+			rttMs = 0,
+		}, modelTick, receivedTick)
+		equal(rejected.reason, "COMBAT_TIMESTAMP_STALE", "rtt0 age-eight at receipt rejected")
+		stale.step(modelTick + 11)
+		equal(
+			stale.snapshot().players[202].healthUnits,
+			before,
+			"receipt-stale rejection no mutation"
+		)
+		return {
+			receivedTick = receivedTick,
+			modelTick = modelTick,
+			queueTicks = modelTick - receivedTick,
+		}
+	end,
+})
+
+table.insert(tests, {
 	name = "two-client-dash-relative-ticks-veto-hit",
 	class = "failure",
 	run = function(_seed: number)

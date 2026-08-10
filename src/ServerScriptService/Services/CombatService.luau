@@ -125,13 +125,16 @@ type StudioProfile = {
 type StudioSemanticBarrier = {
 	mode: string,
 	pending: { [number]: Intent },
+	receivedTicks: { [number]: number },
 	acceptedTick: number?,
 	scheduledPlayer: Player?,
 	scheduledIntent: Intent?,
 	scheduledIntentTick: number?,
+	scheduledIntentReceivedTick: number?,
 	scheduledAttackPlayer: Player?,
 	scheduledAttackIntent: Intent?,
 	scheduledAttackTick: number?,
+	scheduledAttackReceivedTick: number?,
 	dashDirectivePlayers: { [number]: Player },
 	dashDirectiveLastSentTicks: { [number]: number },
 	dashDirectiveCommandId: string?,
@@ -660,7 +663,7 @@ local function start()
 			})
 		end
 	end
-	local submitProductionIntent: (Player, Intent, number?) -> ()
+	local submitProductionIntent: (Player, Intent, number?, number?) -> ()
 	local function fireDashDirective(
 		state: StudioProfile,
 		barrier: StudioSemanticBarrier,
@@ -775,11 +778,13 @@ local function start()
 		then
 			local scheduledPlayer = scheduledBarrier.scheduledAttackPlayer :: Player
 			local scheduledIntent = scheduledBarrier.scheduledAttackIntent :: Intent
+			local receivedTick = scheduledBarrier.scheduledAttackReceivedTick
 			scheduledBarrier.scheduledAttackPlayer = nil
 			scheduledBarrier.scheduledAttackIntent = nil
 			scheduledBarrier.scheduledAttackTick = nil
+			scheduledBarrier.scheduledAttackReceivedTick = nil
 			scheduledBarrier.acceptedTick = tick
-			submitProductionIntent(scheduledPlayer, scheduledIntent, tick)
+			submitProductionIntent(scheduledPlayer, scheduledIntent, tick, receivedTick)
 		end
 		if
 			scheduledBarrier ~= nil
@@ -790,10 +795,12 @@ local function start()
 		then
 			local scheduledPlayer = scheduledBarrier.scheduledPlayer :: Player
 			local scheduledIntent = scheduledBarrier.scheduledIntent :: Intent
+			local receivedTick = scheduledBarrier.scheduledIntentReceivedTick
 			scheduledBarrier.scheduledPlayer = nil
 			scheduledBarrier.scheduledIntent = nil
 			scheduledBarrier.scheduledIntentTick = nil
-			submitProductionIntent(scheduledPlayer, scheduledIntent, tick)
+			scheduledBarrier.scheduledIntentReceivedTick = nil
+			submitProductionIntent(scheduledPlayer, scheduledIntent, tick, receivedTick)
 		end
 		runtime.model.step(tick)
 		local snapshot = runtime.model.snapshot()
@@ -1114,7 +1121,12 @@ local function start()
 		})
 	end
 
-	submitProductionIntent = function(player: Player, intent: Intent, forcedTick: number?)
+	submitProductionIntent = function(
+		player: Player,
+		intent: Intent,
+		forcedTick: number?,
+		receivedTick: number?
+	)
 		local modelUserId = ensurePlayer(player)
 		local profile = player:GetAttribute("Todo12CombatProfile")
 		local profileState = if type(profile) == "string"
@@ -1133,7 +1145,7 @@ local function start()
 				clientTick = intent.clientTick,
 				cameraYaw = intent.cameraYaw,
 				rttMs = networkRttMs(player),
-			}, nowTick)
+			}, nowTick, receivedTick)
 			else { ok = false, reason = "COMBAT_CHARACTER_UNAVAILABLE" }
 		if profileState ~= nil then
 			profileState.lastInputOutcome = if result.ok then "model-accepted" else "model-rejected"
@@ -1208,6 +1220,7 @@ local function start()
 					return
 				end
 				barrier.pending[modelUserId] = intent
+				barrier.receivedTicks[modelUserId] = RoundService.getFixedTick()
 				local pendingCount = 0
 				for _ in barrier.pending do
 					pendingCount += 1
@@ -1224,8 +1237,9 @@ local function start()
 						barrier.scheduledPlayer = player
 						barrier.scheduledIntent = intent
 						barrier.scheduledIntentTick = requestedTick
+						barrier.scheduledIntentReceivedTick = receiptTick
 					else
-						submitProductionIntent(player, intent, nil)
+						submitProductionIntent(player, intent, nil, receiptTick)
 					end
 					return
 				end
@@ -1238,9 +1252,10 @@ local function start()
 					barrier.scheduledAttackPlayer = player
 					barrier.scheduledAttackIntent = intent
 					barrier.scheduledAttackTick = attackTick
+					barrier.scheduledAttackReceivedTick = receiptTick
 				else
 					barrier.acceptedTick = receiptTick
-					submitProductionIntent(player, intent, receiptTick)
+					submitProductionIntent(player, intent, receiptTick, receiptTick)
 				end
 				return
 			end
@@ -1251,6 +1266,7 @@ local function start()
 				return
 			end
 			barrier.pending[modelUserId] = intent
+			barrier.receivedTicks[modelUserId] = RoundService.getFixedTick()
 			local profile = player:GetAttribute("Todo12CombatProfile")
 			local state = if type(profile) == "string" then runtime.studioProfiles[profile] else nil
 			if state ~= nil then
@@ -1282,13 +1298,23 @@ local function start()
 					if state ~= nil then
 						state.happyAcceptedTick = acceptedTick
 					end
-					submitProductionIntent(ordered[1], barrier.pending[firstId], acceptedTick)
-					submitProductionIntent(ordered[2], barrier.pending[secondId], acceptedTick)
+					submitProductionIntent(
+						ordered[1],
+						barrier.pending[firstId],
+						acceptedTick,
+						barrier.receivedTicks[firstId]
+					)
+					submitProductionIntent(
+						ordered[2],
+						barrier.pending[secondId],
+						acceptedTick,
+						barrier.receivedTicks[secondId]
+					)
 				end
 			end
 			return
 		end
-		submitProductionIntent(player, intent, nil)
+		submitProductionIntent(player, intent, nil, nil)
 	end)
 
 	InputService.setIntentResultHandler(function(player, inputResult, tuple)
@@ -1479,13 +1505,16 @@ local function start()
 				local barrier = runtime.studioSemanticBarrier
 				if barrier ~= nil then
 					table.clear(barrier.pending)
+					table.clear(barrier.receivedTicks)
 					barrier.acceptedTick = nil
 					barrier.scheduledPlayer = nil
 					barrier.scheduledIntent = nil
 					barrier.scheduledIntentTick = nil
+					barrier.scheduledIntentReceivedTick = nil
 					barrier.scheduledAttackPlayer = nil
 					barrier.scheduledAttackIntent = nil
 					barrier.scheduledAttackTick = nil
+					barrier.scheduledAttackReceivedTick = nil
 					table.clear(barrier.dashDirectivePlayers)
 					table.clear(barrier.dashDirectiveLastSentTicks)
 					barrier.dashDirectiveCommandId = nil
@@ -1764,6 +1793,7 @@ local function beginStudioProfile(profile: string): boolean
 		runtime.studioSemanticBarrier = {
 			mode = "happy",
 			pending = {},
+			receivedTicks = {},
 			acceptedTick = nil,
 			dashDirectivePlayers = {},
 			dashDirectiveLastSentTicks = {},
@@ -1772,6 +1802,7 @@ local function beginStudioProfile(profile: string): boolean
 		runtime.studioSemanticBarrier = {
 			mode = "failure",
 			pending = {},
+			receivedTicks = {},
 			acceptedTick = nil,
 			dashDirectivePlayers = {},
 			dashDirectiveLastSentTicks = {},

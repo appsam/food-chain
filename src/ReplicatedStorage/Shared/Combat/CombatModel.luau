@@ -343,8 +343,19 @@ local function new(dependencies: Dependencies)
 		return { ok = true, stage = stage, hitTick = hitTick, rewindTicks = rewind }
 	end
 
-	local function submit(userId: number, intent: Intent, nowTick: number): Result
-		if not validIntent(intent, nowTick) then
+	local function submit(
+		userId: number,
+		intent: Intent,
+		nowTick: number,
+		receivedTick: number?
+	): Result
+		local validationTick = receivedTick or nowTick
+		if
+			not validIntent(intent, nowTick)
+			or not integer(validationTick)
+			or validationTick < 0
+			or validationTick > nowTick
+		then
 			return reject("COMBAT_INTENT_INVALID")
 		end
 		local raw = intent :: { [string]: unknown }
@@ -360,13 +371,13 @@ local function new(dependencies: Dependencies)
 				return reject("CLIENT_AUTHORITY_FORGED")
 			end
 		end
-		if intent.clientTick > nowTick + FUTURE_TICK_TOLERANCE then
+		if intent.clientTick > validationTick + FUTURE_TICK_TOLERANCE then
 			return reject("COMBAT_TIMESTAMP_FUTURE")
 		end
-		local effectiveClientTick = math.min(intent.clientTick, nowTick)
+		local effectiveClientTick = math.min(intent.clientTick, validationTick)
 		if
 			effectiveClientTick
-			< nowTick - rewindTicks(intent.rttMs) - PAST_DELIVERY_TOLERANCE_TICKS
+			< validationTick - rewindTicks(intent.rttMs) - PAST_DELIVERY_TOLERANCE_TICKS
 		then
 			return reject("COMBAT_TIMESTAMP_STALE")
 		end
