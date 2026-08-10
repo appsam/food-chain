@@ -199,8 +199,14 @@ local function verifyPerformanceSeries(
 		remoteOutboundP95KiBps = percentile(outbound, 0.95),
 		remoteCombinedMaxKiBps = maximum(combined),
 	}
-	truthy(summary.frameP95Ms <= frameP95Limit, `{label} frame p95 budget`)
-	truthy(summary.frameP99Ms <= frameP99Limit, `{label} frame p99 budget`)
+	truthy(
+		summary.frameP95Ms <= frameP95Limit,
+		`{label} frame p95 budget actual={summary.frameP95Ms} limit={frameP95Limit}`
+	)
+	truthy(
+		summary.frameP99Ms <= frameP99Limit,
+		`{label} frame p99 budget actual={summary.frameP99Ms} limit={frameP99Limit}`
+	)
 	truthy(
 		summary.luaHeapGrowthMiB <= Performance.Memory.LuaHeapGrowthMiB,
 		`{label} Lua heap budget`
