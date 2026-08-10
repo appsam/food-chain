@@ -20,7 +20,7 @@ local player = Players.LocalPlayer
 local SAMPLE_COUNT = 1000
 local NETWORK_WARMUP_COUNT = 50
 local FRAME_WARMUP_COUNT = 60
-local CHUNK_SIZE = 100
+local CHUNK_SIZE = 25
 local INTENT_PAYLOAD_BYTES = 48
 local RESULT_PAYLOAD_BYTES = 64
 
@@ -96,7 +96,7 @@ local function sendEvidenceIfComplete()
 			startIndex = first,
 			values = chunk,
 		})
-		RunService.RenderStepped:Wait()
+		task.wait(0.05)
 	end
 	metrics:FireServer(activeProfile, {
 		kind = "complete",
