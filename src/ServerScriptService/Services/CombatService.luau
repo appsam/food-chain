@@ -138,6 +138,7 @@ type Runtime = {
 	nextStudioOrdinal: number,
 	seeded: { [Player]: boolean },
 	studioMode: boolean,
+	studioOriginalPhase: string?,
 	instanceCount: number,
 	ownedInstanceCount: number,
 	studioHistoricalLos: boolean,
@@ -369,6 +370,9 @@ local function stop()
 	for _, remote in runtime.ownedRemotes do
 		remote:Destroy()
 	end
+	if runtime.studioMode then
+		ReplicatedStorage:SetAttribute("FoodChainPhase", runtime.studioOriginalPhase)
+	end
 end
 
 local function start()
@@ -409,6 +413,7 @@ local function start()
 	end
 	local studioHistoricalLos = true
 	local studioCurrentLos = true
+	local phaseAttribute = ReplicatedStorage:GetAttribute("FoodChainPhase")
 	local model = CombatModel.new({
 		seed = 41001,
 		phase = if isStudioMode then "Phase2" else coarsePhase(),
@@ -439,6 +444,7 @@ local function start()
 		nextStudioOrdinal = 0,
 		seeded = {},
 		studioMode = isStudioMode,
+		studioOriginalPhase = if type(phaseAttribute) == "string" then phaseAttribute else nil,
 		instanceCount = 0,
 		ownedInstanceCount = 0,
 		studioHistoricalLos = true,
@@ -1412,6 +1418,7 @@ local function beginStudioProfile(profile: string): boolean
 	if mode == "happy" then
 		runtime.studioHistoricalLos = true
 		runtime.studioCurrentLos = true
+		ReplicatedStorage:SetAttribute("FoodChainPhase", "Phase2")
 		runtime.semanticReset("Phase2", 90, 4)
 		runtime.studioSemanticBarrier = { mode = "happy", pending = {}, acceptedTick = nil }
 	else
