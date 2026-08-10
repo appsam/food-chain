@@ -521,6 +521,7 @@ table.insert(tests, {
 				local dashRequestedTick = if state == nil
 					then nil
 					else state.dashTargetRequestedTick
+				local dashReceiptTick = if state == nil then nil else state.dashTargetReceiptTick
 				local dashClientTick = if state == nil then nil else state.dashTargetClientTick
 				local dashServerTick = if state == nil then nil else state.dashTargetServerTick
 				error(
@@ -542,9 +543,9 @@ table.insert(tests, {
 						dashTargetModelReason
 					)}:dashDirectiveAck={tostring(dashDirectiveAck)}:dashRequestedTick={tostring(
 						dashRequestedTick
-					)}:dashClientTick={tostring(dashClientTick)}:dashServerTick={tostring(
-						dashServerTick
-					)}`
+					)}:dashReceiptTick={tostring(dashReceiptTick)}:dashClientTick={tostring(
+						dashClientTick
+					)}:dashServerTick={tostring(dashServerTick)}`
 				)
 			end
 			task.wait(0.05)
@@ -614,6 +615,11 @@ table.insert(tests, {
 					(caseResult.dashTargetClientTick :: number)
 						>= caseResult.dashTargetRequestedTick :: number,
 					"target client waits for requested tick"
+				)
+				truthy(
+					(caseResult.dashTargetServerTick :: number)
+						>= caseResult.dashTargetReceiptTick :: number,
+					"target submit never precedes receipt"
 				)
 				equal(
 					dashEvent.tick,
@@ -1237,40 +1243,44 @@ table.insert(tests, {
 	name = "two-client-dash-relative-ticks-veto-hit",
 	class = "failure",
 	run = function(_seed: number)
-		local attackTick = 600
-		local model = CombatModel.new({ seed = 41001, phase = "Phase2", initialTick = attackTick })
-		model.seedPlayer(101, Vector3.new(0, 0, 0), 0, 90)
-		model.seedPlayer(202, Vector3.new(0, 0, 4), math.pi, 90)
-		model.recordGeometry(attackTick)
-		local attack = model.submit(101, {
-			sequence = 1,
-			action = "Attack",
-			state = "Begin",
-			clientTick = attackTick,
-			cameraYaw = 0,
-			rttMs = 100,
-		}, attackTick)
-		truthy(attack.ok, "client attack accepted at T")
-		model.step(attackTick + 4)
-		local dash = model.submit(202, {
-			sequence = 1,
-			action = "Dash",
-			state = "Begin",
-			clientTick = attackTick + 4,
-			cameraYaw = math.pi,
-			rttMs = 100,
-		}, attackTick + 4)
-		truthy(dash.ok, "target client dash accepted at T+4")
-		model.step(attackTick + 11)
-		local snapshot = model.snapshot()
-		equal(snapshot.players[202].healthUnits, 90, "T+11 hit vetoed inside iframe")
-		equal(snapshot.diagnostics.currentVetoes, 1, "one iframe veto")
-		return {
-			attackTick = attackTick,
-			dashTick = attackTick + 4,
-			hitTick = attackTick + 11,
-			iframeEndExclusive = attackTick + 12,
+		local schedules = {
+			{ receiptTick = 603, acceptedTick = 604, label = "early T+3 held until T+4" },
+			{ receiptTick = 605, acceptedTick = 605, label = "late T+5 accepted immediately" },
 		}
+		for _, schedule in schedules do
+			local attackTick = 600
+			local model =
+				CombatModel.new({ seed = 41001, phase = "Phase2", initialTick = attackTick })
+			model.seedPlayer(101, Vector3.new(0, 0, 0), 0, 90)
+			model.seedPlayer(202, Vector3.new(0, 0, 4), math.pi, 90)
+			model.recordGeometry(attackTick)
+			truthy(
+				model.submit(101, {
+					sequence = 1,
+					action = "Attack",
+					state = "Begin",
+					clientTick = attackTick,
+					cameraYaw = 0,
+					rttMs = 100,
+				}, attackTick).ok,
+				"client attack accepted at T"
+			)
+			model.step(schedule.acceptedTick)
+			local dash = model.submit(202, {
+				sequence = 1,
+				action = "Dash",
+				state = "Begin",
+				clientTick = 604,
+				cameraYaw = math.pi,
+				rttMs = 100,
+			}, schedule.acceptedTick)
+			truthy(dash.ok, schedule.label)
+			model.step(attackTick + 11)
+			local snapshot = model.snapshot()
+			equal(snapshot.players[202].healthUnits, 90, `{schedule.label} health`)
+			equal(snapshot.diagnostics.currentVetoes, 1, `{schedule.label} iframe veto`)
+		end
+		return schedules
 	end,
 })
 
