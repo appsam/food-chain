@@ -9,10 +9,12 @@ local Workspace = game:GetService("Workspace")
 
 local CombatModel = require(ReplicatedStorage.Shared.Combat.CombatModel)
 local PerformanceSampler = require(ReplicatedStorage.Shared.Combat.PerformanceSampler)
+local Types = require(ReplicatedStorage.Shared.Types)
 local InputService = require(script.Parent.InputService)
 local RoundService = require(script.Parent.RoundService)
 
 type Phase = CombatModel.Phase
+type CombatScoreHandoff = Types.CombatScoreHandoff
 type Intent = {
 	command: string,
 	state: string,
@@ -168,6 +170,8 @@ type Runtime = {
 }
 
 local activeRuntime: Runtime? = nil
+local deathObservers: { [number]: (CombatScoreHandoff) -> () } = {}
+local nextDeathObserverId = 0
 local RESULT_REMOTE_NAME = "FoodChainCombatResult"
 local READY_REMOTE_NAME = "FoodChainCombatClientReady"
 local START_REMOTE_NAME = "FoodChainCombatStart"
@@ -197,6 +201,24 @@ local FAILURE_CASES = table.freeze({
 	"phase1-zero-damage",
 	"stale-timestamp",
 })
+
+local function notifyDeathHandoff(handoff: CombatScoreHandoff)
+	for observerId = 1, nextDeathObserverId do
+		local observer = deathObservers[observerId]
+		if observer ~= nil then
+			observer(handoff)
+		end
+	end
+end
+
+local function observeDeathHandoff(observer: (CombatScoreHandoff) -> ()): () -> ()
+	nextDeathObserverId += 1
+	local observerId = nextDeathObserverId
+	deathObservers[observerId] = observer
+	return function()
+		deathObservers[observerId] = nil
+	end
+end
 
 local function integer(value: number): boolean
 	return value == value and value ~= math.huge and value ~= -math.huge and value % 1 == 0
@@ -458,6 +480,7 @@ local function start()
 			return studioCurrentLos and lineOfSight(from, to)
 		end,
 		sweep = sweepCharacterVolume,
+		onScoreHandoff = notifyDeathHandoff,
 	})
 	local runtime: Runtime = {
 		model = model,
@@ -570,6 +593,7 @@ local function start()
 				return runtime.studioCurrentLos and lineOfSight(from, to)
 			end,
 			sweep = sweepCharacterVolume,
+			onScoreHandoff = notifyDeathHandoff,
 		})
 		local ordered = orderedStudioPlayers()
 		for index, player in ordered do
@@ -1847,4 +1871,5 @@ return table.freeze({
 	sweepCharacterVolume = sweepCharacterVolume,
 	beginStudioProfile = beginStudioProfile,
 	getStudioDiagnostics = getStudioDiagnostics,
+	observeDeathHandoff = observeDeathHandoff,
 })

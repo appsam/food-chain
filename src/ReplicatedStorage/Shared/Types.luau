@@ -40,6 +40,8 @@ export type CombatScoreHandoff = {
 	tick: number,
 	victimUserId: number,
 	dealerUserId: number,
+	ledger: { EffectiveDamageLedgerEntry },
+	lethalSource: "Player" | "Environment",
 	score: number,
 	rewardLedgerIncrement: number,
 }

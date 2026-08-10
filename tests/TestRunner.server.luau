@@ -27,6 +27,7 @@ if
 		and string.sub(rawArgs, 1, 7) ~= "todo10:"
 		and string.sub(rawArgs, 1, 7) ~= "todo11:"
 		and string.sub(rawArgs, 1, 7) ~= "todo12:"
+		and string.sub(rawArgs, 1, 7) ~= "todo13:"
 	)
 then
 	return
@@ -41,6 +42,7 @@ local nonStudioRoundMatrix = requestedSuite == "round" and requestedTest == "non
 local nonStudioSpawnMatrix = requestedSuite == "spawn" and requestedTest == "nonstudio"
 local nonStudioCraftingMatrix = requestedSuite == "crafting" and requestedTest == "nonstudio"
 local nonStudioCombatMatrix = requestedSuite == "combat" and requestedTest == "nonstudio"
+local nonStudioMatchMatrix = requestedSuite == "match" and requestedTest == "nonstudio"
 
 local function selectedByNonStudioMatrix(testName: string): boolean
 	if nonStudioRoundMatrix then
@@ -55,6 +57,8 @@ local function selectedByNonStudioMatrix(testName: string): boolean
 	elseif nonStudioCombatMatrix then
 		return testName ~= "studio-two-client-production-combat-happy"
 			and testName ~= "studio-two-client-production-combat-failure"
+	elseif nonStudioMatchMatrix then
+		return testName ~= "studio_six_client_match_surface"
 	end
 	return false
 end
@@ -76,6 +80,7 @@ if
 	string.sub(rawArgs, 1, 7) == "todo10:"
 	or string.sub(rawArgs, 1, 7) == "todo11:"
 	or string.sub(rawArgs, 1, 7) == "todo12:"
+	or string.sub(rawArgs, 1, 7) == "todo13:"
 then
 	local expectedCommit = parts[6]
 	local expectedTree = parts[7]
@@ -164,6 +169,7 @@ local suiteModules = {
 	{ name = "crafting", parent = "Inventory", module = "CraftingSuite" },
 	{ name = "gadget-transactions", parent = "Gadgets", module = "GadgetSuite" },
 	{ name = "combat", parent = "Combat", module = "CombatSuite" },
+	{ name = "match", parent = "Match", module = "MatchSuite" },
 }
 
 local results: { unknown } = {}

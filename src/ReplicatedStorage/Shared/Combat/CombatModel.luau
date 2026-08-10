@@ -412,6 +412,7 @@ local function new(dependencies: Dependencies)
 				if nowTick < player.actionUntilTick or nowTick < player.dashRecoveryTick then
 					return reject("ACTION_LOCKED")
 				end
+				player.spawnProtectionEndTick = nowTick
 				return scheduleStrike(player, 1, nowTick, intent, effectiveClientTick)
 			elseif stage == 1 then
 				local relative = nowTick - chainStart
@@ -421,6 +422,7 @@ local function new(dependencies: Dependencies)
 				then
 					return reject("BASIC_INPUT_WINDOW")
 				end
+				player.spawnProtectionEndTick = nowTick
 				return scheduleStrike(player, 2, nowTick, intent, effectiveClientTick)
 			elseif stage == 2 then
 				local relative = nowTick - chainStart
@@ -430,11 +432,13 @@ local function new(dependencies: Dependencies)
 				then
 					return reject("BASIC_INPUT_WINDOW")
 				end
+				player.spawnProtectionEndTick = nowTick
 				return scheduleStrike(player, 3, nowTick, intent, effectiveClientTick)
 			end
 			if nowTick < player.basicGateTick then
 				return reject("BASIC_GATE")
 			end
+			player.spawnProtectionEndTick = nowTick
 			return scheduleStrike(player, 1, nowTick, intent, effectiveClientTick)
 		end
 
@@ -447,6 +451,7 @@ local function new(dependencies: Dependencies)
 		if nowTick < player.actionUntilTick or nowTick < player.dashRecoveryTick then
 			return reject("ACTION_LOCKED")
 		end
+		player.spawnProtectionEndTick = nowTick
 		local direction = Vector3.new(math.sin(intent.cameraYaw), 0, math.cos(intent.cameraYaw))
 		player.dashStartTick = nowTick
 		player.dashEndTick = nowTick + Combat.Dash.DurationTicks
@@ -465,6 +470,43 @@ local function new(dependencies: Dependencies)
 			ok = true,
 			iframeEndTick = if phase == "Phase2" then player.dashIFrameEndTick else nil,
 		}
+	end
+
+	local function respawn(
+		userId: number,
+		position: Vector3,
+		healthUnits: number,
+		protectionTicks: number,
+		nowTick: number
+	): Result
+		local player = players[userId]
+		if
+			player == nil
+			or not integer(healthUnits)
+			or healthUnits <= 0
+			or not integer(protectionTicks)
+			or protectionTicks < 0
+			or not integer(nowTick)
+			or nowTick < currentTick
+		then
+			return reject("COMBAT_RESPAWN_INVALID")
+		end
+		player.position = copyPosition(position)
+		player.healthUnits = healthUnits
+		player.alive = true
+		player.chainStartTick = nil
+		player.chainStage = 0
+		player.actionUntilTick = nowTick
+		player.dashRecoveryTick = nowTick
+		player.dashIFrameEndTick = 0
+		player.dashStartTick = nil
+		player.dashEndTick = nil
+		player.dashStep = nil
+		player.spawnProtectionEndTick = nowTick + protectionTicks
+		player.deathTick = nil
+		ledger[userId] = {}
+		addEvent("respawn", nowTick, { userId = userId, protectionTicks = protectionTicks })
+		return { ok = true }
 	end
 
 	local function advanceMovement(tick: number)
@@ -592,6 +634,8 @@ local function new(dependencies: Dependencies)
 					tick = tick,
 					victimUserId = targetUserId,
 					dealerUserId = dealer or 0,
+					ledger = table.clone(ledger[targetUserId]),
+					lethalSource = if dealer == nil then "Environment" else "Player",
 					score = if dealer == nil then 0 else Combat.Score.KnockoutPoints,
 					rewardLedgerIncrement = if dealer == nil then 0 else 1,
 				}
@@ -643,6 +687,7 @@ local function new(dependencies: Dependencies)
 				deathTick = player.deathTick,
 				basicGateTick = player.basicGateTick,
 				dashCooldownTick = player.dashCooldownTick,
+				spawnProtectionEndTick = player.spawnProtectionEndTick,
 			}
 		end
 		local ledgerCopies: { [number]: { LedgerEntry } } = {}
@@ -672,6 +717,7 @@ local function new(dependencies: Dependencies)
 		submit = submit,
 		step = step,
 		setPhase = setPhase,
+		respawn = respawn,
 		snapshot = snapshot,
 	})
 end

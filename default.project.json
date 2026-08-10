@@ -61,6 +61,9 @@
         "Combat": {
           "$path": "tests/combat"
         },
+        "Match": {
+          "$path": "tests/match"
+        },
         "Support": {
           "$path": "tests/support"
         }
@@ -96,6 +99,9 @@
         },
         "Todo12CombatStudioClient": {
           "$path": "tests/bootstrap/Todo12CombatStudioClient.client.luau"
+        },
+        "Todo13MatchStudioClient": {
+          "$path": "tests/bootstrap/Todo13MatchStudioClient.client.luau"
         }
       }
     },
