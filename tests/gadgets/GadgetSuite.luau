@@ -43,46 +43,57 @@ local function seed(stockId: string, stock: number): (any, any)
 	return store, model
 end
 
+local function studioBoundaryObservable(): any
+	local deadline = os.clock() + 45
+	repeat
+		task.wait(0.1)
+		local ready = 0
+		for _, player in Players:GetPlayers() do
+			if
+				player:GetAttribute("Todo11GadgetReady") == true
+				and player:GetAttribute("Todo11GadgetResult") ~= nil
+			then
+				ready += 1
+			end
+		end
+		if #Players:GetPlayers() == 6 and ready == 6 then
+			local ids = {}
+			for _, player in Players:GetPlayers() do
+				ids[tostring(player.UserId)] = true
+			end
+			local unique = 0
+			for _ in ids do
+				unique += 1
+			end
+			expect(unique == 6, "six unique Players")
+			expect(
+				(ReplicatedStorage:GetAttribute("FoodChainGadgetBoundaryCalls") or 0) == 6,
+				"six production remote calls"
+			)
+			return {
+				players = 6,
+				uniquePlayers = unique,
+				readyAcks = ready,
+				productionBoundaryCalls = 6,
+			}
+		end
+	until os.clock() >= deadline
+	error("TODO11_SIX_CLIENT_READINESS_TIMEOUT")
+end
+
 local tests = {}
 table.insert(tests, {
 	name = "studio-six-client-production-gadget-boundary",
 	class = "happy",
 	run = function(_seed: number)
-		local deadline = os.clock() + 45
-		repeat
-			task.wait(0.1)
-			local ready = 0
-			for _, player in Players:GetPlayers() do
-				if
-					player:GetAttribute("Todo11GadgetReady") == true
-					and player:GetAttribute("Todo11GadgetResult") ~= nil
-				then
-					ready += 1
-				end
-			end
-			if #Players:GetPlayers() == 6 and ready == 6 then
-				local ids = {}
-				for _, player in Players:GetPlayers() do
-					ids[tostring(player.UserId)] = true
-				end
-				local unique = 0
-				for _ in ids do
-					unique += 1
-				end
-				expect(unique == 6, "six unique Players")
-				expect(
-					(ReplicatedStorage:GetAttribute("FoodChainGadgetBoundaryCalls") or 0) == 6,
-					"six production remote calls"
-				)
-				return {
-					players = 6,
-					uniquePlayers = unique,
-					readyAcks = ready,
-					productionBoundaryCalls = 6,
-				}
-			end
-		until os.clock() >= deadline
-		error("TODO11_SIX_CLIENT_READINESS_TIMEOUT")
+		return studioBoundaryObservable()
+	end,
+})
+table.insert(tests, {
+	name = "studio-six-client-production-gadget-failure-boundary",
+	class = "failure",
+	run = function(_seed: number)
+		return studioBoundaryObservable()
 	end,
 })
 table.insert(tests, {
