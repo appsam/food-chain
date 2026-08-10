@@ -711,6 +711,9 @@ local function start()
 	table.insert(
 		runtime.connections,
 		runtime.remote.OnServerEvent:Connect(function(player, raw)
+			-- Client-side Player attributes are local. The server boundary owns the
+			-- acknowledgement used by both gameplay telemetry and Studio QA.
+			player:SetAttribute("Todo11GadgetReady", true)
 			local sequence, decodeFailure = decode(raw)
 			local result: GadgetModel.Result
 			if sequence == nil then
