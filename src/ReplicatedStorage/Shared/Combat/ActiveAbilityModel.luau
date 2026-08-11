@@ -9,6 +9,7 @@ export type Dependencies = {
 	phase: Phase?,
 	lineOfSight: ((Vector3, Vector3) -> boolean)?,
 	sweep: ((Vector3, Vector3) -> Vector3)?,
+	admitDamage: ((number, number, string, number) -> boolean)?,
 	applyDamage: ((number, number, number, number, string, number) -> ())?,
 	applyHeal: ((number, number, string, number) -> ())?,
 	applyMovement: ((number, Vector3, number, number) -> ())?,
@@ -409,6 +410,12 @@ local function new(dependencies: Dependencies)
 	)
 		local p = assert(players[userId], "ACTIVE_PLAYER_UNKNOWN")
 		if not finite(rawUnits) or rawUnits < 0 or not p.alive then
+			return { hpUnits = 0, shieldUnits = 0 }
+		end
+		if
+			dependencies.admitDamage ~= nil
+			and not dependencies.admitDamage(userId, sourceUserId, kind, nowTick)
+		then
 			return { hpUnits = 0, shieldUnits = 0 }
 		end
 		tick = math.max(tick, nowTick)

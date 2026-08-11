@@ -722,6 +722,22 @@ local function new(dependencies: Dependencies)
 		end
 	end
 
+	local function canApplyExternalDamage(
+		targetUserId: number,
+		_attackerUserId: number,
+		source: string,
+		tick: number
+	): boolean
+		local target = players[targetUserId]
+		return target ~= nil
+			and target.alive
+			and integer(tick)
+			and tick >= currentTick
+			and type(source) == "string"
+			and source ~= ""
+			and tick >= target.spawnProtectionEndTick
+	end
+
 	local function applyExternalDamage(
 		targetUserId: number,
 		attackerUserId: number,
@@ -744,7 +760,7 @@ local function new(dependencies: Dependencies)
 		then
 			return reject("COMBAT_EXTERNAL_DAMAGE_INVALID")
 		end
-		if tick < target.spawnProtectionEndTick then
+		if not canApplyExternalDamage(targetUserId, attackerUserId, source, tick) then
 			diagnostics.currentVetoes += 1
 			addEvent("damage-vetoed", tick, {
 				attackerUserId = attackerUserId,
@@ -1068,6 +1084,7 @@ local function new(dependencies: Dependencies)
 		step = step,
 		setPhase = setPhase,
 		respawn = respawn,
+		canApplyExternalDamage = canApplyExternalDamage,
 		applyExternalDamage = applyExternalDamage,
 		applyExternalHeal = applyExternalHeal,
 		applyExternalMovement = applyExternalMovement,

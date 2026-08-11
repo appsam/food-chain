@@ -15,6 +15,7 @@ type ActiveStatus = CombatModelModule.ActiveStatus
 type CombatSnapshot = CombatModelModule.Snapshot
 type CombatModel = {
 	snapshot: () -> CombatSnapshot,
+	canApplyExternalDamage: (number, number, string, number) -> boolean,
 	applyExternalDamage: (number, number, number, number, string, number) -> { ok: boolean },
 	applyExternalHeal: (number, number, string, number) -> { ok: boolean },
 	applyExternalMovement: (number, Vector3, number, number) -> { ok: boolean },
@@ -467,6 +468,11 @@ local function createRuntime(
 	runtime = {
 		model = ActiveAbilityModel.new({
 			phase = phase,
+			admitDamage = function(userId, sourceUserId, source, tick)
+				local authority = runtime.authority
+				return authority == nil
+					or authority.model.canApplyExternalDamage(userId, sourceUserId, source, tick)
+			end,
 			applyDamage = function(userId, sourceUserId, hpUnits, shieldUnits, source, tick)
 				local authority = runtime.authority
 				if authority ~= nil then

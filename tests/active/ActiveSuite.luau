@@ -278,10 +278,7 @@ table.insert(tests, {
 		local combat = CombatModel.new({ seed = 41003, phase = "Phase2" })
 		combat.seedPlayer(101, Vector3.zero, 0, 1000)
 		combat.seedPlayer(202, Vector3.new(0, 0, 6), math.pi, 1000)
-		truthy(
-			combat.respawn(202, Vector3.new(0, 0, 6), 1000, 300, 0).ok,
-			"future spawn protection"
-		)
+		truthy(combat.respawn(202, Vector3.new(0, 0, 6), 1000, 50, 0).ok, "future spawn protection")
 		local harness = ActiveAbilityService.newTestHarness({
 			model = combat,
 			modelUserId = function(player)
@@ -291,7 +288,9 @@ table.insert(tests, {
 					else nil
 			end,
 			loadout = function(player)
-				return if player == sourcePlayer then { "Predator" } else {}
+				return if player == sourcePlayer
+					then { "Tracker", "Predator" }
+					else { "Scavenger", "Turtle" }
 			end,
 			players = { sourcePlayer, targetPlayer },
 			seedGeometry = function(player)
@@ -302,25 +301,137 @@ table.insert(tests, {
 			end,
 		})
 		harness.stepAuthoritative(0)
+		truthy(harness.handleIntent(sourcePlayer, 1, 0).ok, "protected Tracker accepted")
+		truthy(harness.handleIntent(targetPlayer, 1, 0).ok, "protected Scavenger accepted")
+		harness.stepAuthoritative(15)
+		truthy(harness.handleIntent(sourcePlayer, 2, 24).ok, "protected Predator accepted")
+		truthy(harness.handleIntent(targetPlayer, 2, 24).ok, "protected Turtle accepted")
+		harness.stepAuthoritative(41)
 		local before = combat.snapshot()
-		truthy(harness.handleIntent(sourcePlayer, 1, 0).ok, "protected Predator accepted")
-		harness.stepAuthoritative(28)
+		local beforeActive = harness.getSnapshot()
+		local beforePlayers = beforeActive.players :: { [number]: { [string]: unknown } }
+		local beforeTarget = assert(beforePlayers[202], "protected target active state")
+		local beforeChannel = beforeTarget.channel
+		truthy(type(beforeChannel) == "table", "protected Active channel")
+		local rawBeforeChannel = beforeChannel :: { [string]: unknown }
+		local beforeStatus = before.players[202].activeStatus
+		local beforeShield = assert(beforeStatus.shield, "protected Active shield")
+		local beforeMark = assert(beforeStatus.marks.Tracker, "protected Active mark")
+		equal(beforeStatus.actionUntilTick, 45, "protected Active action status")
+		equal(rawBeforeChannel.kind, "Scavenger", "protected Active channel kind")
+		equal(rawBeforeChannel.ticksLeft, 4, "protected Active channel ticks")
+		harness.stepAuthoritative(43)
 		local after = combat.snapshot()
+		local afterActive = harness.getSnapshot()
+		local afterPlayers = afterActive.players :: { [number]: { [string]: unknown } }
+		local afterTarget = assert(afterPlayers[202], "protected target active state after hit")
+		local afterChannel = afterTarget.channel
+		truthy(type(afterChannel) == "table", "protected Active channel preserved")
+		local rawAfterChannel = afterChannel :: { [string]: unknown }
+		local afterStatus = after.players[202].activeStatus
+		local afterShield = assert(afterStatus.shield, "protected Active shield preserved")
+		local afterMark = assert(afterStatus.marks.Tracker, "protected Active mark preserved")
 		equal(
 			after.players[202].healthUnits,
 			before.players[202].healthUnits,
 			"protected Active health"
 		)
 		equal(#after.ledger[202], #before.ledger[202], "protected Active ledger")
-		local protectedPressure = harness.resolveCombatDamage(202, 101, 20, "Pressure", 29)
+		equal(afterShield.kind, beforeShield.kind, "protected Active shield kind")
+		equal(afterShield.units, beforeShield.units, "protected Active shield units")
+		equal(afterShield.expiryTick, beforeShield.expiryTick, "protected Active shield expiry")
+		equal(
+			afterShield.expiryHealUnits,
+			beforeShield.expiryHealUnits,
+			"protected Active shield heal"
+		)
+		equal(afterMark.sourceUserId, beforeMark.sourceUserId, "protected Active mark source")
+		equal(afterMark.kind, beforeMark.kind, "protected Active mark kind")
+		equal(afterMark.expiryTick, beforeMark.expiryTick, "protected Active mark expiry")
+		equal(
+			afterStatus.actionUntilTick,
+			beforeStatus.actionUntilTick,
+			"protected Active action tick"
+		)
+		equal(afterStatus.actionLocked, beforeStatus.actionLocked, "protected Active action lock")
+		equal(
+			rawAfterChannel.kind,
+			rawBeforeChannel.kind,
+			"protected Active channel kind preserved"
+		)
+		equal(
+			rawAfterChannel.sourceUserId,
+			rawBeforeChannel.sourceUserId,
+			"protected Active channel source"
+		)
+		equal(
+			rawAfterChannel.amountUnits,
+			rawBeforeChannel.amountUnits,
+			"protected Active channel amount"
+		)
+		equal(
+			rawAfterChannel.ticksLeft,
+			rawBeforeChannel.ticksLeft,
+			"protected Active channel ticks preserved"
+		)
+		equal(
+			rawAfterChannel.intervalTicks,
+			rawBeforeChannel.intervalTicks,
+			"protected Active channel interval"
+		)
+		equal(
+			rawAfterChannel.nextTick,
+			rawBeforeChannel.nextTick,
+			"protected Active channel next tick"
+		)
+		local protectedPressure = harness.resolveCombatDamage(202, 101, 20, "Pressure", 44)
 		equal(protectedPressure.hpUnits, 0, "pressure respects spawn protection")
 		equal(protectedPressure.shieldUnits, 0, "pressure protection has no shield loss")
+		local acceptedHit = harness.resolveCombatDamage(202, 101, 180, "Predator", 50)
+		equal(acceptedHit.hpUnits, 0, "post-protection active hit shielded hp")
+		equal(acceptedHit.shieldUnits, 180, "post-protection active hit shield mutation")
+		truthy(
+			combat.applyExternalDamage(
+				202,
+				101,
+				acceptedHit.hpUnits,
+				acceptedHit.shieldUnits,
+				"Predator",
+				50
+			).ok,
+			"post-protection active damage admitted"
+		)
+		harness.stepAuthoritative(50)
+		local afterAccepted = combat.snapshot()
+		equal(
+			#afterAccepted.ledger[202],
+			#before.ledger[202] + 1,
+			"post-protection hit ledger once"
+		)
+		equal(
+			afterAccepted.ledger[202][#afterAccepted.ledger[202]].damageUnits,
+			180,
+			"post-protection hit amount once"
+		)
+		equal(
+			afterAccepted.players[202].activeStatus.shield
+				and afterAccepted.players[202].activeStatus.shield.units,
+			60,
+			"post-protection hit shield once"
+		)
 		harness.destroy()
 		return {
 			beforeHealth = before.players[202].healthUnits,
 			afterHealth = after.players[202].healthUnits,
 			beforeLedger = #before.ledger[202],
 			afterLedger = #after.ledger[202],
+			protectedStatus = {
+				shield = afterShield.units,
+				channelTicks = rawAfterChannel.ticksLeft,
+				mark = afterMark.kind,
+				actionUntilTick = afterStatus.actionUntilTick,
+			},
+			postProtectionLedger = #afterAccepted.ledger[202],
 			pressure = protectedPressure,
 		}
 	end,

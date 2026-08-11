@@ -47,13 +47,13 @@ if ($service -match "RoundService\.observeFixedStep") { $failures.Add("SECOND_FI
 foreach ($marker in @("bulwark-b3-pressure","poison-strict-dominance","scavenger-damage-cancel","all-ten-effects")) {
     if ($suite -notmatch [regex]::Escape($marker)) { $failures.Add("TEST_CASE_MISSING:$marker") }
 }
-foreach ($marker in @("production-bridge-active-spawn-protection-and-pressure-order","protected Active health","protected Active ledger","pressure respects spawn protection","Combat.BasicResetTicks","runPair","maximumPairDamage","documented 40HP threshold")) {
+foreach ($marker in @("production-bridge-active-spawn-protection-and-pressure-order","protected Active health","protected Active ledger","protected Active shield","protected Active channel","protected Active mark","protected Active action","post-protection hit ledger once","pressure respects spawn protection","Combat.BasicResetTicks","runPair","maximumPairDamage","documented 40HP threshold")) {
     if ($suite -notmatch [regex]::Escape($marker)) { $failures.Add("ACTIVE_SPAWN_OR_DUEL_COVERAGE_MISSING:$marker") }
 }
 if ($suite -match 'basicDps\s*=' -or $suite -match 'dominantPairDamage\s*=' -or $suite -match 'maximumBurst\s*=') {
     $failures.Add("ACTIVE_DUEL_ARITHMETIC_COVERAGE_PRESENT")
 }
-if ($combatModel -notmatch 'tick\s*<\s*target\.spawnProtectionEndTick') {
+if ($combatModel -notmatch 'canApplyExternalDamage' -or $service -notmatch 'admitDamage') {
     $failures.Add("ACTIVE_EXTERNAL_DAMAGE_SPAWN_PROTECTION_MISSING")
 }
 $result = [ordered]@{ status = if ($failures.Count -eq 0) { "PASS" } else { "FAIL" }; abilities = 10; failures = @($failures) }
