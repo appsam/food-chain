@@ -744,6 +744,15 @@ local function new(dependencies: Dependencies)
 		then
 			return reject("COMBAT_EXTERNAL_DAMAGE_INVALID")
 		end
+		if tick < target.spawnProtectionEndTick then
+			diagnostics.currentVetoes += 1
+			addEvent("damage-vetoed", tick, {
+				attackerUserId = attackerUserId,
+				targetUserId = targetUserId,
+				source = source,
+			})
+			return { ok = true }
+		end
 		local effectiveHp = math.min(damageUnits, target.healthUnits)
 		local effective = effectiveHp + shieldUnits
 		target.healthUnits -= effectiveHp

@@ -5,6 +5,7 @@ local ServerScriptService = game:GetService("ServerScriptService")
 local Players = game:GetService("Players")
 local ActiveAbilityModel = require(ReplicatedStorage.Shared.Combat.ActiveAbilityModel)
 local CombatModel = require(ReplicatedStorage.Shared.Combat.CombatModel)
+local Combat = require(ReplicatedStorage.Shared.Config.Combat)
 local Recipes = require(ReplicatedStorage.Shared.Config.Recipes)
 local ActiveAbilityService = require(ServerScriptService.Services.ActiveAbilityService)
 local CombatService = require(ServerScriptService.Services.CombatService)
@@ -263,6 +264,65 @@ table.insert(tests, {
 			)
 		end
 		return combat.snapshot()
+	end,
+})
+
+table.insert(tests, {
+	name = "production-bridge-active-spawn-protection-and-pressure-order",
+	class = "failure",
+	run = function(_seed)
+		local studioPlayers = Players:GetPlayers()
+		truthy(#studioPlayers >= 2, "spawn protection bridge requires two Studio players")
+		local sourcePlayer = studioPlayers[1]
+		local targetPlayer = studioPlayers[2]
+		local combat = CombatModel.new({ seed = 41003, phase = "Phase2" })
+		combat.seedPlayer(101, Vector3.zero, 0, 1000)
+		combat.seedPlayer(202, Vector3.new(0, 0, 6), math.pi, 1000)
+		truthy(
+			combat.respawn(202, Vector3.new(0, 0, 6), 1000, 300, 0).ok,
+			"future spawn protection"
+		)
+		local harness = ActiveAbilityService.newTestHarness({
+			model = combat,
+			modelUserId = function(player)
+				return if player == sourcePlayer
+					then 101
+					elseif player == targetPlayer then 202
+					else nil
+			end,
+			loadout = function(player)
+				return if player == sourcePlayer then { "Predator" } else {}
+			end,
+			players = { sourcePlayer, targetPlayer },
+			seedGeometry = function(player)
+				if player == sourcePlayer then
+					return Vector3.zero, 0, 16
+				end
+				return Vector3.new(0, 0, 6), math.pi, 16
+			end,
+		})
+		harness.stepAuthoritative(0)
+		local before = combat.snapshot()
+		truthy(harness.handleIntent(sourcePlayer, 1, 0).ok, "protected Predator accepted")
+		harness.stepAuthoritative(28)
+		local after = combat.snapshot()
+		equal(
+			after.players[202].healthUnits,
+			before.players[202].healthUnits,
+			"protected Active health"
+		)
+		equal(#after.ledger[202], #before.ledger[202], "protected Active ledger")
+		local protectedPressure = harness.resolveCombatDamage(202, 101, 20, "Pressure", 29)
+		equal(protectedPressure.hpUnits, 0, "pressure respects spawn protection")
+		equal(protectedPressure.shieldUnits, 0, "pressure protection has no shield loss")
+		harness.destroy()
+		return {
+			beforeHealth = before.players[202].healthUnits,
+			afterHealth = after.players[202].healthUnits,
+			beforeLedger = #before.ledger[202],
+			afterLedger = #after.ledger[202],
+			pressure = protectedPressure,
+		}
 	end,
 })
 
@@ -760,19 +820,141 @@ table.insert(tests, {
 	name = "fixed-build-duel-ttk-and-dominant-pair-thresholds",
 	class = "happy",
 	run = function(_seed)
-		local basicDps = (9 + 9 + 14) / 2.7
-		local baselineTtk = 100 / basicDps
-		truthy(baselineTtk >= 8 and baselineTtk <= 12, "fixed-build TTK 8-12s")
-		local maximumBurst = 0
-		for _, recipe in Recipes.Catalog do
-			local damage = recipe.Values.damage or recipe.Values.releaseDamage or 0
-			local poison = recipe.Values.poisonTotal or 0
-			maximumBurst = math.max(maximumBurst, damage + poison)
+		local studioPlayers = Players:GetPlayers()
+		truthy(#studioPlayers >= 2, "fixed-step duels require two Studio players")
+		local sourcePlayer = studioPlayers[1]
+		local targetPlayer = studioPlayers[2]
+		local function basicIntent(sequence: number, tick: number)
+			return {
+				sequence = sequence,
+				action = "Attack",
+				state = "Begin",
+				clientTick = tick,
+				cameraYaw = 0,
+				rttMs = 100,
+			}
 		end
-		truthy(maximumBurst <= 20, "no single Active exceeds 20 damage burst")
-		local dominantPairDamage = maximumBurst + 18
-		truthy(dominantPairDamage < 40, "no pair deletes a fixed 100 HP build")
-		return { ttkSeconds = baselineTtk, maximumBurst = maximumBurst, pair = dominantPairDamage }
+		local basicCombat = CombatModel.new({ seed = 41003, phase = "Phase2" })
+		basicCombat.seedPlayer(101, Vector3.zero, 0, 1000)
+		basicCombat.seedPlayer(202, Vector3.new(0, 0, 6), math.pi, 1000)
+		local sequence = 0
+		local lethalTick = 0
+		for cycle = 0, 3 do
+			local startTick = cycle * Combat.BasicResetTicks[3]
+			sequence += 1
+			truthy(
+				basicCombat.submit(101, basicIntent(sequence, startTick), startTick).ok,
+				"fixed duel B1"
+			)
+			if cycle == 3 then
+				lethalTick = startTick + Combat.BasicChain[1].StartupTicks
+				basicCombat.step(lethalTick)
+				break
+			end
+			sequence += 1
+			truthy(
+				basicCombat.submit(101, basicIntent(sequence, startTick + 17), startTick + 17).ok,
+				"fixed duel B2"
+			)
+			sequence += 1
+			truthy(
+				basicCombat.submit(101, basicIntent(sequence, startTick + 48), startTick + 48).ok,
+				"fixed duel B3"
+			)
+			basicCombat.step(startTick + 78)
+		end
+		local basicSnapshot = basicCombat.snapshot()
+		equal(basicSnapshot.players[202].healthUnits, 0, "fixed 100HP basic duel lethal")
+		local baselineTtk = lethalTick / 60
+		truthy(baselineTtk >= 8 and baselineTtk <= 12, "fixed-build TTK 8-12s")
+
+		local function runPair(first: string, second: string): number
+			local combat = CombatModel.new({ seed = 41003, phase = "Phase2" })
+			combat.seedPlayer(101, Vector3.zero, 0, 1000)
+			combat.seedPlayer(202, Vector3.new(0, 0, 6), math.pi, 1000)
+			local initialHealth = combat.snapshot().players[202].healthUnits
+			local thresholdDamage = 0
+			if first == "Stalker" then
+				truthy(
+					combat.applyExternalDamage(202, 0, 610, 0, "DuelStalkerThreshold", 0).ok,
+					"pair Stalker threshold"
+				)
+				thresholdDamage += 610
+			end
+			local harness = ActiveAbilityService.newTestHarness({
+				model = combat,
+				modelUserId = function(player)
+					return if player == sourcePlayer
+						then 101
+						elseif player == targetPlayer then 202
+						else nil
+				end,
+				loadout = function(player)
+					return if player == sourcePlayer then { first, second } else {}
+				end,
+				players = { sourcePlayer, targetPlayer },
+				seedGeometry = function(player)
+					if player == sourcePlayer then
+						return Vector3.zero, 0, 16
+					end
+					return Vector3.new(0, 0, 6), math.pi, 16
+				end,
+			})
+			harness.stepAuthoritative(0)
+			truthy(harness.handleIntent(sourcePlayer, 1, 0).ok, `pair first {first}`)
+			harness.stepAuthoritative(360)
+			truthy(combat.applyExternalMovement(101, Vector3.zero, 0, 360).ok, "pair source reset")
+			truthy(
+				combat.applyExternalMovement(202, Vector3.new(0, 0, 6), math.pi, 360).ok,
+				"pair target reset"
+			)
+			if second == "Stalker" and combat.snapshot().players[202].healthUnits >= 400 then
+				local secondThresholdDamage = combat.snapshot().players[202].healthUnits - 390
+				truthy(
+					combat.applyExternalDamage(
+						202,
+						0,
+						secondThresholdDamage,
+						0,
+						"DuelStalkerThreshold",
+						360
+					).ok,
+					"pair second Stalker threshold"
+				)
+				thresholdDamage += secondThresholdDamage
+			end
+			truthy(harness.handleIntent(sourcePlayer, 2, 360).ok, `pair second {second}`)
+			harness.stepAuthoritative(720)
+			local damage = initialHealth
+				- combat.snapshot().players[202].healthUnits
+				- thresholdDamage
+			harness.destroy()
+			return damage
+		end
+
+		local pairDamage: { [string]: number } = {}
+		local maximumPairDamage = 0
+		for firstIndex = 1, #Recipes.Catalog - 1 do
+			for secondIndex = firstIndex + 1, #Recipes.Catalog do
+				local first = Recipes.Catalog[firstIndex].Id
+				local second = Recipes.Catalog[secondIndex].Id
+				local key = `{first}+{second}`
+				local damage = runPair(first, second)
+				pairDamage[key] = damage
+				maximumPairDamage = math.max(maximumPairDamage, damage)
+				equal(runPair(first, second), damage, `repeat {key}`)
+			end
+		end
+		truthy(
+			maximumPairDamage < 400,
+			"no fixed-step Active pair exceeds documented 40HP threshold"
+		)
+		return {
+			ttkTicks = lethalTick,
+			ttkSeconds = baselineTtk,
+			pairDamage = pairDamage,
+			maximumPairDamage = maximumPairDamage,
+		}
 	end,
 })
 
