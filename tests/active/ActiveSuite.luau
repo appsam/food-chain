@@ -31,14 +31,15 @@ local function waitUntil(timeoutSeconds: number, predicate: () -> boolean): bool
 	end
 	return predicate()
 end
-local function awaitStudioPlayers(): { Player }
+local function awaitStudioPlayers(minimumPlayers: number): { Player }
 	truthy(
 		waitUntil(60, function()
-			return #Players:GetPlayers() == 6
+			return #Players:GetPlayers() >= minimumPlayers
 		end),
-		"production bridge six-player timeout"
+		"production bridge roster timeout"
 	)
 	local result = Players:GetPlayers()
+	truthy(#result >= minimumPlayers, "production bridge roster disappeared")
 	table.sort(result, function(left: Player, right: Player): boolean
 		return left.UserId < right.UserId
 	end)
@@ -56,7 +57,7 @@ table.insert(tests, {
 	name = "production-bridge-all-ten-authoritative-mutations",
 	class = "happy",
 	run = function(_seed)
-		local studioPlayers = awaitStudioPlayers()
+		local studioPlayers = awaitStudioPlayers(2)
 		truthy(#studioPlayers >= 2, "production bridge requires two Studio players")
 		local sourcePlayer = studioPlayers[1]
 		local targetPlayer = studioPlayers[2]
@@ -284,7 +285,7 @@ table.insert(tests, {
 	name = "production-bridge-active-spawn-protection-and-pressure-order",
 	class = "failure",
 	run = function(_seed)
-		local studioPlayers = awaitStudioPlayers()
+		local studioPlayers = awaitStudioPlayers(2)
 		truthy(#studioPlayers >= 2, "spawn protection bridge requires two Studio players")
 		local sourcePlayer = studioPlayers[1]
 		local targetPlayer = studioPlayers[2]
@@ -454,7 +455,7 @@ table.insert(tests, {
 	name = "production-bridge-rejection-interruption-death-respawn-round-reset",
 	class = "failure",
 	run = function(_seed)
-		local studioPlayers = awaitStudioPlayers()
+		local studioPlayers = awaitStudioPlayers(2)
 		truthy(#studioPlayers >= 2, "production lifecycle requires two Studio players")
 		local sourcePlayer = studioPlayers[1]
 		local targetPlayer = studioPlayers[2]
@@ -551,7 +552,7 @@ table.insert(tests, {
 			end),
 			"production ingress six-player timeout"
 		)
-		local studioPlayers = awaitStudioPlayers()
+		local studioPlayers = awaitStudioPlayers(2)
 		local sourcePlayer = studioPlayers[1]
 		local targetPlayer = studioPlayers[2]
 		truthy(
@@ -944,7 +945,7 @@ table.insert(tests, {
 	name = "fixed-build-duel-ttk-and-dominant-pair-thresholds",
 	class = "happy",
 	run = function(_seed)
-		local studioPlayers = awaitStudioPlayers()
+		local studioPlayers = awaitStudioPlayers(2)
 		truthy(#studioPlayers >= 2, "fixed-step duels require two Studio players")
 		local sourcePlayer = studioPlayers[1]
 		local targetPlayer = studioPlayers[2]
