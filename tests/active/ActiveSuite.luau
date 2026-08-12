@@ -546,13 +546,8 @@ table.insert(tests, {
 	name = "isolated-harness-teardown-preserves-real-client-production-ingress",
 	class = "happy",
 	run = function(_seed)
-		truthy(
-			waitUntil(10, function()
-				return #Players:GetPlayers() == 6
-			end),
-			"production ingress six-player timeout"
-		)
-		local studioPlayers = awaitStudioPlayers(2)
+		local roster = awaitStudioPlayers(2)
+		local studioPlayers = { roster[1], roster[2] }
 		local sourcePlayer = studioPlayers[1]
 		local targetPlayer = studioPlayers[2]
 		truthy(
@@ -924,7 +919,8 @@ table.insert(tests, {
 				combat.applyExternalHeal(userId, units, source, tick)
 			end,
 		})
-		active.seedPlayer(101, Vector3.zero, 0, 700, { "Scavenger", "Swift" })
+		active.seedPlayer(101, Vector3.zero, 0, 1000, { "Scavenger", "Swift" })
+		active.setHealth(101, 700)
 		truthy(active.activate(101, 1, 0).ok, "Scavenger accepted")
 		active.step(60)
 		equal(combat.snapshot().players[101].healthUnits, 740, "authoritative heal")

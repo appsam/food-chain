@@ -53,18 +53,52 @@ foreach ($name in @(
     "production-bridge-all-ten-authoritative-mutations",
     "production-bridge-active-spawn-protection-and-pressure-order",
     "production-bridge-rejection-interruption-death-respawn-round-reset",
+    "isolated-harness-teardown-preserves-real-client-production-ingress",
     "fixed-build-duel-ttk-and-dominant-pair-thresholds"
 )) {
     $testIndex = $suite.IndexOf('name = "' + $name + '"', [StringComparison]::Ordinal)
     $nextTestIndex = $suite.IndexOf('table.insert(tests, {', $testIndex + 1, [StringComparison]::Ordinal)
     $testLength = if ($nextTestIndex -lt 0) { $suite.Length - $testIndex } else { $nextTestIndex - $testIndex }
     $testSource = if ($testIndex -lt 0) { "" } else { $suite.Substring($testIndex, $testLength) }
-    if (-not $testSource.Contains('local studioPlayers = awaitStudioPlayers(2)', [StringComparison]::Ordinal)) {
+    $usesMinimumBarrier = if ($name -ceq "isolated-harness-teardown-preserves-real-client-production-ingress") {
+        $testSource.Contains('local roster = awaitStudioPlayers(2)', [StringComparison]::Ordinal) -and
+        $testSource.Contains('local studioPlayers = { roster[1], roster[2] }', [StringComparison]::Ordinal)
+    } else {
+        $testSource.Contains('local studioPlayers = awaitStudioPlayers(2)', [StringComparison]::Ordinal)
+    }
+    if (-not $usesMinimumBarrier) {
         $failures.Add("TODO14_TEST_BARRIER_MISSING:$name")
     }
     if ($testSource.Contains('local studioPlayers = Players:GetPlayers()', [StringComparison]::Ordinal)) {
         $failures.Add("TODO14_EARLY_ROSTER_SAMPLE:$name")
     }
+    if ($testSource.Contains('return #Players:GetPlayers() == 6', [StringComparison]::Ordinal)) {
+        $failures.Add("TODO14_BRITTLE_EXACT_SIX_WAIT:$name")
+    }
+}
+
+$ingressName = "isolated-harness-teardown-preserves-real-client-production-ingress"
+$ingressIndex = $suite.IndexOf('name = "' + $ingressName + '"', [StringComparison]::Ordinal)
+$ingressNextTestIndex = $suite.IndexOf('table.insert(tests, {', $ingressIndex + 1, [StringComparison]::Ordinal)
+$ingressLength = if ($ingressIndex -lt 0) { 0 } elseif ($ingressNextTestIndex -lt 0) { $suite.Length - $ingressIndex } else { $ingressNextTestIndex - $ingressIndex }
+$ingressSource = if ($ingressIndex -lt 0) { "" } else { $suite.Substring($ingressIndex, $ingressLength) }
+$stableRosterIndex = $ingressSource.IndexOf('local roster = awaitStudioPlayers(2)', [StringComparison]::Ordinal)
+$stablePairIndex = $ingressSource.IndexOf('local studioPlayers = { roster[1], roster[2] }', [StringComparison]::Ordinal)
+if ($stableRosterIndex -lt 0 -or $stablePairIndex -lt $stableRosterIndex) {
+    $failures.Add("TODO14_INGRESS_STABLE_TWO_PLAYER_ROSTER_MISSING")
+}
+
+$scavengerName = "authoritative-scavenger-heal-and-strongest-speed-slow"
+$scavengerIndex = $suite.IndexOf('name = "' + $scavengerName + '"', [StringComparison]::Ordinal)
+$scavengerNextTestIndex = $suite.IndexOf('table.insert(tests, {', $scavengerIndex + 1, [StringComparison]::Ordinal)
+$scavengerLength = if ($scavengerIndex -lt 0) { 0 } elseif ($scavengerNextTestIndex -lt 0) { $suite.Length - $scavengerIndex } else { $scavengerNextTestIndex - $scavengerIndex }
+$scavengerSource = if ($scavengerIndex -lt 0) { "" } else { $suite.Substring($scavengerIndex, $scavengerLength) }
+$combatDamageIndex = $scavengerSource.IndexOf('combat.applyExternalDamage(101, 0, 300, 0, "Fixture", 0)', [StringComparison]::Ordinal)
+$activeSeedIndex = $scavengerSource.IndexOf('active.seedPlayer(101, Vector3.zero, 0, 1000, { "Scavenger", "Swift" })', [StringComparison]::Ordinal)
+$activeHealthIndex = $scavengerSource.IndexOf('active.setHealth(101, 700)', [StringComparison]::Ordinal)
+$healAssertionIndex = $scavengerSource.IndexOf('equal(combat.snapshot().players[101].healthUnits, 740, "authoritative heal")', [StringComparison]::Ordinal)
+if ($combatDamageIndex -lt 0 -or $activeSeedIndex -lt $combatDamageIndex -or $activeHealthIndex -lt $activeSeedIndex -or $healAssertionIndex -lt $activeHealthIndex) {
+    $failures.Add("TODO14_SCAVENGER_700_OF_1000_FIXTURE_MISSING")
 }
 
 $result = [ordered]@{
@@ -80,6 +114,17 @@ $result = [ordered]@{
     returnIndex = $returnIndex
     timeoutIndex = $timeoutIndex
     exactSixIndex = $exactSixIndex
+    ingress = [ordered]@{
+        exactSixWaitPresent = $ingressSource.Contains('return #Players:GetPlayers() == 6', [StringComparison]::Ordinal)
+        stableRosterIndex = $stableRosterIndex
+        stablePairIndex = $stablePairIndex
+    }
+    scavenger = [ordered]@{
+        combatDamageIndex = $combatDamageIndex
+        activeSeedIndex = $activeSeedIndex
+        activeHealthIndex = $activeHealthIndex
+        healAssertionIndex = $healAssertionIndex
+    }
     failures = @($failures)
 }
 if ($ReportPath) {
