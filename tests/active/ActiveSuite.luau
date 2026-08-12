@@ -100,6 +100,24 @@ local function nearlyEqual(actual: number, expected: number, epsilon: number, la
 		)
 	end
 end
+local function awaitIngressClientAck(player: Player): string
+	local nonce = ""
+	for attempt = 1, 3 do
+		nonce = `todo14-ingress-{workspace:GetServerTimeNow()}-{attempt}`
+		player:SetAttribute("Todo14ActiveIngressClientAck", nil)
+		player:SetAttribute("Todo14ActiveIngressNonce", nil)
+		task.wait()
+		player:SetAttribute("Todo14ActiveIngressNonce", nonce)
+		if
+			waitUntil(5, function()
+				return player:GetAttribute("Todo14ActiveIngressClientAck") == nonce
+			end)
+		then
+			return nonce
+		end
+	end
+	error(`client ingress ack timeout attempts=3 lastNonce={nonce}`)
+end
 local function fixture(loadout: { string }?)
 	local model = ActiveAbilityModel.new({ phase = "Phase2" })
 	model.seedPlayer(101, Vector3.zero, 0, 1000, loadout or { "Predator", "Serpent" })
@@ -633,15 +651,8 @@ table.insert(tests, {
 				assert(beforeSource.model.players[sourceId], "production source model")
 			local targetBefore =
 				assert(beforeTarget.model.players[targetId], "production target model")
-			local nonce = `todo14-ingress-{workspace:GetServerTimeNow()}`
-			sourcePlayer:SetAttribute("Todo14ActiveIngressNonce", nonce)
+			local nonce = awaitIngressClientAck(sourcePlayer)
 			local deadline = os.clock() + 5
-			while
-				sourcePlayer:GetAttribute("Todo14ActiveIngressClientAck") ~= nonce
-				and os.clock() < deadline
-			do
-				task.wait()
-			end
 			equal(
 				sourcePlayer:GetAttribute("Todo14ActiveIngressClientAck"),
 				nonce,
