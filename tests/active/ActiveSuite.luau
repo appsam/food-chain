@@ -53,7 +53,7 @@ end
 local function awaitCurrentStudioPlayersWithRoots(minimumPlayers: number): { Player }
 	local selected: { Player } = {}
 	truthy(
-		waitUntil(10, function()
+		waitUntil(60, function()
 			local currentPlayers = Players:GetPlayers()
 			table.sort(currentPlayers, function(left: Player, right: Player): boolean
 				return left.UserId < right.UserId
