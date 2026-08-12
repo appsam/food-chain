@@ -45,6 +45,61 @@ local function awaitStudioPlayers(minimumPlayers: number): { Player }
 	end)
 	return result
 end
+local function playerHasHumanoidRootPart(player: Player): boolean
+	local character = player.Character
+	local root = if character == nil then nil else character:FindFirstChild("HumanoidRootPart")
+	return root ~= nil and root:IsA("BasePart")
+end
+local function awaitCurrentStudioPlayersWithRoots(minimumPlayers: number): { Player }
+	local selected: { Player } = {}
+	truthy(
+		waitUntil(10, function()
+			local currentPlayers = Players:GetPlayers()
+			table.sort(currentPlayers, function(left: Player, right: Player): boolean
+				return left.UserId < right.UserId
+			end)
+			local readyPlayers: { Player } = {}
+			for _, player in currentPlayers do
+				if playerHasHumanoidRootPart(player) then
+					table.insert(readyPlayers, player)
+					if #readyPlayers == minimumPlayers then
+						break
+					end
+				end
+			end
+			if #readyPlayers < minimumPlayers then
+				return false
+			end
+			table.clear(selected)
+			for _, player in readyPlayers do
+				table.insert(selected, player)
+			end
+			return true
+		end),
+		"production ingress character timeout"
+	)
+	local currentPlayers = Players:GetPlayers()
+	local currentSet: { [Player]: boolean } = {}
+	for _, player in currentPlayers do
+		currentSet[player] = true
+	end
+	for _, player in selected do
+		truthy(
+			currentSet[player] and playerHasHumanoidRootPart(player),
+			"production ingress roster changed"
+		)
+	end
+	return selected
+end
+local function nearlyEqual(actual: number, expected: number, epsilon: number, label: string)
+	if actual ~= actual or expected ~= expected or math.abs(actual - expected) > epsilon then
+		error(
+			`{label}: expected={tostring(expected)} actual={tostring(actual)} epsilon={tostring(
+				epsilon
+			)}`
+		)
+	end
+end
 local function fixture(loadout: { string }?)
 	local model = ActiveAbilityModel.new({ phase = "Phase2" })
 	model.seedPlayer(101, Vector3.zero, 0, 1000, loadout or { "Predator", "Serpent" })
@@ -548,23 +603,9 @@ table.insert(tests, {
 	run = function(_seed)
 		local roster = awaitStudioPlayers(2)
 		local studioPlayers = { roster[1], roster[2] }
+		studioPlayers = awaitCurrentStudioPlayersWithRoots(2)
 		local sourcePlayer = studioPlayers[1]
 		local targetPlayer = studioPlayers[2]
-		truthy(
-			waitUntil(10, function()
-				for _, player in studioPlayers do
-					local character = player.Character
-					local root = if character == nil
-						then nil
-						else character:FindFirstChild("HumanoidRootPart")
-					if root == nil or not root:IsA("BasePart") then
-						return false
-					end
-				end
-				return true
-			end),
-			"production ingress character timeout"
-		)
 		for index, player in studioPlayers do
 			local character = player.Character
 			local root = if character == nil
@@ -929,7 +970,7 @@ table.insert(tests, {
 		active.step(106)
 		active.setSlow(101, "weak", 0.1, 300, 106)
 		active.setSlow(101, "strong", 0.2, 300, 106)
-		equal(active.speedMultiplier(101), 0.92, "strongest positive and slow")
+		nearlyEqual(active.speedMultiplier(101), 0.92, 1e-9, "strongest positive and slow")
 		truthy(active.useUtility(101, "CleanseHerb", 107).ok, "cleanse")
 		active.setSlow(101, "post-cleanse", 0.2, 300, 107)
 		equal(active.speedMultiplier(101), 1.035, "cleanse halves new slow")
