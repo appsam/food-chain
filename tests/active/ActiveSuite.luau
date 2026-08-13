@@ -103,7 +103,10 @@ end
 local function awaitAuthoritativeIngress(
 	player: Player,
 	sourceId: number,
-	sourcePosition: Vector3
+	sourcePosition: Vector3,
+	targetPlayer: Player,
+	targetId: number,
+	targetHealth: number
 ): string
 	local nonce = ""
 	for attempt = 1, 3 do
@@ -116,9 +119,14 @@ local function awaitAuthoritativeIngress(
 				local sourceDiagnostics =
 					CombatService.getTodo14IngressDiagnosticsForStudioTests(player)
 				local source = sourceDiagnostics.model.players[sourceId]
+				local targetDiagnostics =
+					CombatService.getTodo14IngressDiagnosticsForStudioTests(targetPlayer)
+				local target = targetDiagnostics.model.players[targetId]
 				return source ~= nil
 					and source.activeStatus.cooldowns.Predator ~= nil
 					and source.position ~= sourcePosition
+					and target ~= nil
+					and target.healthUnits < targetHealth
 			end)
 		then
 			return nonce
@@ -662,7 +670,14 @@ table.insert(tests, {
 				assert(beforeSource.model.players[sourceId], "production source model")
 			local targetBefore =
 				assert(beforeTarget.model.players[targetId], "production target model")
-			awaitAuthoritativeIngress(sourcePlayer, sourceId, sourceBefore.position)
+			awaitAuthoritativeIngress(
+				sourcePlayer,
+				sourceId,
+				sourceBefore.position,
+				targetPlayer,
+				targetId,
+				targetBefore.healthUnits
+			)
 			local afterSource =
 				CombatService.getTodo14IngressDiagnosticsForStudioTests(sourcePlayer)
 			local afterTarget =
