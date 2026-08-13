@@ -12,20 +12,25 @@ if ($suite -match 'Todo14ActiveIngressClientAck') {
     $failures.Add("TODO14_INGRESS_CLIENT_ATTRIBUTE_ACK_STILL_TRUSTED")
 }
 foreach ($marker in @(
-    'local function awaitAuthoritativeIngress(player: Player, sourceId: number): string',
+    'local function awaitAuthoritativeIngress(',
     'CombatService.getTodo14IngressDiagnosticsForStudioTests(player)',
     'activeStatus.cooldowns.Predator ~= nil',
+    'source.position ~= sourcePosition',
+    'target.healthUnits < targetHealth',
     'player:SetAttribute("Todo14ActiveIngressNonce", nonce)'
 )) {
     if (-not $suite.Contains($marker, [StringComparison]::Ordinal)) {
         $failures.Add("TODO14_INGRESS_AUTHORITATIVE_SEAM_MISSING:$marker")
     }
 }
+if ($suite -match 'local function awaitAuthoritativeIngress\(player: Player, sourceId: number\): string') {
+    $failures.Add("TODO14_INGRESS_COOLDOWN_ONLY_ACK_STILL_TRUSTED")
+}
 
 $result = [ordered]@{
     schemaVersion = 1
     status = if ($failures.Count -eq 0) { "PASS" } else { "FAIL" }
-    observable = "the test treats only CombatService's server-side cooldown mutation as ingress acknowledgement"
+    observable = "the test waits for server-observable cooldown, movement, and damage mutations before asserting the production root"
     failures = @($failures)
 }
 $result | ConvertTo-Json -Depth 8
