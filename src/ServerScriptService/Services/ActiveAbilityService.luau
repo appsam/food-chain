@@ -639,6 +639,9 @@ function ActiveAbilityService.start()
 	local todo14Studio = exactTodo14StudioArgs() ~= nil
 	local runtime =
 		createRuntime(if todo14Studio then "Phase2" else "Lobby", productionDependencies)
+	if todo14Studio then
+		runtime.model.resetRound("Phase2", RoundService.getFixedTick())
+	end
 	activeRuntime = runtime
 	runtime.roundDisconnect = RoundService.observe(function(snapshot)
 		if todo14Studio then

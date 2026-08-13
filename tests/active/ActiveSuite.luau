@@ -750,6 +750,33 @@ table.insert(tests, {
 })
 
 table.insert(tests, {
+	name = "large-initial-fixed-tick-is-adopted-without-replaying-or-timing-drift",
+	class = "happy",
+	run = function(_seed)
+		local initialFixedTick = 900000
+		local model = ActiveAbilityModel.new({ phase = "Phase2" })
+		model.resetRound("Phase2", initialFixedTick)
+		model.seedPlayer(101, Vector3.zero, 0, 1000, { "Scavenger" })
+		model.setHealth(101, 700)
+		truthy(model.activate(101, 1, initialFixedTick).ok, "large fixed tick Scavenger accepted")
+		model.step(initialFixedTick + 60)
+		local snapshot = model.snapshot()
+		equal(snapshot.tick, initialFixedTick + 60, "large fixed tick adopted")
+		equal(snapshot.players[101].healthUnits, 740, "large fixed tick channel timing")
+		equal(
+			snapshot.players[101].cooldowns.Scavenger,
+			initialFixedTick + 1080,
+			"large fixed tick cooldown timing"
+		)
+		return {
+			initialFixedTick = initialFixedTick,
+			completionTick = snapshot.tick,
+			cooldownTick = snapshot.players[101].cooldowns.Scavenger,
+		}
+	end,
+})
+
+table.insert(tests, {
 	name = "all-ten-effects-timing-range-and-cooldown",
 	class = "happy",
 	run = function(_seed)
