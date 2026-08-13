@@ -100,23 +100,24 @@ local function nearlyEqual(actual: number, expected: number, epsilon: number, la
 		)
 	end
 end
-local function awaitIngressClientAck(player: Player): string
+local function awaitAuthoritativeIngress(player: Player, sourceId: number): string
 	local nonce = ""
 	for attempt = 1, 3 do
 		nonce = `todo14-ingress-{workspace:GetServerTimeNow()}-{attempt}`
-		player:SetAttribute("Todo14ActiveIngressClientAck", nil)
 		player:SetAttribute("Todo14ActiveIngressNonce", nil)
 		task.wait()
 		player:SetAttribute("Todo14ActiveIngressNonce", nonce)
 		if
 			waitUntil(5, function()
-				return player:GetAttribute("Todo14ActiveIngressClientAck") == nonce
+				local diagnostics = CombatService.getTodo14IngressDiagnosticsForStudioTests(player)
+				local source = diagnostics.model.players[sourceId]
+				return source ~= nil and source.activeStatus.cooldowns.Predator ~= nil
 			end)
 		then
 			return nonce
 		end
 	end
-	error(`client ingress ack timeout attempts=3 lastNonce={nonce}`)
+	error(`authoritative ingress timeout attempts=3 lastNonce={nonce}`)
 end
 local function fixture(loadout: { string }?)
 	local model = ActiveAbilityModel.new({ phase = "Phase2" })
@@ -651,22 +652,9 @@ table.insert(tests, {
 				assert(beforeSource.model.players[sourceId], "production source model")
 			local targetBefore =
 				assert(beforeTarget.model.players[targetId], "production target model")
-			local nonce = awaitIngressClientAck(sourcePlayer)
-			local deadline = os.clock() + 5
-			equal(
-				sourcePlayer:GetAttribute("Todo14ActiveIngressClientAck"),
-				nonce,
-				"client ingress ack"
-			)
+			awaitAuthoritativeIngress(sourcePlayer, sourceId)
 			local afterSource =
 				CombatService.getTodo14IngressDiagnosticsForStudioTests(sourcePlayer)
-			while
-				afterSource.model.players[sourceId].activeStatus.cooldowns.Predator == nil
-				and os.clock() < deadline
-			do
-				task.wait()
-				afterSource = CombatService.getTodo14IngressDiagnosticsForStudioTests(sourcePlayer)
-			end
 			local afterTarget =
 				CombatService.getTodo14IngressDiagnosticsForStudioTests(targetPlayer)
 			local sourceAfter =
@@ -710,7 +698,6 @@ table.insert(tests, {
 			}
 		end)
 		sourcePlayer:SetAttribute("Todo14ActiveIngressNonce", nil)
-		sourcePlayer:SetAttribute("Todo14ActiveIngressClientAck", nil)
 		ReplicatedStorage:SetAttribute("FoodChainPhase", originalPhase)
 		if not scenarioOk then
 			error(observable)
