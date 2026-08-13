@@ -102,11 +102,8 @@ local function nearlyEqual(actual: number, expected: number, epsilon: number, la
 end
 local function awaitAuthoritativeIngress(
 	player: Player,
-	targetPlayer: Player,
 	sourceId: number,
-	targetId: number,
-	sourcePosition: Vector3,
-	targetHealth: number
+	sourcePosition: Vector3
 ): string
 	local nonce = ""
 	for attempt = 1, 3 do
@@ -118,15 +115,10 @@ local function awaitAuthoritativeIngress(
 			waitUntil(5, function()
 				local sourceDiagnostics =
 					CombatService.getTodo14IngressDiagnosticsForStudioTests(player)
-				local targetDiagnostics =
-					CombatService.getTodo14IngressDiagnosticsForStudioTests(targetPlayer)
 				local source = sourceDiagnostics.model.players[sourceId]
-				local target = targetDiagnostics.model.players[targetId]
 				return source ~= nil
-					and target ~= nil
 					and source.activeStatus.cooldowns.Predator ~= nil
 					and source.position ~= sourcePosition
-					and target.healthUnits < targetHealth
 			end)
 		then
 			return nonce
@@ -667,14 +659,7 @@ table.insert(tests, {
 				assert(beforeSource.model.players[sourceId], "production source model")
 			local targetBefore =
 				assert(beforeTarget.model.players[targetId], "production target model")
-			awaitAuthoritativeIngress(
-				sourcePlayer,
-				targetPlayer,
-				sourceId,
-				targetId,
-				sourceBefore.position,
-				targetBefore.healthUnits
-			)
+			awaitAuthoritativeIngress(sourcePlayer, sourceId, sourceBefore.position)
 			local afterSource =
 				CombatService.getTodo14IngressDiagnosticsForStudioTests(sourcePlayer)
 			local afterTarget =
