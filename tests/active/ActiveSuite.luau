@@ -109,6 +109,7 @@ local function awaitAuthoritativeIngress(
 	targetHealth: number
 ): string
 	local nonce = ""
+	local lastObservation = "none"
 	for attempt = 1, 3 do
 		nonce = `todo14-ingress-{workspace:GetServerTimeNow()}-{attempt}`
 		player:SetAttribute("Todo14ActiveIngressNonce", nil)
@@ -122,6 +123,20 @@ local function awaitAuthoritativeIngress(
 				local targetDiagnostics =
 					CombatService.getTodo14IngressDiagnosticsForStudioTests(targetPlayer)
 				local target = targetDiagnostics.model.players[targetId]
+				local sourceCooldown = if source == nil
+					then nil
+					else source.activeStatus.cooldowns.Predator
+				local sourceModelPosition = if source == nil then nil else source.position
+				local targetModelPosition = if target == nil then nil else target.position
+				local targetModelHealth = if target == nil then nil else target.healthUnits
+				lastObservation =
+					`attempt={attempt} sourceCooldown={tostring(sourceCooldown)} sourceModelPosition={tostring(
+						sourceModelPosition
+					)} sourceRootPosition={tostring(sourceDiagnostics.rootPosition)} targetModelPosition={tostring(
+						targetModelPosition
+					)} targetRootPosition={tostring(targetDiagnostics.rootPosition)} targetModelHealth={tostring(
+						targetModelHealth
+					)} expectedTargetHealth={targetHealth}`
 				return source ~= nil
 					and source.activeStatus.cooldowns.Predator ~= nil
 					and source.position ~= sourcePosition
@@ -132,7 +147,7 @@ local function awaitAuthoritativeIngress(
 			return nonce
 		end
 	end
-	error(`authoritative ingress timeout attempts=3 lastNonce={nonce}`)
+	error(`authoritative ingress timeout attempts=3 lastNonce={nonce} {lastObservation}`)
 end
 local function fixture(loadout: { string }?)
 	local model = ActiveAbilityModel.new({ phase = "Phase2" })
