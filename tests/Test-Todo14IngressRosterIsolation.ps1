@@ -22,6 +22,16 @@ if (-not $case.Contains('truthy(#studioPlayers == 6, "production ingress six-pla
 if (-not $case.Contains('else Vector3.new(index * 100, 20, index * 100)', [StringComparison]::Ordinal)) {
     $failures.Add("TODO14_INGRESS_NON_TARGETS_NOT_EXCLUDED_FROM_SWEEP")
 }
+foreach ($marker in @(
+    'baseRoot.Anchored = true',
+    'production ingress source geometry timeout',
+    'sourceRoot.Position == sourcePosition',
+    'targetRoot.Position == targetPosition'
+)) {
+    if (-not $case.Contains($marker, [StringComparison]::Ordinal)) {
+        $failures.Add("TODO14_INGRESS_ROOT_PHYSICS_GUARD_MISSING:$marker")
+    }
+}
 if (-not $model.Contains('for _, candidate in players do', [StringComparison]::Ordinal)) {
     $failures.Add("TODO14_SWEEP_SELECTOR_SCOPE_CHANGED")
 }

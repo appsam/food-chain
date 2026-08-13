@@ -656,6 +656,8 @@ table.insert(tests, {
 		local targetPlayer = studioPlayers[2]
 		local sourcePosition = Vector3.new(0, 20, 0)
 		local targetPosition = Vector3.new(0, 20, 6)
+		local roots: { [Player]: BasePart } = {}
+		local anchored: { [BasePart]: boolean } = {}
 		for index, player in studioPlayers do
 			local character = player.Character
 			local root = if character == nil
@@ -667,6 +669,9 @@ table.insert(tests, {
 				elseif index == 2 then targetPosition
 				else Vector3.new(index * 100, 20, index * 100)
 			local baseRoot = root :: BasePart
+			roots[player] = baseRoot
+			anchored[baseRoot] = baseRoot.Anchored
+			baseRoot.Anchored = true
 			baseRoot.CFrame = if index == 1
 				then CFrame.lookAt(position, targetPosition)
 				else CFrame.new(position)
@@ -685,6 +690,27 @@ table.insert(tests, {
 				assert(beforeSource.model.players[sourceId], "production source model")
 			local targetBefore =
 				assert(beforeTarget.model.players[targetId], "production target model")
+			local sourceRoot = assert(roots[sourcePlayer], "production ingress source root")
+			local targetRoot = assert(roots[targetPlayer], "production ingress target root")
+			truthy(
+				waitUntil(5, function()
+					local sourceDiagnostics =
+						CombatService.getTodo14IngressDiagnosticsForStudioTests(sourcePlayer)
+					local targetDiagnostics =
+						CombatService.getTodo14IngressDiagnosticsForStudioTests(targetPlayer)
+					local source = sourceDiagnostics.model.players[sourceId]
+					local target = targetDiagnostics.model.players[targetId]
+					return sourceRoot.Position == sourcePosition
+						and targetRoot.Position == targetPosition
+						and sourceDiagnostics.rootPosition == sourcePosition
+						and targetDiagnostics.rootPosition == targetPosition
+						and source ~= nil
+						and source.position == sourcePosition
+						and target ~= nil
+						and target.position == targetPosition
+				end),
+				"production ingress source geometry timeout"
+			)
 			awaitAuthoritativeIngress(
 				sourcePlayer,
 				sourceId,
@@ -739,6 +765,9 @@ table.insert(tests, {
 		end)
 		sourcePlayer:SetAttribute("Todo14ActiveIngressNonce", nil)
 		ReplicatedStorage:SetAttribute("FoodChainPhase", originalPhase)
+		for root, wasAnchored in anchored do
+			root.Anchored = wasAnchored
+		end
 		if not scenarioOk then
 			error(observable)
 		end
