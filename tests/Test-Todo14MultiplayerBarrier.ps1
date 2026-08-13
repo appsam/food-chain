@@ -61,8 +61,8 @@ foreach ($name in @(
     $testLength = if ($nextTestIndex -lt 0) { $suite.Length - $testIndex } else { $nextTestIndex - $testIndex }
     $testSource = if ($testIndex -lt 0) { "" } else { $suite.Substring($testIndex, $testLength) }
     $usesMinimumBarrier = if ($name -ceq "isolated-harness-teardown-preserves-real-client-production-ingress") {
-        $testSource.Contains('local roster = awaitStudioPlayers(2)', [StringComparison]::Ordinal) -and
-        $testSource.Contains('local studioPlayers = { roster[1], roster[2] }', [StringComparison]::Ordinal)
+        $testSource.Contains('local studioPlayers = awaitCurrentStudioPlayersWithRoots(6)', [StringComparison]::Ordinal) -and
+        $testSource.Contains('truthy(#studioPlayers == 6, "production ingress six-player roster")', [StringComparison]::Ordinal)
     } else {
         $testSource.Contains('local studioPlayers = awaitStudioPlayers(2)', [StringComparison]::Ordinal)
     }
@@ -82,10 +82,10 @@ $ingressIndex = $suite.IndexOf('name = "' + $ingressName + '"', [StringCompariso
 $ingressNextTestIndex = $suite.IndexOf('table.insert(tests, {', $ingressIndex + 1, [StringComparison]::Ordinal)
 $ingressLength = if ($ingressIndex -lt 0) { 0 } elseif ($ingressNextTestIndex -lt 0) { $suite.Length - $ingressIndex } else { $ingressNextTestIndex - $ingressIndex }
 $ingressSource = if ($ingressIndex -lt 0) { "" } else { $suite.Substring($ingressIndex, $ingressLength) }
-$stableRosterIndex = $ingressSource.IndexOf('local roster = awaitStudioPlayers(2)', [StringComparison]::Ordinal)
-$stablePairIndex = $ingressSource.IndexOf('local studioPlayers = { roster[1], roster[2] }', [StringComparison]::Ordinal)
+$stableRosterIndex = $ingressSource.IndexOf('local studioPlayers = awaitCurrentStudioPlayersWithRoots(6)', [StringComparison]::Ordinal)
+$stablePairIndex = $ingressSource.IndexOf('truthy(#studioPlayers == 6, "production ingress six-player roster")', [StringComparison]::Ordinal)
 if ($stableRosterIndex -lt 0 -or $stablePairIndex -lt $stableRosterIndex) {
-    $failures.Add("TODO14_INGRESS_STABLE_TWO_PLAYER_ROSTER_MISSING")
+    $failures.Add("TODO14_INGRESS_STABLE_SIX_PLAYER_ROSTER_MISSING")
 }
 
 $scavengerName = "authoritative-scavenger-heal-and-strongest-speed-slow"

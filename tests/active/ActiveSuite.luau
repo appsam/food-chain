@@ -627,9 +627,8 @@ table.insert(tests, {
 	name = "isolated-harness-teardown-preserves-real-client-production-ingress",
 	class = "happy",
 	run = function(_seed)
-		local roster = awaitStudioPlayers(2)
-		local studioPlayers = { roster[1], roster[2] }
-		studioPlayers = awaitCurrentStudioPlayersWithRoots(2)
+		local studioPlayers = awaitCurrentStudioPlayersWithRoots(6)
+		truthy(#studioPlayers == 6, "production ingress six-player roster")
 		local sourcePlayer = studioPlayers[1]
 		local targetPlayer = studioPlayers[2]
 		for index, player in studioPlayers do
