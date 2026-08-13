@@ -631,6 +631,8 @@ table.insert(tests, {
 		truthy(#studioPlayers == 6, "production ingress six-player roster")
 		local sourcePlayer = studioPlayers[1]
 		local targetPlayer = studioPlayers[2]
+		local sourcePosition = Vector3.new(0, 20, 0)
+		local targetPosition = Vector3.new(0, 20, 6)
 		for index, player in studioPlayers do
 			local character = player.Character
 			local root = if character == nil
@@ -638,11 +640,13 @@ table.insert(tests, {
 				else character:FindFirstChild("HumanoidRootPart")
 			truthy(root ~= nil and root:IsA("BasePart"), `production ingress root {index}`)
 			local position = if index == 1
-				then Vector3.new(0, 20, 0)
-				elseif index == 2 then Vector3.new(0, 20, 6)
+				then sourcePosition
+				elseif index == 2 then targetPosition
 				else Vector3.new(index * 100, 20, index * 100)
 			local baseRoot = root :: BasePart
-			baseRoot.CFrame = CFrame.new(position)
+			baseRoot.CFrame = if index == 1
+				then CFrame.lookAt(position, targetPosition)
+				else CFrame.new(position)
 		end
 		task.wait(0.25)
 		local originalPhase = ReplicatedStorage:GetAttribute("FoodChainPhase")
