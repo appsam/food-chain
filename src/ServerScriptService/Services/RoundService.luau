@@ -11,6 +11,7 @@ local RoundIntentContract = require(ReplicatedStorage.Shared.Net.RoundIntentCont
 local Todo13RoundRoute = require(ReplicatedStorage.Shared.Net.Todo13RoundRoute)
 local DeterministicRng = require(ReplicatedStorage.Shared.Random.DeterministicRng)
 local Types = require(ReplicatedStorage.Shared.Types)
+local AnalyticsRuntime = require(script.Parent.AnalyticsRuntime)
 
 type GlobalPhase = Types.GlobalPhase
 type PlayerRoundState = Types.PlayerRoundState
@@ -375,6 +376,28 @@ local function createHarness(options: InternalOptions): Harness
 			error("ROUND_TRANSITION_ILLEGAL:" .. from .. ":" .. to)
 		end
 		state.phase = to
+		local analyticsPhase = if to == "Intermission"
+			then "Intermission"
+			elseif to == "Phase2" then "Phase2"
+			elseif to == "Results" then "Results"
+			elseif to == "Phase1Opening" or to == "Phase1Main" or to == "Phase1Frenzy" then "Phase1"
+			else nil
+		if analyticsPhase ~= nil then
+			for _, player in Players:GetPlayers() do
+				AnalyticsRuntime.recordForPlayer(player, "phase_funnel", {
+					phase = analyticsPhase,
+					elapsedSeconds = 0,
+				})
+			end
+		end
+		if to == "Results" then
+			for _, player in Players:GetPlayers() do
+				AnalyticsRuntime.recordForPlayer(player, "retention_proxy", {
+					completedRoundsBucket = math.clamp(state.roundId, 0, 20),
+					returnedNextRound = false,
+				})
+			end
+		end
 		state.revision += 1
 		state.abortReason = nil
 		if to == "WAITING_FOR_6" then

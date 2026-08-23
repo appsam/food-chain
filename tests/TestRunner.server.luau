@@ -188,6 +188,7 @@ local suiteModules = {
 	{ name = "rewards", parent = "Server", module = "RewardSuite" },
 	{ name = "persistence", parent = "Server", module = "PersistenceSuite" },
 	{ name = "receipts", parent = "Server", module = "MonetizationSuite" },
+	{ name = "analytics", parent = "Server", module = "AnalyticsSuite" },
 }
 
 local results: { unknown } = {}

@@ -64,6 +64,7 @@ export type TestHarness = {
 
 local ActiveAbilityService = {}
 local activeRuntime: Runtime? = nil
+local AnalyticsRuntime = require(script.Parent.AnalyticsRuntime)
 
 local function exactTodo14StudioArgs(): { string }?
 	local args: unknown = StudioTestService:GetTestArgs()
@@ -609,6 +610,28 @@ function ActiveAbilityService.handleIntent(
 		return { ok = false, reason = "ACTIVE_CHARACTER_UNAVAILABLE" }
 	end
 	return handleIntent(runtime, player, slot, nowTick, inputState)
+end
+
+function ActiveAbilityService.handleUtility(
+	player: Player,
+	nowTick: number
+): ActiveAbilityModel.Result
+	local runtime = activeRuntime
+	if runtime == nil then
+		return { ok = false, reason = "ACTIVE_CHARACTER_UNAVAILABLE" }
+	end
+	local userId = ensurePlayer(runtime, player)
+	local utilityId = InventoryService.getUtilityLoadout(player.UserId)
+	if userId == nil or utilityId == nil then
+		return { ok = false, reason = "UTILITY_NOT_EQUIPPED" }
+	end
+	local result = runtime.model.useUtility(userId, utilityId, nowTick)
+	AnalyticsRuntime.recordForPlayer(player, "combat_utility", {
+		utility = utilityId,
+		damageBucket = 0,
+		outcome = if result.ok then "accepted" else "rejected",
+	})
+	return result
 end
 
 function ActiveAbilityService.resolveCombatDamage(

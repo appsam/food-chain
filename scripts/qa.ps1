@@ -1,6 +1,6 @@
 [CmdletBinding()]
 param(
-    [ValidateSet("topology", "gadget-transactions", "rewards", "persistence", "receipts")][string]$Suite = "topology",
+    [ValidateSet("topology", "gadget-transactions", "rewards", "persistence", "receipts", "balance")][string]$Suite = "topology",
     [string]$Inject = "",
     [string]$StudioId = "",
     [ValidateSet("local-atomic")][string]$Adapter = "local-atomic",
@@ -19,6 +19,18 @@ $outputRoot = Assert-FoodChainDescendant -Root $root -Path $OutputDir -FailureNa
 New-Item -ItemType Directory -Path $outputRoot -Force | Out-Null
 $checks = [System.Collections.Generic.List[object]]::new()
 $fixtureDirectory = Join-Path $root (".tmp\task-2-qa-" + [Guid]::NewGuid().ToString("N"))
+
+if ($Suite -ceq "balance") {
+    $balanceArguments = @(
+        "-NoProfile", "-NonInteractive", "-File", (Join-Path $root "scripts\BalanceSimulation.ps1"),
+        "-Seed", [string]$Seed, "-OutputDir", $outputRoot
+    )
+    if ($Inject) { $balanceArguments += @("-Inject", $Inject) }
+    $balance = Invoke-FoodChainProcess -FileName (Get-FoodChainPowerShellPath) -Arguments $balanceArguments -WorkingDirectory $root -TimeoutSeconds $TimeoutSeconds
+    [Console]::Out.Write($balance.stdout)
+    [Console]::Error.Write($balance.stderr)
+    exit $balance.exitCode
+}
 
 function Add-QACheck {
     param([string]$Name, [bool]$Passed, [string]$Observable)

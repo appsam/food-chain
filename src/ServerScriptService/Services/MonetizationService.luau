@@ -1,7 +1,9 @@
 --!strict
 
 local ServerScriptService = game:GetService("ServerScriptService")
+local Players = game:GetService("Players")
 local DataServiceModule = require(ServerScriptService.Services.DataService)
+local AnalyticsRuntime = require(ServerScriptService.Services.AnalyticsRuntime)
 
 type DataService = DataServiceModule.DataService
 type Profile = DataServiceModule.Profile
@@ -157,6 +159,14 @@ function ServiceModel.processReceipt(self: Service, input: unknown): ReceiptResu
 	end
 	local committedProfile = committed.profile :: Profile
 	local gadgetId = if product == nil then nil else product.gadgetId
+	local receiptPlayer = Players:GetPlayerByUserId(userId)
+	if gadgetId ~= nil and receiptPlayer ~= nil then
+		AnalyticsRuntime.recordForPlayer(receiptPlayer, "purchase_flow", {
+			gadget = gadgetId,
+			stage = "result",
+			outcome = "accepted",
+		})
+	end
 	return {
 		decision = "PurchaseGranted",
 		reason = if committed.replay then "EXACT_RECEIPT_REPLAY" else "RECEIPT_COMMITTED",
@@ -183,6 +193,15 @@ function ServiceModel.canPrompt(
 		state._configVersion,
 		cooldownActive
 	)
+	local product = PRODUCTS[tostring(productId)]
+	local promptPlayer = Players:GetPlayerByUserId(userId)
+	if product ~= nil and promptPlayer ~= nil then
+		AnalyticsRuntime.recordForPlayer(promptPlayer, "purchase_flow", {
+			gadget = product.gadgetId,
+			stage = "prompt",
+			outcome = if result.ok then "accepted" else "rejected",
+		})
+	end
 	return { allowed = result.ok, reason = result.reason or "PROMPT_ALLOWED" }
 end
 

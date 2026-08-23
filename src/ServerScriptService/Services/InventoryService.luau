@@ -10,6 +10,7 @@ local InventoryModel = require(ReplicatedStorage.Shared.Inventory.InventoryModel
 local Types = require(ReplicatedStorage.Shared.Types)
 local RoundService = require(script.Parent.RoundService)
 local SpawnService = require(script.Parent.SpawnService)
+local AnalyticsRuntime = require(script.Parent.AnalyticsRuntime)
 
 type IngredientId = Types.IngredientId
 type RoundSnapshot = Types.RoundSnapshot
@@ -226,6 +227,10 @@ local function pickupRequest(
 			before
 		)
 		updateAttributes(runtime)
+		AnalyticsRuntime.recordForPlayer(player, "pickup_craft_timing", {
+			action = "pickup",
+			elapsedSeconds = math.clamp(math.floor(request.now), 0, 240),
+		})
 		return committed
 	end)
 end
@@ -493,6 +498,19 @@ local function getActiveLoadout(userId: number): { string }
 	return {}
 end
 
+local function getUtilityLoadout(userId: number): string?
+	local runtime = activeRuntime
+	if runtime == nil then
+		return nil
+	end
+	for _, player in runtime.model.snapshot().players do
+		if player.userId == userId then
+			return player.utilityType
+		end
+	end
+	return nil
+end
+
 local function sealRawForGadget(
 	player: Player,
 	reference: GadgetRawRef,
@@ -715,6 +733,7 @@ InventoryService.confirmReplacement = confirmReplacement
 InventoryService.getActiveHarnessForStudioTests = getActiveHarnessForStudioTests
 InventoryService.getActiveHarness = getActiveHarness
 InventoryService.getActiveLoadout = getActiveLoadout
+InventoryService.getUtilityLoadout = getUtilityLoadout
 InventoryService.sealRawForGadget = sealRawForGadget
 InventoryService.transferRawForGadget = transferRawForGadget
 InventoryService.sealCandidateForGadget = sealCandidateForGadget

@@ -15,6 +15,7 @@ local ProfileStorePort = require(ReplicatedStorage.Shared.Ports.ProfileStore)
 local CraftingService = require(ServerScriptService.Services.CraftingService)
 local InventoryService = require(ServerScriptService.Services.InventoryService)
 local RoundService = require(script.Parent.RoundService)
+local AnalyticsRuntime = require(script.Parent.AnalyticsRuntime)
 
 type Trace = {
 	userId: number,
@@ -1208,6 +1209,25 @@ local function start(dependencies: StartDependencies)
 				else
 					result = activate(runtime, player, gadgetId, sequence, nil)
 				end
+			end
+			local emittedGadgetId = player:GetAttribute("FoodChainGadgetType")
+			if
+				type(emittedGadgetId) == "string"
+				and (
+					emittedGadgetId == "SealCharm"
+					or emittedGadgetId == "ThiefGlove"
+					or emittedGadgetId == "DecoyOffering"
+					or emittedGadgetId == "PushPlate"
+				)
+			then
+				AnalyticsRuntime.recordForPlayer(player, "gadget_activity", {
+					gadget = emittedGadgetId,
+					source = if player:GetAttribute("FoodChainGadgetPurchased") == true
+						then "purchased"
+						else "earned",
+					outcome = if result.ok then "accepted" else "rejected",
+					countered = result.reason == "COUNTERED",
+				})
 			end
 			if not runtime.intentUsers[player.UserId] then
 				runtime.intentUsers[player.UserId] = true

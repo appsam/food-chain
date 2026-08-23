@@ -1,0 +1,11 @@
+#!/usr/bin/expect -f
+set timeout 30
+set pwsh [lindex $argv 0]
+set script [lindex $argv 1]
+set outputDir [lindex $argv 2]
+spawn $pwsh -NoProfile -File $script -Seed 7302026 -OutputDir $outputDir
+after 700
+send "\003"
+expect eof
+set waitStatus [wait]
+puts "exitCode=[lindex $waitStatus 3]"

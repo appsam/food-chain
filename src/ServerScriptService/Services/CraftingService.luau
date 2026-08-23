@@ -7,11 +7,13 @@ local RunService = game:GetService("RunService")
 local Workspace = game:GetService("Workspace")
 
 local Crafting = require(ReplicatedStorage.Shared.Config.Crafting)
+local Recipes = require(ReplicatedStorage.Shared.Config.Recipes)
 local CraftingModel = require(ReplicatedStorage.Shared.Crafting.CraftingModel)
 local InventoryModel = require(ReplicatedStorage.Shared.Inventory.InventoryModel)
 local RemoteContract = require(ReplicatedStorage.Shared.Net.RemoteContract)
 local InventoryService = require(script.Parent.InventoryService)
 local RoundService = require(script.Parent.RoundService)
+local AnalyticsRuntime = require(script.Parent.AnalyticsRuntime)
 local AltarWorldQuery = require(script.Parent.Parent.World.AltarWorldQuery)
 
 type Harness = CraftingModel.Harness
@@ -95,6 +97,7 @@ end
 local function handleRequest(runtime: Runtime, player: Player, raw: unknown)
 	local decoded = RemoteContract.decodeCraftRequest(raw)
 	if not decoded.ok or type(decoded.value) ~= "table" then
+		AnalyticsRuntime.recordForPlayer(player, "error", { code = "decode", phase = "Phase1" })
 		emit(runtime, player, { ok = false, reason = decoded.reason or "CRAFT_DECODE_FAILED" })
 		return
 	end
@@ -118,6 +121,23 @@ local function handleRequest(runtime: Runtime, player: Player, raw: unknown)
 		localTick = tick,
 		inRange = inRange(player, value.faceId),
 	})
+	AnalyticsRuntime.recordForPlayer(player, "pickup_craft_timing", {
+		action = "craft",
+		elapsedSeconds = math.clamp(math.floor(tick / Crafting.TickRate), 0, 240),
+	})
+	if result.ok then
+		local recipeIndex = 1
+		for index, recipe in Recipes.Catalog do
+			if recipe.Id == value.recipeId then
+				recipeIndex = index
+				break
+			end
+		end
+		AnalyticsRuntime.recordForPlayer(player, "recipe_loadout", {
+			recipeIndex = recipeIndex,
+			loadoutPairIndex = math.clamp(recipeIndex, 1, 45),
+		})
+	end
 	emit(runtime, player, result :: any)
 end
 

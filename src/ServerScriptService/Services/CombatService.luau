@@ -1217,7 +1217,10 @@ local function start()
 			profileState.serverEvidence.remoteInboundBytes += INTENT_PAYLOAD_BYTES
 		end
 		local nowTick = forcedTick or RoundService.getFixedTick()
-		local result = if intent.command == "Active1" or intent.command == "Active2"
+		local result = if intent.command == "Utility"
+			then ActiveAbilityService.handleUtility(player, nowTick)
+			elseif
+				intent.command == "Active1" or intent.command == "Active2"
 			then ActiveAbilityService.handleIntent(
 				player,
 				if intent.command == "Active1" then 1 else 2,
