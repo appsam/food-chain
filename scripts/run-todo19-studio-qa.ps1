@@ -37,6 +37,11 @@ $contract = Invoke-FoodChainProcess -FileName (Get-FoodChainPowerShellPath) -Arg
 if ($contract.exitCode -ne 0 -or $contract.timedOut) { throw "TODO19_PRESENTATION_CONTRACT_FAILED: $($contract.stdout) $($contract.stderr)" }
 $contractReport = $contract.stdout | ConvertFrom-Json -Depth 30
 if ($contractReport.status -cne "PASS") { throw "TODO19_PRESENTATION_CONTRACT_NOT_PASS" }
+$behaviorPath = Join-Path $root "tests/Test-Todo19PresentationBehavior.ps1"
+$behavior = Invoke-FoodChainProcess -FileName (Get-FoodChainPowerShellPath) -Arguments @("-NoProfile", "-NonInteractive", "-File", $behaviorPath) -WorkingDirectory $root -TimeoutSeconds $TimeoutSeconds
+if ($behavior.exitCode -ne 0 -or $behavior.timedOut) { throw "TODO19_PRESENTATION_BEHAVIOR_FAILED: $($behavior.stdout) $($behavior.stderr)" }
+$behaviorReport = $behavior.stdout | ConvertFrom-Json -Depth 30
+if ($behaviorReport.status -cne "PASS") { throw "TODO19_PRESENTATION_BEHAVIOR_NOT_PASS" }
 
 $configText = Get-Content -LiteralPath (Join-Path $root "src/ReplicatedStorage/Shared/Presentation/PresentationConfig.luau") -Raw
 $builderText = Get-Content -LiteralPath (Join-Path $root "src/ServerScriptService/World/PresentationWorldBuilder.luau") -Raw
@@ -83,6 +88,7 @@ $report = [ordered]@{
     studioStatus = "NEEDS_HUMAN_REVIEW"
     studioBlocker = "Computer Use mcp__node_repl__js and Roblox Studio MCP tools were not exposed to this agent channel; no Studio screenshot PASS is claimed."
     contract = $contractReport
+    behavior = $behaviorReport
     observables = @($observables)
     cleanup = [ordered]@{ temporaryFixturesRemoved = $true; studioProcessesStarted = 0; childQaProcessesRemaining = 0; browserContextsRemaining = 0 }
     startedAt = $startedAt.ToString("o")

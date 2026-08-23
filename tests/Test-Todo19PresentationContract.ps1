@@ -43,7 +43,7 @@ $missingSectors = @($sectorIds | Where-Object { $worldPresentationText -notmatch
 Add-ContractCheck "original-sector-identity" ($missingSectors.Count -eq 0) "missing=$($missingSectors -join ',')"
 
 $requiredSilhouettes = @("IngredientSilhouette", "RecipeSilhouette", "GadgetSilhouette")
-$missingSilhouettes = @($requiredSilhouettes | Where-Object { $builderText -notmatch [regex]::Escape($_) })
+$missingSilhouettes = @($requiredSilhouettes | Where-Object { $worldPresentationText -notmatch [regex]::Escape($_) })
 Add-ContractCheck "gameplay-silhouettes" ($missingSilhouettes.Count -eq 0) "missing=$($missingSilhouettes -join ',')"
 
 $requiredTelegraphs = @("TrapWarning", "ArenaBoundary", "HitFeedback", "ScoreFeedback", "CraftFeedback")

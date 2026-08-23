@@ -28,6 +28,7 @@ local function mountForViewport()
 	local viewport = if activeCamera ~= nil
 		then activeCamera.ViewportSize
 		else Vector2.new(1366, 768)
+	PresentationController.setViewport(viewport)
 	AppController.mount({
 		parent = playerGui,
 		locale = locale,

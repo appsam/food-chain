@@ -25,8 +25,6 @@ local Geometry = table.freeze({
 	labelMaxDistance = 220,
 	labelStudsOffset = Vector3.new(0, 2, 0),
 	silhouetteBase = Vector3.new(14, 2, 14),
-	silhouetteBody = Vector3.new(6, 12, 6),
-	silhouetteTop = Vector3.new(10, 3, 4),
 	silhouetteOrigin = Vector3.new(0, 1, 320),
 	silhouetteSpacing = 22,
 	telegraphTrap = Vector3.new(10, 0.18, 10),
@@ -36,6 +34,33 @@ local Geometry = table.freeze({
 	altarRibRadius = 20,
 	trapWitnessPosition = Vector3.new(0, 0.12, 62),
 	arenaWitnessPosition = Vector3.new(680, 2.5, -119),
+})
+
+local Silhouettes = table.freeze({
+	table.freeze({
+		kind = "IngredientSilhouette",
+		color = Palette.cyan,
+		body = Vector3.new(9, 9, 9),
+		top = Vector3.new(3, 7, 3),
+		bodyShape = Enum.PartType.Ball,
+		topYaw = 0,
+	}),
+	table.freeze({
+		kind = "RecipeSilhouette",
+		color = Palette.green,
+		body = Vector3.new(12, 8, 4),
+		top = Vector3.new(14, 2, 7),
+		bodyShape = Enum.PartType.Block,
+		topYaw = 8,
+	}),
+	table.freeze({
+		kind = "GadgetSilhouette",
+		color = Palette.amber,
+		body = Vector3.new(5, 13, 5),
+		top = Vector3.new(13, 4, 4),
+		bodyShape = Enum.PartType.Cylinder,
+		topYaw = 90,
+	}),
 })
 
 local Sectors = table.freeze({
@@ -97,10 +122,24 @@ local Telegraphs = table.freeze({
 })
 
 local Quality = table.freeze({
+	mobileMaximumWidth = 932,
 	DesktopHigh = table.freeze({ decorativeDensity = 3, particles = 20, mandatoryWarnings = true }),
 	MobileLow = table.freeze({ decorativeDensity = 1, particles = 0, mandatoryWarnings = true }),
 	ColorAssist = table.freeze({ semanticLabels = true, mandatoryWarnings = true }),
 	ReducedMotion = table.freeze({ transitionSeconds = 0, mandatoryWarnings = true }),
+})
+
+local ArenaTelegraph = table.freeze({
+	center = Vector3.new(680, 0.12, 0),
+	segmentCount = 36,
+	segmentSize = Vector3.new(10, 0.12, 1),
+	phaseDuration = 180,
+	shrinkStart = 60,
+	shrinkEnd = 150,
+	startRadius = 120,
+	endRadius = 66,
+	activeTransparency = 0.18,
+	updateInterval = 0.1,
 })
 
 local Lighting = table.freeze({
@@ -134,12 +173,25 @@ return table.freeze({
 	Version = "food-chain-presentation-v1",
 	Palette = Palette,
 	Geometry = Geometry,
+	Silhouettes = Silhouettes,
 	Sectors = Sectors,
 	Telegraphs = Telegraphs,
 	Quality = Quality,
+	ArenaTelegraph = ArenaTelegraph,
 	Lighting = Lighting,
 	LightingEnvironment = table.freeze({ diffuseScale = 0.65, specularScale = 0.35 }),
-	Feedback = table.freeze({ fillTransparency = 1, outlineTransparency = 0 }),
+	Feedback = table.freeze({
+		fillTransparency = 1,
+		outlineTransparency = 0,
+		detailHiddenTransparency = 1,
+		boundaryActiveTransparency = 0.08,
+		boundaryInactiveTransparency = 0.55,
+		telegraphSurfaceTransparency = 1,
+		telegraphLineThickness = 0.05,
+		labelBackgroundTransparency = 1,
+		labelStrokeTransparency = 0,
+	}),
+	Haptics = table.freeze({ strength = 0.35, duration = 0.08 }),
 	Audio = table.freeze({
 		Pickup = table.freeze({ assetId = "", rollOffMin = 7, rollOffMax = 55, volume = 0.5 }),
 		CraftComplete = table.freeze({

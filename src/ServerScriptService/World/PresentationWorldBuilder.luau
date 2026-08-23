@@ -21,6 +21,7 @@ local function presentationPart(
 ): Part
 	local values = attributes or {}
 	values.PresentationOnly = true
+	values.BaseTransparency = 0
 	return WorldParts.createPart(parent, {
 		name = name,
 		size = size,
@@ -40,26 +41,36 @@ local function presentationPart(
 	})
 end
 
-local function addLabel(anchor: BasePart, text: string, color: Color3, identity: string)
+local function addLabel(
+	anchor: BasePart,
+	text: string,
+	color: Color3,
+	identity: string,
+	colorAssistOnly: boolean
+)
 	local billboard = Instance.new("BillboardGui")
-	billboard.Name = "IdentityLabel"
+	billboard.Name = if colorAssistOnly then "AssistLabel" else "IdentityLabel"
 	billboard.Size = Config.Geometry.labelSize
-	billboard.StudsOffset = Config.Geometry.labelStudsOffset
+	billboard.StudsOffset = if colorAssistOnly
+		then Config.Geometry.labelStudsOffset
+		else Config.Geometry.labelOffset
 	billboard.AlwaysOnTop = true
 	billboard.MaxDistance = Config.Geometry.labelMaxDistance
+	billboard.Enabled = not colorAssistOnly
 	billboard:SetAttribute("PresentationOnly", true)
 	billboard:SetAttribute("Identity", identity)
+	billboard:SetAttribute("ColorAssistOnly", colorAssistOnly)
 	billboard.Parent = anchor
 
 	local label = Instance.new("TextLabel")
 	label.Name = "Label"
 	label.Size = UDim2.fromScale(1, 1)
-	label.BackgroundTransparency = 1
+	label.BackgroundTransparency = Config.Feedback.labelBackgroundTransparency
 	label.Font = Enum.Font.GothamBold
 	label.TextSize = Config.Geometry.labelTextSize
 	label.TextColor3 = color
 	label.TextStrokeColor3 = Config.Palette.nearBlack
-	label.TextStrokeTransparency = 0
+	label.TextStrokeTransparency = Config.Feedback.labelStrokeTransparency
 	label.Text = text
 	label.Parent = billboard
 end
@@ -115,16 +126,11 @@ local function buildSectorIdentity(parent: Instance, sector)
 			{ SectorId = sector.Id, BladeIndex = bladeIndex }
 		)
 	end
-	addLabel(base, sector.Label, sector.Color, sector.Code)
+	addLabel(base, sector.Label, sector.Color, sector.Code, false)
 end
 
 local function buildSilhouettes(parent: Instance)
-	local definitions = {
-		{ kind = "IngredientSilhouette", color = Config.Palette.cyan },
-		{ kind = "RecipeSilhouette", color = Config.Palette.green },
-		{ kind = "GadgetSilhouette", color = Config.Palette.amber },
-	}
-	for index, definition in ipairs(definitions) do
+	for index, definition in ipairs(Config.Silhouettes) do
 		local center = Config.Geometry.silhouetteOrigin
 			+ Vector3.new((index - 2) * Config.Geometry.silhouetteSpacing, 0, 0)
 		local model = WorldParts.createModel(parent, definition.kind, {
@@ -145,11 +151,11 @@ local function buildSilhouettes(parent: Instance)
 			{ "PresentationPrimitive" },
 			nil
 		)
-		presentationPart(
+		local body = presentationPart(
 			model,
 			"Body",
-			Config.Geometry.silhouetteBody,
-			CFrame.new(center + Vector3.new(0, Config.Geometry.silhouetteBody.Y / 2, 0)),
+			definition.body,
+			CFrame.new(center + Vector3.new(0, definition.body.Y / 2, 0)),
 			definition.color,
 			Enum.Material.SmoothPlastic,
 			`SILHOUETTE-{index}-BODY`,
@@ -157,12 +163,13 @@ local function buildSilhouettes(parent: Instance)
 			{ "PresentationPrimitive" },
 			nil
 		)
+		body.Shape = definition.bodyShape
 		presentationPart(
 			model,
 			"Top",
-			Config.Geometry.silhouetteTop,
-			CFrame.new(center + Vector3.new(0, Config.Geometry.silhouetteBody.Y, 0))
-				* CFrame.Angles(0, math.rad(index * 30), 0),
+			definition.top,
+			CFrame.new(center + Vector3.new(0, definition.body.Y, 0))
+				* CFrame.Angles(0, math.rad(definition.topYaw), 0),
 			Config.Palette.text,
 			Enum.Material.SmoothPlastic,
 			`SILHOUETTE-{index}-TOP`,
@@ -204,12 +211,12 @@ local function buildAltarCrown(parent: Instance)
 		"PRESENTATION-ALTAR-CROWN",
 		"AltarPresentation",
 		{ "AltarPresentation", "PresentationPrimitive" },
-		nil
+		{ DetailLevel = 2 }
 	)
 end
 
 local function buildTelegraphWitnesses(parent: Instance)
-	presentationPart(
+	local trapWarning = presentationPart(
 		parent,
 		"TrapWarning",
 		Config.Geometry.telegraphTrap,
@@ -226,7 +233,14 @@ local function buildTelegraphWitnesses(parent: Instance)
 			SkinInvariant = true,
 		}
 	)
-	presentationPart(
+	addLabel(
+		trapWarning,
+		Config.Telegraphs.TrapWarning.label,
+		Config.Telegraphs.TrapWarning.color,
+		"TrapWarning",
+		true
+	)
+	local arenaBoundary = presentationPart(
 		parent,
 		"ArenaBoundary",
 		Config.Geometry.telegraphBoundary,
@@ -242,6 +256,13 @@ local function buildTelegraphWitnesses(parent: Instance)
 			ShapeVersion = "v1",
 			SkinInvariant = true,
 		}
+	)
+	addLabel(
+		arenaBoundary,
+		Config.Telegraphs.ArenaBoundary.label,
+		Config.Telegraphs.ArenaBoundary.color,
+		"ArenaBoundary",
+		true
 	)
 end
 

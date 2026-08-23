@@ -112,6 +112,41 @@ local tests = {
 		end,
 	},
 	{
+		name = "silhouettes-quality-and-shrink-telegraph-remain-shape-readable",
+		class = "happy",
+		run = function(_seed: number): unknown
+			local shapes: { [string]: boolean } = {}
+			local sizes: { [string]: boolean } = {}
+			for _, silhouette in ipairs(Config.Silhouettes) do
+				shapes[silhouette.bodyShape.Name] = true
+				sizes[tostring(silhouette.body)] = true
+			end
+			local shapeCount = 0
+			local sizeCount = 0
+			for _ in shapes do
+				shapeCount += 1
+			end
+			for _ in sizes do
+				sizeCount += 1
+			end
+			expect(shapeCount == 3 and sizeCount == 3, "SILHOUETTE_SHAPES_NOT_DISTINCT")
+			expect(
+				Config.Quality.MobileLow.decorativeDensity
+					< Config.Quality.DesktopHigh.decorativeDensity,
+				"QUALITY_DENSITY_NOT_REDUCED"
+			)
+			expect(Config.Quality.MobileLow.mandatoryWarnings, "MOBILE_WARNING_HIDDEN")
+			expect(Config.ArenaTelegraph.startRadius == 120, "ARENA_START_RADIUS_INVALID")
+			expect(Config.ArenaTelegraph.endRadius == 66, "ARENA_END_RADIUS_INVALID")
+			return {
+				shapes = shapeCount,
+				sizes = sizeCount,
+				mobileWarnings = true,
+				shrink = "120->66",
+			}
+		end,
+	},
+	{
 		name = "unknown-visual-token-is-rejected-without-mutating-state",
 		class = "failure",
 		run = function(_seed: number): unknown
