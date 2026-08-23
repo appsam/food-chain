@@ -418,6 +418,35 @@ local tests = {
 		end,
 	},
 	{
+		name = "desktop-runtime-insets-reserve-core-ui-and-viewport-edges",
+		class = "happy",
+		run = function(_seed: number): unknown
+			local viewport = Vector2.new(1290, 1080)
+			local insets = Layout.runtimeInsets(viewport, Vector2.new(0, 96), Vector2.new(0, 0))
+			expect(insets.left == 24, "DESKTOP_LEFT_EDGE_NOT_RESERVED")
+			expect(insets.top == 120, "DESKTOP_CHAT_CLEARANCE_NOT_RESERVED")
+			expect(insets.right == 24, "DESKTOP_RIGHT_EDGE_NOT_RESERVED")
+			expect(insets.bottom == 24, "DESKTOP_BOTTOM_EDGE_NOT_RESERVED")
+
+			local report = Layout.validate(viewport, insets, 1)
+			expect(report.ok, `DESKTOP_RUNTIME_LAYOUT_INVALID:{table.concat(report.issues, "|")}`)
+			for name, control in pairs(report.controls) do
+				expect(
+					contained(control, report.safeRect),
+					`DESKTOP_RUNTIME_CONTROL_OUTSIDE_SAFE_AREA:{name}`
+				)
+			end
+
+			local compactInsets =
+				Layout.runtimeInsets(Vector2.new(896, 394), Vector2.new(0, 58), Vector2.new(0, 0))
+			expect(compactInsets.left == 0, "COMPACT_LEFT_INSET_REGRESSION")
+			expect(compactInsets.top == 58, "COMPACT_TOP_INSET_REGRESSION")
+			expect(compactInsets.right == 0, "COMPACT_RIGHT_INSET_REGRESSION")
+			expect(compactInsets.bottom == 0, "COMPACT_BOTTOM_INSET_REGRESSION")
+			return { desktop = insets, compact = compactInsets, safeRect = report.safeRect }
+		end,
+	},
+	{
 		name = "iphone-xr-landscape-hud-reflows-within-the-safe-viewport",
 		class = "happy",
 		run = function(_seed: number): unknown

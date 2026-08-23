@@ -68,6 +68,25 @@ local function normalizeInsets(viewport: Vector2, insets: Insets): Insets
 	}
 end
 
+local function runtimeInsets(viewport: Vector2, topLeft: Vector2, bottomRight: Vector2): Insets
+	if viewport.X < 1100 or viewport.Y < 600 then
+		return {
+			left = topLeft.X,
+			top = topLeft.Y,
+			right = bottomRight.X,
+			bottom = bottomRight.Y,
+		}
+	end
+
+	local edge = Tokens.SafeArea.edge
+	return {
+		left = topLeft.X + edge,
+		top = topLeft.Y + edge,
+		right = bottomRight.X + edge,
+		bottom = bottomRight.Y + edge,
+	}
+end
+
 local function rect(x: number, y: number, width: number, height: number): Rect
 	return { x = x, y = y, width = width, height = height }
 end
@@ -421,4 +440,5 @@ return table.freeze({
 	validate = validate,
 	measureText = measureText,
 	normalizeInsets = normalizeInsets,
+	runtimeInsets = runtimeInsets,
 })

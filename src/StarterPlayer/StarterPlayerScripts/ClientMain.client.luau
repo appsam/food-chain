@@ -9,6 +9,7 @@ local player = Players.LocalPlayer
 local playerGui = player:WaitForChild("PlayerGui")
 local appFolder = playerGui:WaitForChild("App")
 local AppController = require(appFolder:WaitForChild("AppController"))
+local Layout = require(appFolder:WaitForChild("Layout"))
 local PreviewState = require(appFolder:WaitForChild("PreviewState"))
 local InputController = require(script.Parent.Controllers.InputController)
 local CraftingController = require(script.Parent.Controllers.CraftingController)
@@ -24,19 +25,9 @@ local localeId = string.lower(LocalizationService.RobloxLocaleId)
 local locale = if string.sub(localeId, 1, 2) == "ko" then "ko" else "en"
 local preview = PreviewState.phaseTwo(false)
 
-local function safeInsetsFor(
-	viewport: Vector2
-): { left: number, top: number, right: number, bottom: number }
-	if viewport.X >= 1100 and viewport.Y >= 600 then
-		return { left = 0, top = 0, right = 0, bottom = 0 }
-	end
+local function safeInsetsFor(viewport: Vector2)
 	local topLeft, bottomRight = GuiService:GetGuiInset()
-	return {
-		left = topLeft.X,
-		top = topLeft.Y,
-		right = bottomRight.X,
-		bottom = bottomRight.Y,
-	}
+	return Layout.runtimeInsets(viewport, topLeft, bottomRight)
 end
 
 local function mountForViewport()
