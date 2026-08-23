@@ -44,6 +44,14 @@ export type StudioBoundaryTrace = {
 	pickupId: string,
 	reason: string,
 }
+type RemoteIngressWitness = {
+	remoteName: string,
+	handlerInvocations: number,
+	admitted: boolean,
+	reason: string?,
+	mutationBefore: number,
+	mutationAfter: number,
+}
 
 type Runtime = {
 	model: Harness,
@@ -57,6 +65,8 @@ type Runtime = {
 	securityConnection: RBXScriptConnection,
 	compassBoundary: SecurityBoundary.IngressBoundary,
 	studioIntentBoundary: SecurityBoundary.IngressBoundary,
+	compassIngress: (Player, { unknown }) -> RemoteIngressWitness,
+	studioIntentIngress: (Player, { unknown }) -> RemoteIngressWitness,
 	ownedRemotes: { RemoteEvent },
 	timeOffset: number,
 }
@@ -81,6 +91,13 @@ local function recordAdmission(ok: boolean)
 		attribute,
 		(if type(current) == "number" then current else 0) + 1
 	)
+end
+
+local function securityMutationCount(): number
+	local accepted = ReplicatedStorage:GetAttribute("FoodChainSecurityAccepted")
+	local denied = ReplicatedStorage:GetAttribute("FoodChainSecurityDenied")
+	return (if type(accepted) == "number" then accepted else 0)
+		+ (if type(denied) == "number" then denied else 0)
 end
 
 local function studioAccessAllowed(): boolean
@@ -407,6 +424,103 @@ local function start()
 	})
 	local compassBoundary = SecurityBoundary.newIngressBoundary()
 	local studioIntentBoundary = SecurityBoundary.newIngressBoundary()
+	local runtimeRefForIngress: Runtime? = nil
+	local function handleCompassIngress(player: Player, payload: { unknown }): RemoteIngressWitness
+		local mutationBefore = securityMutationCount()
+		local runtime = runtimeRefForIngress
+		if runtime == nil or activeRuntime ~= runtime then
+			return {
+				remoteName = COMPASS_REQUEST_REMOTE_NAME,
+				handlerInvocations = 0,
+				admitted = false,
+				reason = "SPAWN_SERVICE_INACTIVE",
+				mutationBefore = mutationBefore,
+				mutationAfter = mutationBefore,
+			}
+		end
+		local admission = runtime.compassBoundary:admit(tostring(player.UserId), payload, nil)
+		recordAdmission(admission.ok)
+		if admission.ok then
+			model.setPlayers(collectPlayerPositions())
+			model.requestCompass(player.UserId, runtimeNow(runtime))
+			updateSupplyAttributes(runtime)
+		end
+		return {
+			remoteName = COMPASS_REQUEST_REMOTE_NAME,
+			handlerInvocations = 1,
+			admitted = admission.ok,
+			reason = admission.reason,
+			mutationBefore = mutationBefore,
+			mutationAfter = securityMutationCount(),
+		}
+	end
+	local function handleStudioIntentIngress(
+		player: Player,
+		tuple: { unknown }
+	): RemoteIngressWitness
+		local mutationBefore = securityMutationCount()
+		local runtime = runtimeRefForIngress
+		if runtime == nil or activeRuntime ~= runtime then
+			return {
+				remoteName = STUDIO_INTENT_REMOTE_NAME,
+				handlerInvocations = 0,
+				admitted = false,
+				reason = "SPAWN_SERVICE_INACTIVE",
+				mutationBefore = mutationBefore,
+				mutationAfter = mutationBefore,
+			}
+		end
+		local admission = runtime.studioIntentBoundary:admit(tostring(player.UserId), tuple, nil)
+		recordAdmission(admission.ok)
+		local reason = admission.reason
+		if admission.ok then
+			local operation = tuple[1]
+			local traceId = tuple[2]
+			local pickupId = tuple[3]
+			local pickupVersion = tuple[4]
+			local pickupGeneration = tuple[5]
+			local ingredientId = tuple[6]
+			if
+				type(operation) ~= "string"
+				or type(traceId) ~= "string"
+				or traceId == ""
+				or type(pickupId) ~= "string"
+				or type(pickupVersion) ~= "number"
+				or type(pickupGeneration) ~= "number"
+				or type(ingredientId) ~= "string"
+			then
+				reason = "SPAWN_STUDIO_INTENT_INVALID"
+			else
+				recordStudioBoundary(
+					"studio-client-intent",
+					traceId,
+					player.UserId,
+					pickupId,
+					operation
+				)
+				if operation == "pickup" and inventoryPickupHandler ~= nil then
+					inventoryPickupHandler(
+						player,
+						traceId,
+						pickupId,
+						pickupVersion,
+						pickupGeneration,
+						ingredientId :: Types.IngredientId
+					)
+				elseif operation == "drop" and inventoryDropHandler ~= nil then
+					inventoryDropHandler(player, traceId, pickupId, pickupGeneration)
+				end
+			end
+		end
+		return {
+			remoteName = STUDIO_INTENT_REMOTE_NAME,
+			handlerInvocations = 1,
+			admitted = admission.ok,
+			reason = reason,
+			mutationBefore = mutationBefore,
+			mutationAfter = securityMutationCount(),
+		}
+	end
 	local runtime: Runtime = {
 		model = model,
 		folder = folder,
@@ -422,9 +536,12 @@ local function start()
 		end),
 		compassBoundary = compassBoundary,
 		studioIntentBoundary = studioIntentBoundary,
+		compassIngress = handleCompassIngress,
+		studioIntentIngress = handleStudioIntentIngress,
 		ownedRemotes = ownedRemotes,
 		timeOffset = 0,
 	}
+	runtimeRefForIngress = runtime
 	runtimeRef = runtime
 	activeRuntime = runtime
 	model.setPlayers(collectPlayerPositions())
@@ -456,19 +573,11 @@ local function start()
 		end
 		updateSupplyAttributes(runtime)
 	end)
-	runtime.compassConnection = compassRequest.OnServerEvent:Connect(function(player: Player)
-		if activeRuntime ~= runtime then
-			return
+	runtime.compassConnection = compassRequest.OnServerEvent:Connect(
+		function(player: Player, ...: unknown)
+			handleCompassIngress(player, { ... })
 		end
-		local admission = runtime.compassBoundary:admit(tostring(player.UserId), {}, nil)
-		recordAdmission(admission.ok)
-		if not admission.ok then
-			return
-		end
-		model.setPlayers(collectPlayerPositions())
-		model.requestCompass(player.UserId, runtimeNow(runtime))
-		updateSupplyAttributes(runtime)
-	end)
+	)
 	if studioIntent ~= nil then
 		runtime.studioIntentConnection = studioIntent.OnServerEvent:Connect(
 			function(
@@ -480,50 +589,14 @@ local function start()
 				pickupGeneration: unknown,
 				ingredientId: unknown
 			)
-				local tuple = {
+				handleStudioIntentIngress(player, {
 					operation,
 					traceId,
 					pickupId,
 					pickupVersion,
 					pickupGeneration,
 					ingredientId,
-				}
-				local admission =
-					runtime.studioIntentBoundary:admit(tostring(player.UserId), tuple, nil)
-				recordAdmission(admission.ok)
-				if not admission.ok then
-					return
-				end
-				if
-					type(operation) ~= "string"
-					or type(traceId) ~= "string"
-					or traceId == ""
-					or type(pickupId) ~= "string"
-					or type(pickupVersion) ~= "number"
-					or type(pickupGeneration) ~= "number"
-					or type(ingredientId) ~= "string"
-				then
-					return
-				end
-				recordStudioBoundary(
-					"studio-client-intent",
-					traceId,
-					player.UserId,
-					pickupId,
-					operation
-				)
-				if operation == "pickup" and inventoryPickupHandler ~= nil then
-					inventoryPickupHandler(
-						player,
-						traceId,
-						pickupId,
-						pickupVersion,
-						pickupGeneration,
-						ingredientId :: Types.IngredientId
-					)
-				elseif operation == "drop" and inventoryDropHandler ~= nil then
-					inventoryDropHandler(player, traceId, pickupId, pickupGeneration)
-				end
+				})
 			end
 		)
 	end
@@ -866,6 +939,31 @@ local function clearStudioBoundaryTraceForStudioTests()
 	table.clear(studioBoundaryTraces)
 end
 
+local function invokeRemoteIngressForStudioTests(
+	player: Player,
+	remoteName: string,
+	payload: { unknown }
+): RemoteIngressWitness
+	local rawArgs: unknown = StudioTestService:GetTestArgs()
+	if
+		not RunService:IsStudio()
+		or type(rawArgs) ~= "string"
+		or string.sub(rawArgs, 1, 7) ~= "todo21:"
+	then
+		error("TODO21_SPAWN_INGRESS_ACCESS_DENIED")
+	end
+	local runtime = activeRuntime
+	if runtime == nil then
+		error("TODO21_SPAWN_INGRESS_UNAVAILABLE")
+	end
+	if remoteName == COMPASS_REQUEST_REMOTE_NAME then
+		return runtime.compassIngress(player, payload)
+	elseif remoteName == STUDIO_INTENT_REMOTE_NAME then
+		return runtime.studioIntentIngress(player, payload)
+	end
+	error("TODO21_SPAWN_REMOTE_UNKNOWN")
+end
+
 SpawnService.newHarness = SpawnModel.new
 SpawnService.start = start
 SpawnService.stop = stop
@@ -887,5 +985,6 @@ SpawnService.expirePickupForStudioTests = expirePickupForStudioTests
 SpawnService.setPickupVersionForStudioTests = setPickupVersionForStudioTests
 SpawnService.getStudioBoundaryTraceForStudioTests = getStudioBoundaryTraceForStudioTests
 SpawnService.clearStudioBoundaryTraceForStudioTests = clearStudioBoundaryTraceForStudioTests
+SpawnService.invokeRemoteIngressForStudioTests = invokeRemoteIngressForStudioTests
 
 return table.freeze(SpawnService)

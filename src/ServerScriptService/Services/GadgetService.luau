@@ -78,12 +78,18 @@ type StartDependencies = {
 	profileStore: ProfileStore,
 	profileBinding: (Player) -> ProfileBinding,
 	failureHarness: ((number, number, string) -> (GadgetModel.Harness, ProfileStore, string))?,
-	requestBoundary: SecurityBoundary.IngressBoundary,
-	readyBoundary: SecurityBoundary.IngressBoundary,
 }
 type PreparedInventory =
 	{ kind: "SealCharm", actor: Player, target: nil, reference: GadgetRawRef }
 	| { kind: "ThiefGlove", actor: Player, target: Player, reference: GadgetTransferRef }
+type RemoteIngressWitness = {
+	remoteName: string,
+	handlerInvocations: number,
+	admitted: boolean,
+	reason: string?,
+	mutationBefore: number,
+	mutationAfter: number,
+}
 type Runtime = {
 	model: GadgetModel.Harness,
 	store: ProfileStore,
@@ -109,6 +115,9 @@ type Runtime = {
 	lifecycle: LifecycleDiagnostic,
 	profileBinding: (Player) -> ProfileBinding,
 	failureHarness: ((number, number, string) -> (GadgetModel.Harness, ProfileStore, string))?,
+	requestBoundary: SecurityBoundary.IngressBoundary,
+	readyBoundary: SecurityBoundary.IngressBoundary,
+	ingressByRemote: { [string]: (Player, { unknown }) -> RemoteIngressWitness },
 }
 
 local GadgetService = {}
@@ -128,6 +137,12 @@ local function recordAdmission(ok: boolean)
 		attribute,
 		(if type(current) == "number" then current else 0) + 1
 	)
+end
+local function securityMutationCount(): number
+	local accepted = ReplicatedStorage:GetAttribute("FoodChainSecurityAccepted")
+	local denied = ReplicatedStorage:GetAttribute("FoodChainSecurityDenied")
+	return (if type(accepted) == "number" then accepted else 0)
+		+ (if type(denied) == "number" then denied else 0)
 end
 local HAPPY_GADGETS =
 	{ "VineSnare", "TrapDetector", "SmokePouch", "SealCharm", "ThiefGlove", "DecoyOffering" }
@@ -1165,8 +1180,125 @@ local function start(dependencies: StartDependencies)
 		failureHarness = dependencies.failureHarness,
 		requestBoundary = SecurityBoundary.newIngressBoundary(),
 		readyBoundary = SecurityBoundary.newIngressBoundary(),
+		ingressByRemote = {},
 	}
 	active = runtime
+	local function witness(
+		remoteName: string,
+		mutationBefore: number,
+		admission: SecurityBoundary.Decision
+	): RemoteIngressWitness
+		return {
+			remoteName = remoteName,
+			handlerInvocations = 1,
+			admitted = admission.ok,
+			reason = admission.reason,
+			mutationBefore = mutationBefore,
+			mutationAfter = securityMutationCount(),
+		}
+	end
+	local function handleReadyIngress(player: Player, payload: { unknown }): RemoteIngressWitness
+		local mutationBefore = securityMutationCount()
+		local admission = runtime.readyBoundary:admit(tostring(player.UserId), payload, nil)
+		recordAdmission(admission.ok)
+		if
+			admission.ok
+			and active == runtime
+			and player.Parent == Players
+			and not runtime.readyUsers[player.UserId]
+		then
+			runtime.readyUsers[player.UserId] = true
+			runtime.readyCount += 1
+			runtime.lifecycle.readyRemoteEvents += 1
+			userDiagnostic(runtime, player).ready += 1
+			player:SetAttribute("Todo11GadgetClientReady", true)
+			if runtime.readyCount == 6 and #Players:GetPlayers() == 6 then
+				for _, candidate in Players:GetPlayers() do
+					runtime.startRemote:FireClient(candidate)
+					runtime.lifecycle.startRemoteFires += 1
+					userDiagnostic(runtime, candidate).start += 1
+				end
+			end
+		end
+		return witness(CLIENT_READY_REMOTE, mutationBefore, admission)
+	end
+	local function handleRequestIngress(player: Player, raw: unknown): RemoteIngressWitness
+		local mutationBefore = securityMutationCount()
+		local boundarySequence = decode(raw)
+		local admission =
+			runtime.requestBoundary:admit(tostring(player.UserId), { raw }, boundarySequence)
+		recordAdmission(admission.ok)
+		if not admission.ok then
+			runtime.result:FireClient(player, { ok = false, reason = admission.reason })
+			return witness(REQUEST_REMOTE, mutationBefore, admission)
+		end
+		player:SetAttribute("Todo11GadgetReady", true)
+		runtime.lifecycle.requestRemoteEvents += 1
+		userDiagnostic(runtime, player).intent += 1
+		local sequence, decodeFailure = decode(raw)
+		local result: GadgetModel.Result
+		if sequence == nil then
+			result = { ok = false, reason = decodeFailure }
+		elseif runtime.mode == "happy" and #Players:GetPlayers() == 6 then
+			result = runHappy(runtime, player)
+		elseif runtime.mode == "failure" and #Players:GetPlayers() == 6 then
+			result = runFailure(runtime, player, raw)
+		else
+			local gadgetId = player:GetAttribute("FoodChainGadgetType")
+			if type(gadgetId) ~= "string" or config(gadgetId) == nil then
+				result = { ok = false, reason = "GADGET_NOT_EQUIPPED" }
+			else
+				result = activate(runtime, player, gadgetId, sequence, nil)
+			end
+		end
+		local emittedGadgetId = player:GetAttribute("FoodChainGadgetType")
+		if
+			type(emittedGadgetId) == "string"
+			and (
+				emittedGadgetId == "SealCharm"
+				or emittedGadgetId == "ThiefGlove"
+				or emittedGadgetId == "DecoyOffering"
+				or emittedGadgetId == "PushPlate"
+			)
+		then
+			AnalyticsRuntime.recordForPlayer(player, "gadget_activity", {
+				gadget = emittedGadgetId,
+				source = if player:GetAttribute("FoodChainGadgetPurchased") == true
+					then "purchased"
+					else "earned",
+				outcome = if result.ok then "accepted" else "rejected",
+				countered = result.reason == "COUNTERED",
+			})
+		end
+		if not runtime.intentUsers[player.UserId] then
+			runtime.intentUsers[player.UserId] = true
+			runtime.summary.uniqueIntentUsers += 1
+		end
+		ReplicatedStorage:SetAttribute(
+			"FoodChainGadgetBoundaryCalls",
+			(ReplicatedStorage:GetAttribute("FoodChainGadgetBoundaryCalls") or 0) + 1
+		)
+		local targetCount = if runtime.mode == "happy" then 7 else #FAILURE_CLASSES
+		local completed = if runtime.mode == "happy"
+			then runtime.summary.worldEffectsObserved >= 7
+			else runtime.summary.failureClassesObserved >= targetCount
+		if completed then
+			for _, candidate in Players:GetPlayers() do
+				terminalResult(runtime, candidate, result)
+			end
+		else
+			runtime.result:FireClient(player, result)
+			runtime.lifecycle.resultRemoteFires += 1
+			userDiagnostic(runtime, player).result += 1
+		end
+		return witness(REQUEST_REMOTE, mutationBefore, admission)
+	end
+	runtime.ingressByRemote = {
+		[CLIENT_READY_REMOTE] = handleReadyIngress,
+		[REQUEST_REMOTE] = function(player: Player, payload: { unknown }): RemoteIngressWitness
+			return handleRequestIngress(player, payload[1])
+		end,
+	}
 	for _, player in Players:GetPlayers() do
 		seedPlayer(runtime, player, nil)
 	end
@@ -1186,103 +1318,14 @@ local function start(dependencies: StartDependencies)
 	)
 	table.insert(
 		runtime.connections,
-		runtime.readyRemote.OnServerEvent:Connect(function(player)
-			local admission = runtime.readyBoundary:admit(tostring(player.UserId), {}, nil)
-			recordAdmission(admission.ok)
-			if
-				not admission.ok
-				or active ~= runtime
-				or player.Parent ~= Players
-				or runtime.readyUsers[player.UserId]
-			then
-				return
-			end
-			runtime.readyUsers[player.UserId] = true
-			runtime.readyCount += 1
-			runtime.lifecycle.readyRemoteEvents += 1
-			userDiagnostic(runtime, player).ready += 1
-			player:SetAttribute("Todo11GadgetClientReady", true)
-			if runtime.readyCount == 6 and #Players:GetPlayers() == 6 then
-				for _, candidate in Players:GetPlayers() do
-					runtime.startRemote:FireClient(candidate)
-					runtime.lifecycle.startRemoteFires += 1
-					userDiagnostic(runtime, candidate).start += 1
-				end
-			end
+		runtime.readyRemote.OnServerEvent:Connect(function(player: Player, ...: unknown)
+			handleReadyIngress(player, { ... })
 		end)
 	)
 	table.insert(
 		runtime.connections,
 		runtime.remote.OnServerEvent:Connect(function(player, raw)
-			local boundarySequence = decode(raw)
-			local admission =
-				runtime.requestBoundary:admit(tostring(player.UserId), { raw }, boundarySequence)
-			recordAdmission(admission.ok)
-			if not admission.ok then
-				runtime.result:FireClient(player, { ok = false, reason = admission.reason })
-				return
-			end
-			-- Client-side Player attributes are local. The server boundary owns the
-			-- acknowledgement used by both gameplay telemetry and Studio QA.
-			player:SetAttribute("Todo11GadgetReady", true)
-			runtime.lifecycle.requestRemoteEvents += 1
-			userDiagnostic(runtime, player).intent += 1
-			local sequence, decodeFailure = decode(raw)
-			local result: GadgetModel.Result
-			if sequence == nil then
-				result = { ok = false, reason = decodeFailure }
-			elseif runtime.mode == "happy" and #Players:GetPlayers() == 6 then
-				result = runHappy(runtime, player)
-			elseif runtime.mode == "failure" and #Players:GetPlayers() == 6 then
-				result = runFailure(runtime, player, raw)
-			else
-				local gadgetId = player:GetAttribute("FoodChainGadgetType")
-				if type(gadgetId) ~= "string" or config(gadgetId) == nil then
-					result = { ok = false, reason = "GADGET_NOT_EQUIPPED" }
-				else
-					result = activate(runtime, player, gadgetId, sequence, nil)
-				end
-			end
-			local emittedGadgetId = player:GetAttribute("FoodChainGadgetType")
-			if
-				type(emittedGadgetId) == "string"
-				and (
-					emittedGadgetId == "SealCharm"
-					or emittedGadgetId == "ThiefGlove"
-					or emittedGadgetId == "DecoyOffering"
-					or emittedGadgetId == "PushPlate"
-				)
-			then
-				AnalyticsRuntime.recordForPlayer(player, "gadget_activity", {
-					gadget = emittedGadgetId,
-					source = if player:GetAttribute("FoodChainGadgetPurchased") == true
-						then "purchased"
-						else "earned",
-					outcome = if result.ok then "accepted" else "rejected",
-					countered = result.reason == "COUNTERED",
-				})
-			end
-			if not runtime.intentUsers[player.UserId] then
-				runtime.intentUsers[player.UserId] = true
-				runtime.summary.uniqueIntentUsers += 1
-			end
-			ReplicatedStorage:SetAttribute(
-				"FoodChainGadgetBoundaryCalls",
-				(ReplicatedStorage:GetAttribute("FoodChainGadgetBoundaryCalls") or 0) + 1
-			)
-			local targetCount = if runtime.mode == "happy" then 7 else #FAILURE_CLASSES
-			local completed = if runtime.mode == "happy"
-				then runtime.summary.worldEffectsObserved >= 7
-				else runtime.summary.failureClassesObserved >= targetCount
-			if completed then
-				for _, candidate in Players:GetPlayers() do
-					terminalResult(runtime, candidate, result)
-				end
-			else
-				runtime.result:FireClient(player, result)
-				runtime.lifecycle.resultRemoteFires += 1
-				userDiagnostic(runtime, player).result += 1
-			end
+			handleRequestIngress(player, raw)
 		end)
 	)
 	runtime.roundDisconnect = RoundService.observe(function(snapshot)
@@ -1358,6 +1401,26 @@ GadgetService.getStudioDiagnosticsForStudioTests = function(): any
 		users = users,
 		lifecycle = table.clone(runtime.lifecycle),
 	}
+end
+GadgetService.invokeRemoteIngressForStudioTests = function(
+	player: Player,
+	remoteName: string,
+	payload: { unknown }
+): RemoteIngressWitness
+	local rawArgs: unknown = StudioTestService:GetTestArgs()
+	if
+		not RunService:IsStudio()
+		or type(rawArgs) ~= "string"
+		or string.sub(rawArgs, 1, 7) ~= "todo21:"
+	then
+		error("TODO21_GADGET_INGRESS_ACCESS_DENIED")
+	end
+	local runtime = active
+	local ingress = if runtime == nil then nil else runtime.ingressByRemote[remoteName]
+	if ingress == nil then
+		error("TODO21_GADGET_INGRESS_UNAVAILABLE")
+	end
+	return ingress(player, payload)
 end
 
 return table.freeze(GadgetService)

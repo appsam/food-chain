@@ -4,6 +4,7 @@ local CollectionService = game:GetService("CollectionService")
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
+local StudioTestService = game:GetService("StudioTestService")
 local Workspace = game:GetService("Workspace")
 
 local Crafting = require(ReplicatedStorage.Shared.Config.Crafting)
@@ -19,6 +20,14 @@ local AltarWorldQuery = require(script.Parent.Parent.World.AltarWorldQuery)
 
 type Harness = CraftingModel.Harness
 type InventoryModelHarness = InventoryModel.Harness
+type RemoteIngressWitness = {
+	remoteName: string,
+	handlerInvocations: number,
+	admitted: boolean,
+	reason: string?,
+	mutationBefore: number,
+	mutationAfter: number,
+}
 type Runtime = {
 	model: Harness,
 	inventory: InventoryModelHarness,
@@ -36,6 +45,7 @@ type Runtime = {
 	requestBoundary: SecurityBoundary.IngressBoundary,
 	choiceBoundary: SecurityBoundary.IngressBoundary,
 	cancelBoundary: SecurityBoundary.IngressBoundary,
+	ingressByRemote: { [string]: (Player, { unknown }) -> RemoteIngressWitness },
 }
 
 local CraftingService = {}
@@ -53,6 +63,13 @@ local function recordAdmission(ok: boolean)
 		attribute,
 		(if type(current) == "number" then current else 0) + 1
 	)
+end
+
+local function securityMutationCount(): number
+	local accepted = ReplicatedStorage:GetAttribute("FoodChainSecurityAccepted")
+	local denied = ReplicatedStorage:GetAttribute("FoodChainSecurityDenied")
+	return (if type(accepted) == "number" then accepted else 0)
+		+ (if type(denied) == "number" then denied else 0)
 end
 
 local function requestSequence(raw: unknown): number?
@@ -284,22 +301,79 @@ local function start()
 		requestBoundary = SecurityBoundary.newIngressBoundary(),
 		choiceBoundary = SecurityBoundary.newIngressBoundary(),
 		cancelBoundary = SecurityBoundary.newIngressBoundary(),
+		ingressByRemote = {},
 	}
 	activeRuntime = runtime
+	local function witness(
+		remoteName: string,
+		mutationBefore: number,
+		admission: SecurityBoundary.Decision
+	): RemoteIngressWitness
+		return {
+			remoteName = remoteName,
+			handlerInvocations = 1,
+			admitted = admission.ok,
+			reason = admission.reason,
+			mutationBefore = mutationBefore,
+			mutationAfter = securityMutationCount(),
+		}
+	end
+	local function handleChoiceIngress(player: Player, raw: unknown): RemoteIngressWitness
+		local mutationBefore = securityMutationCount()
+		local admission =
+			runtime.choiceBoundary:admit(tostring(player.UserId), { raw }, requestSequence(raw))
+		recordAdmission(admission.ok)
+		if admission.ok then
+			handleChoice(runtime, player, raw)
+		else
+			emit(runtime, player, { ok = false, reason = admission.reason })
+		end
+		return witness(CHOICE_REMOTE, mutationBefore, admission)
+	end
+	local function handleRequestIngress(player: Player, raw: unknown): RemoteIngressWitness
+		local mutationBefore = securityMutationCount()
+		local admission =
+			runtime.requestBoundary:admit(tostring(player.UserId), { raw }, requestSequence(raw))
+		recordAdmission(admission.ok)
+		if admission.ok then
+			handleRequest(runtime, player, raw)
+		else
+			emit(runtime, player, { ok = false, reason = admission.reason })
+		end
+		return witness(REQUEST_REMOTE, mutationBefore, admission)
+	end
+	local function handleCancelIngress(player: Player, payload: { unknown }): RemoteIngressWitness
+		local mutationBefore = securityMutationCount()
+		local admission = runtime.cancelBoundary:admit(tostring(player.UserId), payload, nil)
+		recordAdmission(admission.ok)
+		if admission.ok then
+			emit(
+				runtime,
+				player,
+				runtime.model.cancel(player.UserId, "EXPLICIT_CANCEL", localTick(runtime)) :: any
+			)
+		else
+			emit(runtime, player, { ok = false, reason = admission.reason })
+		end
+		return witness(CANCEL_REMOTE, mutationBefore, admission)
+	end
+	local ingressByRemote: { [string]: (Player, { unknown }) -> RemoteIngressWitness } = {
+		[CHOICE_REMOTE] = function(player: Player, payload: { unknown }): RemoteIngressWitness
+			return handleChoiceIngress(player, payload[1])
+		end,
+		[REQUEST_REMOTE] = function(player: Player, payload: { unknown }): RemoteIngressWitness
+			return handleRequestIngress(player, payload[1])
+		end,
+		[CANCEL_REMOTE] = handleCancelIngress,
+	}
+	runtime.ingressByRemote = ingressByRemote
 	table.insert(
 		runtime.connections,
 		choiceRemote.OnServerEvent:Connect(function(player: Player, raw: unknown)
 			if activeRuntime ~= runtime then
 				return
 			end
-			local admission =
-				runtime.choiceBoundary:admit(tostring(player.UserId), { raw }, requestSequence(raw))
-			recordAdmission(admission.ok)
-			if admission.ok then
-				handleChoice(runtime, player, raw)
-			else
-				emit(runtime, player, { ok = false, reason = admission.reason })
-			end
+			handleChoiceIngress(player, raw)
 		end)
 	)
 	table.insert(
@@ -308,34 +382,14 @@ local function start()
 			if activeRuntime ~= runtime then
 				return
 			end
-			local admission = runtime.requestBoundary:admit(
-				tostring(player.UserId),
-				{ raw },
-				requestSequence(raw)
-			)
-			recordAdmission(admission.ok)
-			if admission.ok then
-				handleRequest(runtime, player, raw)
-			else
-				emit(runtime, player, { ok = false, reason = admission.reason })
-			end
+			handleRequestIngress(player, raw)
 		end)
 	)
 	table.insert(
 		runtime.connections,
 		cancelRemote.OnServerEvent:Connect(function(player: Player)
 			if activeRuntime == runtime then
-				local admission = runtime.cancelBoundary:admit(tostring(player.UserId), {}, nil)
-				recordAdmission(admission.ok)
-				if not admission.ok then
-					emit(runtime, player, { ok = false, reason = admission.reason })
-					return
-				end
-				emit(
-					runtime,
-					player,
-					runtime.model.cancel(player.UserId, "EXPLICIT_CANCEL", localTick(runtime)) :: any
-				)
+				handleCancelIngress(player, {})
 			end
 		end)
 	)
@@ -469,12 +523,34 @@ local function setLocalTickForStudioTests(tick: number)
 	end
 end
 
+local function invokeRemoteIngressForStudioTests(
+	player: Player,
+	remoteName: string,
+	payload: { unknown }
+): RemoteIngressWitness
+	local rawArgs: unknown = StudioTestService:GetTestArgs()
+	if
+		not RunService:IsStudio()
+		or type(rawArgs) ~= "string"
+		or string.sub(rawArgs, 1, 7) ~= "todo21:"
+	then
+		error("TODO21_CRAFT_INGRESS_ACCESS_DENIED")
+	end
+	local runtime = activeRuntime
+	local ingress = if runtime == nil then nil else runtime.ingressByRemote[remoteName]
+	if ingress == nil then
+		error("TODO21_CRAFT_INGRESS_UNAVAILABLE")
+	end
+	return ingress(player, payload)
+end
+
 CraftingService.start = start
 CraftingService.stop = stop
 CraftingService.newHarness = CraftingModel.new
 CraftingService.notifyHostileDisplacement = notifyHostileDisplacement
 CraftingService.notifyVoidContact = notifyVoidContact
 CraftingService.setLocalTickForStudioTests = setLocalTickForStudioTests
+CraftingService.invokeRemoteIngressForStudioTests = invokeRemoteIngressForStudioTests
 CraftingService.getActiveHarness = function(): Harness?
 	return if activeRuntime then activeRuntime.model else nil
 end

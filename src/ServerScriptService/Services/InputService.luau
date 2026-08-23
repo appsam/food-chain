@@ -2,6 +2,8 @@
 
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local StudioTestService = game:GetService("StudioTestService")
 
 local InputIntentContract = require(ReplicatedStorage.Shared.Net.InputIntentContract)
 local SecurityBoundary = require(ReplicatedStorage.Shared.Net.SecurityBoundary)
@@ -19,6 +21,14 @@ export type Harness = {
 	resetAll: () -> (),
 	diagnostics: () -> SecurityBoundary.Diagnostics,
 }
+export type RemoteIngressWitness = {
+	remoteName: string,
+	handlerInvocations: number,
+	admitted: boolean,
+	reason: string?,
+	mutationBefore: number,
+	mutationAfter: number,
+}
 
 local activeRemote: RemoteEvent? = nil
 local activeHarness: Harness? = nil
@@ -26,6 +36,7 @@ local connections: { RBXScriptConnection } = {}
 local ownsRemote = false
 local validatedIntentHandler: ValidatedIntentHandler? = nil
 local intentResultHandler: IntentResultHandler? = nil
+local handleRemoteIngress: (Player, { unknown }) -> RemoteIngressWitness
 
 local function recordAdmission(result: Result)
 	local attribute = if result.ok then "FoodChainSecurityAccepted" else "FoodChainSecurityDenied"
@@ -34,6 +45,20 @@ local function recordAdmission(result: Result)
 		attribute,
 		(if type(current) == "number" then current else 0) + 1
 	)
+end
+
+local function securityMutationCount(): number
+	local accepted = ReplicatedStorage:GetAttribute("FoodChainSecurityAccepted")
+	local denied = ReplicatedStorage:GetAttribute("FoodChainSecurityDenied")
+	return (if type(accepted) == "number" then accepted else 0)
+		+ (if type(denied) == "number" then denied else 0)
+end
+
+local function todo21StudioAccessAllowed(): boolean
+	local rawArgs: unknown = StudioTestService:GetTestArgs()
+	return RunService:IsStudio()
+		and type(rawArgs) == "string"
+		and string.sub(rawArgs, 1, 7) == "todo21:"
 end
 
 local function newHarness(getPhase: (string) -> string): Harness
@@ -140,20 +165,7 @@ local function start(): RemoteEvent
 	table.insert(
 		connections,
 		remote.OnServerEvent:Connect(function(player: Player, ...: unknown)
-			local mounted = activeHarness
-			if mounted ~= nil then
-				local tuple = { ... }
-				local result = mounted.handle(tostring(player.UserId), tuple)
-				recordAdmission(result)
-				local resultHandler = intentResultHandler
-				if resultHandler ~= nil then
-					resultHandler(player, result, tuple)
-				end
-				local handler = validatedIntentHandler
-				if result.ok and result.intent ~= nil and handler ~= nil then
-					handler(player, result.intent)
-				end
-			end
+			handleRemoteIngress(player, { ... })
 		end)
 	)
 	table.insert(
@@ -176,10 +188,54 @@ local function setIntentResultHandler(handler: IntentResultHandler?)
 	intentResultHandler = handler
 end
 
+handleRemoteIngress = function(player: Player, tuple: { unknown }): RemoteIngressWitness
+	local mutationBefore = securityMutationCount()
+	local mounted = activeHarness
+	if mounted == nil then
+		return {
+			remoteName = REMOTE_NAME,
+			handlerInvocations = 0,
+			admitted = false,
+			reason = "INPUT_SERVICE_INACTIVE",
+			mutationBefore = mutationBefore,
+			mutationAfter = mutationBefore,
+		}
+	end
+	local result = mounted.handle(tostring(player.UserId), tuple)
+	recordAdmission(result)
+	local resultHandler = intentResultHandler
+	if resultHandler ~= nil then
+		resultHandler(player, result, tuple)
+	end
+	local handler = validatedIntentHandler
+	if result.ok and result.intent ~= nil and handler ~= nil then
+		handler(player, result.intent)
+	end
+	return {
+		remoteName = REMOTE_NAME,
+		handlerInvocations = 1,
+		admitted = result.ok,
+		reason = result.reason,
+		mutationBefore = mutationBefore,
+		mutationAfter = securityMutationCount(),
+	}
+end
+
+local function invokeRemoteIngressForStudioTests(
+	player: Player,
+	tuple: { unknown }
+): RemoteIngressWitness
+	if not todo21StudioAccessAllowed() then
+		error("TODO21_INPUT_INGRESS_ACCESS_DENIED")
+	end
+	return handleRemoteIngress(player, tuple)
+end
+
 return table.freeze({
 	newHarness = newHarness,
 	start = start,
 	stop = stop,
 	setValidatedIntentHandler = setValidatedIntentHandler,
 	setIntentResultHandler = setIntentResultHandler,
+	invokeRemoteIngressForStudioTests = invokeRemoteIngressForStudioTests,
 })

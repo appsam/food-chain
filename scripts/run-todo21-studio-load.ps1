@@ -14,6 +14,7 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
 . (Join-Path $PSScriptRoot "Project.Common.ps1")
+. (Join-Path $PSScriptRoot "Todo21.AdversarialReport.ps1")
 
 function Convert-Todo21EmbeddedJson {
     param([Parameter(Mandatory)]$Value)
@@ -149,12 +150,26 @@ try {
     $case = @($rawTestResult.results | Where-Object { $_.test -ceq "production-coupled-twelve-principal-load" })
     if ($case.Count -ne 1 -or $null -eq $case[0].observable) { throw "ADVERSARIAL_STUDIO_RAW_REPORT_MISSING" }
     $studioReport = $case[0].observable
+    Assert-Todo21StudioReport -Report $studioReport
     if ($studioReport.configuration.players -ne 12 -or $studioReport.configuration.warmupSeconds -ne 60 -or $studioReport.configuration.minutes -ne 30) {
         throw "ADVERSARIAL_STUDIO_CONFIGURATION_MISMATCH"
     }
     if (@($studioReport.configuration.latencyMs) -join ',' -cne "50,150") { throw "ADVERSARIAL_STUDIO_LATENCY_MISMATCH" }
-    foreach ($name in @("handlerCalls", "handlerAccepted", "backendReads", "backendUpdates", "receiptCalls", "receiptGranted")) {
+    foreach ($name in @("handlerCalls", "backendReads", "backendUpdates", "receiptCalls", "receiptGranted")) {
         if ([double]$studioReport.witnesses.$name -le 0) { throw "ADVERSARIAL_PRODUCTION_WITNESS_MISSING:$name" }
+    }
+    if ([int]$studioReport.productionCallbacks.callbackCount -ne 12 -or $studioReport.productionCallbacks.allCallbacksObserved -ne $true) {
+        throw "ADVERSARIAL_PRODUCTION_CALLBACK_SET_INCOMPLETE"
+    }
+    foreach ($remoteName in @(
+        "FoodChainInputIntent", "FoodChainRoundIntent", "FoodChainCompassRequest",
+        "FoodChainTodo9InventoryIntent", "FoodChainCraftChoice", "FoodChainCraftRequest",
+        "FoodChainCraftCancel", "FoodChainGadgetClientReady", "FoodChainGadgetRequest",
+        "FoodChainCombatClientReady", "FoodChainCombatScenarioControl", "FoodChainCombatMetrics"
+    )) {
+        if ([double]$studioReport.productionCallbacks.remoteCalls.$remoteName -le 0) {
+            throw "ADVERSARIAL_PRODUCTION_CALLBACK_MISSING:$remoteName"
+        }
     }
 
     $parsedMetrics = [System.Collections.Generic.List[object]]::new()

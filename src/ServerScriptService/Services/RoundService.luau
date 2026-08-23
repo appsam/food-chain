@@ -83,9 +83,18 @@ type State = {
 	lastStateNow: number,
 	nextRoundEligibleAt: number?,
 }
+type RemoteIngressWitness = {
+	remoteName: string,
+	handlerInvocations: number,
+	admitted: boolean,
+	reason: string?,
+	mutationBefore: number,
+	mutationAfter: number,
+}
 type Runtime = {
 	harness: Harness,
 	securityBoundary: SecurityBoundary.IngressBoundary,
+	intentIngress: (Player, { unknown }, number?) -> RemoteIngressWitness,
 	connections: { RBXScriptConnection },
 	remotes: { RemoteEvent },
 	ownedRemotes: { RemoteEvent },
@@ -798,32 +807,50 @@ local function mountRuntime(
 	})
 	local connections: { RBXScriptConnection } = {}
 	local securityBoundary = SecurityBoundary.newIngressBoundary()
-	table.insert(
-		connections,
-		intentRemote.OnServerEvent:Connect(function(player: Player, ...: unknown)
-			local tuple = { ... }
-			local admission = securityBoundary:admit(
-				tostring(player.UserId),
-				tuple,
-				tuple[2],
-				Workspace:GetServerTimeNow()
-			)
-			local attribute = if admission.ok
-				then "FoodChainSecurityAccepted"
-				else "FoodChainSecurityDenied"
-			local count = ReplicatedStorage:GetAttribute(attribute)
-			ReplicatedStorage:SetAttribute(
-				attribute,
-				(if type(count) == "number" then count else 0) + 1
-			)
-			if not admission.ok then
-				return
-			end
-			local result =
-				harness.handleClientIntent(player.UserId, tuple, Workspace:GetServerTimeNow())
+	local function securityMutationCount(): number
+		local accepted = ReplicatedStorage:GetAttribute("FoodChainSecurityAccepted")
+		local denied = ReplicatedStorage:GetAttribute("FoodChainSecurityDenied")
+		return (if type(accepted) == "number" then accepted else 0)
+			+ (if type(denied) == "number" then denied else 0)
+	end
+	local function handleIntentIngress(
+		player: Player,
+		tuple: { unknown },
+		observedNow: number?
+	): RemoteIngressWitness
+		local mutationBefore = securityMutationCount()
+		local serverNow = observedNow or Workspace:GetServerTimeNow()
+		local admission =
+			securityBoundary:admit(tostring(player.UserId), tuple, tuple[2], serverNow)
+		local attribute = if admission.ok
+			then "FoodChainSecurityAccepted"
+			else "FoodChainSecurityDenied"
+		local count = ReplicatedStorage:GetAttribute(attribute)
+		ReplicatedStorage:SetAttribute(
+			attribute,
+			(if type(count) == "number" then count else 0) + 1
+		)
+		local reason = admission.reason
+		if admission.ok then
+			local result = harness.handleClientIntent(player.UserId, tuple, serverNow)
+			reason = result.reason
 			if result.ok and result.requestSnapshot then
 				snapshotRemote:FireClient(player, harness.snapshot())
 			end
+		end
+		return {
+			remoteName = INTENT_REMOTE_NAME,
+			handlerInvocations = 1,
+			admitted = admission.ok,
+			reason = reason,
+			mutationBefore = mutationBefore,
+			mutationAfter = securityMutationCount(),
+		}
+	end
+	table.insert(
+		connections,
+		intentRemote.OnServerEvent:Connect(function(player: Player, ...: unknown)
+			handleIntentIngress(player, { ... }, nil)
 		end)
 	)
 	table.insert(
@@ -877,6 +904,7 @@ local function mountRuntime(
 	activeRuntime = {
 		harness = harness,
 		securityBoundary = securityBoundary,
+		intentIngress = handleIntentIngress,
 		connections = connections,
 		remotes = { snapshotRemote, transitionRemote, intentRemote },
 		ownedRemotes = ownedRemotes,
@@ -1022,6 +1050,27 @@ local function getActiveHarnessForStudioTests(): Harness?
 	return activeStudioHarness
 end
 
+local function invokeRemoteIngressForStudioTests(
+	player: Player,
+	remoteName: string,
+	payload: { unknown },
+	observedNow: number?
+): RemoteIngressWitness
+	local rawArgs: unknown = StudioTestService:GetTestArgs()
+	if
+		not RunService:IsStudio()
+		or type(rawArgs) ~= "string"
+		or string.sub(rawArgs, 1, 7) ~= "todo21:"
+	then
+		error("TODO21_ROUND_INGRESS_ACCESS_DENIED")
+	end
+	local runtime = activeRuntime
+	if runtime == nil or remoteName ~= INTENT_REMOTE_NAME then
+		error("TODO21_ROUND_INGRESS_UNAVAILABLE")
+	end
+	return runtime.intentIngress(player, payload, observedNow)
+end
+
 return table.freeze({
 	newHarness = function(options: HarnessOptions): Harness
 		return createHarness(options)
@@ -1030,6 +1079,7 @@ return table.freeze({
 	stop = stop,
 	startForStudioTests = startForStudioTests,
 	getActiveHarnessForStudioTests = getActiveHarnessForStudioTests,
+	invokeRemoteIngressForStudioTests = invokeRemoteIngressForStudioTests,
 	observe = observe,
 	observeFixedStep = observeFixedStep,
 	observeHeartbeat = observeHeartbeat,

@@ -143,6 +143,14 @@ type StudioSemanticBarrier = {
 	dashDirectiveLastSentTicks: { [number]: number },
 	dashDirectiveCommandId: string?,
 }
+type RemoteIngressWitness = {
+	remoteName: string,
+	handlerInvocations: number,
+	admitted: boolean,
+	reason: string?,
+	mutationBefore: number,
+	mutationAfter: number,
+}
 type Runtime = {
 	model: Model,
 	disconnectFixedStep: () -> (),
@@ -172,6 +180,7 @@ type Runtime = {
 	readyBoundary: SecurityBoundary.IngressBoundary,
 	controlBoundary: SecurityBoundary.IngressBoundary,
 	metricsBoundary: SecurityBoundary.IngressBoundary,
+	ingressByRemote: { [string]: (Player, { unknown }) -> () },
 }
 
 local activeRuntime: Runtime? = nil
@@ -190,6 +199,12 @@ local function recordAdmission(ok: boolean)
 		attribute,
 		(if type(current) == "number" then current else 0) + 1
 	)
+end
+local function securityCounts(): (number, number)
+	local accepted = ReplicatedStorage:GetAttribute("FoodChainSecurityAccepted")
+	local denied = ReplicatedStorage:GetAttribute("FoodChainSecurityDenied")
+	return if type(accepted) == "number" then accepted else 0,
+		if type(denied) == "number" then denied else 0
 end
 local STUDIO_USER_ID_BASE = 8_000_000_000_000_000
 local DASH_SWEEP_SIZE = Vector3.new(4, 5, 4)
@@ -354,7 +369,11 @@ local function exactTodo14Args(): { string }?
 end
 
 local function studioMode(): boolean
-	return exactTodo12Args() ~= nil or exactTodo14Args() ~= nil
+	local rawArgs: unknown = StudioTestService:GetTestArgs()
+	local todo21 = RunService:IsStudio()
+		and type(rawArgs) == "string"
+		and string.sub(rawArgs, 1, 7) == "todo21:"
+	return exactTodo12Args() ~= nil or exactTodo14Args() ~= nil or todo21
 end
 
 local function studioNetworkProfile(): string?
@@ -581,6 +600,7 @@ local function start()
 		readyBoundary = SecurityBoundary.newIngressBoundary(),
 		controlBoundary = SecurityBoundary.newIngressBoundary(),
 		metricsBoundary = SecurityBoundary.newIngressBoundary(),
+		ingressByRemote = {},
 	}
 	runtime.instanceCount, runtime.ownedInstanceCount = countInstances()
 	activeRuntime = runtime
@@ -1485,327 +1505,327 @@ local function start()
 	end)
 
 	if readyRemote ~= nil then
-		table.insert(
-			runtime.connections,
-			readyRemote.OnServerEvent:Connect(function(player, reportedUserId)
-				local admission =
-					runtime.readyBoundary:admit(tostring(player.UserId), { reportedUserId }, nil)
-				recordAdmission(admission.ok)
-				if not admission.ok then
-					return
+		local function handleReadyIngress(player: Player, reportedUserId: unknown)
+			local admission =
+				runtime.readyBoundary:admit(tostring(player.UserId), { reportedUserId }, nil)
+			recordAdmission(admission.ok)
+			if not admission.ok then
+				return
+			end
+			if reportedUserId == player.UserId then
+				local modelUserId = ensurePlayer(player)
+				if modelUserId ~= nil then
+					runtime.studioReady[modelUserId] = true
 				end
-				if reportedUserId == player.UserId then
-					local modelUserId = ensurePlayer(player)
-					if modelUserId ~= nil then
-						runtime.studioReady[modelUserId] = true
-					end
-				end
-			end)
-		)
+			end
+		end
+		runtime.ingressByRemote[READY_REMOTE_NAME] = function(player: Player, payload: { unknown })
+			handleReadyIngress(player, payload[1])
+		end
+		table.insert(runtime.connections, readyRemote.OnServerEvent:Connect(handleReadyIngress))
 		if readyRemote.Parent == nil then
 			readyRemote.Parent = ReplicatedStorage
 		end
 	end
 	if controlRemote ~= nil then
-		table.insert(
-			runtime.connections,
-			controlRemote.OnServerEvent:Connect(function(player, payload)
-				local admission =
-					runtime.controlBoundary:admit(tostring(player.UserId), { payload }, nil)
-				recordAdmission(admission.ok)
-				if not admission.ok then
-					return
-				end
-				if type(payload) ~= "table" then
-					return
-				end
-				local profile = player:GetAttribute("Todo12CombatProfile")
-				local state = if type(profile) == "string"
-					then runtime.studioProfiles[profile]
-					else nil
-				local modelUserId = modelUserIdForPlayer(player)
-				if payload.kind == "execute-ack" then
-					if
-						state ~= nil
-						and modelUserId ~= nil
-						and state.currentCase == payload.caseName
-						and payload.index == #state.caseResults + 1
-						and (payload.role == 1 or payload.role == 2)
-					then
-						local expectedRole = if modelUserId == state.semanticDriverUserId
-							then 1
-							else 2
-						if payload.role == expectedRole then
-							state.dashControlAcks[expectedRole] = true
-							if
-								state.currentCase == "dash-iframe"
-								and state.dashControlAcks[1]
-								and state.dashControlAcks[2]
-							then
-								local barrier = runtime.studioSemanticBarrier
-								if barrier ~= nil then
-									beginDashDirectiveHandshake(state, barrier)
-								end
-							end
-						end
-					end
-					return
-				end
-				if payload.kind == "dash-execute-ack" then
-					if
-						state ~= nil
-						and modelUserId ~= nil
-						and state.currentCase == "dash-iframe"
-						and payload.role == 2
-						and modelUserId ~= state.semanticDriverUserId
-						and payload.commandId == state.dashTargetCommandId
-						and payload.targetTick == state.dashTargetRequestedTick
-					then
-						state.dashTargetDirectiveAck = true
-					end
-					return
-				end
-				if payload.kind == "dash-execute-received" then
-					if
-						state ~= nil
-						and modelUserId ~= nil
-						and state.currentCase == "dash-iframe"
-						and (payload.role == 1 or payload.role == 2)
-						and payload.commandId == state.dashTargetCommandId
-						and payload.targetTick == state.dashTargetRequestedTick
-						and type(payload.clientTick) == "number"
-					then
-						local expectedRole = if modelUserId == state.semanticDriverUserId
-							then 1
-							else 2
-						if payload.role == expectedRole then
-							if expectedRole == 1 then
-								state.dashDriverDirectiveReceived = true
-							else
-								state.dashTargetDirectiveReceived = true
-								state.dashTargetDirectiveReceivedClientTick = payload.clientTick
-								state.dashTargetDirectiveReceivedServerTick =
-									RoundService.getFixedTick()
-							end
-						end
-					end
-					return
-				end
-				if payload.kind ~= "prepare" then
-					return
-				end
-				local index = payload.index
+		local function handleControlIngress(player: Player, payload: unknown)
+			local admission =
+				runtime.controlBoundary:admit(tostring(player.UserId), { payload }, nil)
+			recordAdmission(admission.ok)
+			if not admission.ok then
+				return
+			end
+			if type(payload) ~= "table" then
+				return
+			end
+			local profile = player:GetAttribute("Todo12CombatProfile")
+			local state = if type(profile) == "string" then runtime.studioProfiles[profile] else nil
+			local modelUserId = modelUserIdForPlayer(player)
+			if payload.kind == "execute-ack" then
 				if
-					state == nil
-					or modelUserId == nil
-					or modelUserId ~= state.semanticDriverUserId
-					or type(index) ~= "number"
-					or index ~= #state.caseResults + 1
-					or FAILURE_CASES[index] ~= payload.caseName
-					or state.currentCase ~= nil
+					state ~= nil
+					and modelUserId ~= nil
+					and state.currentCase == payload.caseName
+					and payload.index == #state.caseResults + 1
+					and (payload.role == 1 or payload.role == 2)
 				then
-					return
+					local expectedRole = if modelUserId == state.semanticDriverUserId then 1 else 2
+					if payload.role == expectedRole then
+						state.dashControlAcks[expectedRole] = true
+						if
+							state.currentCase == "dash-iframe"
+							and state.dashControlAcks[1]
+							and state.dashControlAcks[2]
+						then
+							local barrier = runtime.studioSemanticBarrier
+							if barrier ~= nil then
+								beginDashDirectiveHandshake(state, barrier)
+							end
+						end
+					end
 				end
-				local caseName = FAILURE_CASES[index]
-				state.currentCase = caseName
-				state.caseStep = 0
-				state.lastInputOutcome = nil
-				state.lastInputReason = nil
-				state.lastInputSequence = nil
-				state.lastInputServerTick = nil
-				state.lastInputClientTick = nil
-				state.lastInputRewindTicks = nil
-				table.clear(state.dashControlAcks)
-				state.dashBarrierPendingCount = 0
-				state.dashTargetInputOutcome = nil
-				state.dashTargetInputReason = nil
-				state.dashTargetInputSequence = nil
-				state.dashTargetModelOutcome = nil
-				state.dashTargetModelReason = nil
-				state.dashTargetDirectiveAck = false
-				state.dashTargetCommandId = nil
-				state.dashTargetDirectiveSentTick = nil
-				state.dashTargetDirectiveLastSentTick = nil
-				state.dashTargetDirectiveSendCount = 0
-				state.dashTargetDirectiveDeadlineTick = nil
-				state.dashDriverDirectiveReceived = false
-				state.dashTargetDirectiveReceived = false
-				state.dashTargetDirectiveReceivedClientTick = nil
-				state.dashTargetDirectiveReceivedServerTick = nil
-				state.dashTargetRequestedTick = nil
-				state.dashTargetReceiptTick = nil
-				state.dashTargetClientTick = nil
-				state.dashTargetServerTick = nil
-				local barrier = runtime.studioSemanticBarrier
-				if barrier ~= nil then
-					table.clear(barrier.pending)
-					table.clear(barrier.receivedTicks)
-					barrier.acceptedTick = nil
-					barrier.scheduledPlayer = nil
-					barrier.scheduledIntent = nil
-					barrier.scheduledIntentTick = nil
-					barrier.scheduledIntentReceivedTick = nil
-					barrier.scheduledAttackPlayer = nil
-					barrier.scheduledAttackIntent = nil
-					barrier.scheduledAttackTick = nil
-					barrier.scheduledAttackReceivedTick = nil
-					table.clear(barrier.dashDirectivePlayers)
-					table.clear(barrier.dashDirectiveLastSentTicks)
-					barrier.dashDirectiveCommandId = nil
+				return
+			end
+			if payload.kind == "dash-execute-ack" then
+				if
+					state ~= nil
+					and modelUserId ~= nil
+					and state.currentCase == "dash-iframe"
+					and payload.role == 2
+					and modelUserId ~= state.semanticDriverUserId
+					and payload.commandId == state.dashTargetCommandId
+					and payload.targetTick == state.dashTargetRequestedTick
+				then
+					state.dashTargetDirectiveAck = true
 				end
-				runtime.studioHistoricalLos = caseName ~= "wall-historical-los"
-				runtime.studioCurrentLos = caseName ~= "wall-current-los"
-				local phase: Phase = if caseName == "phase1-zero-damage" then "Phase1" else "Phase2"
-				ReplicatedStorage:SetAttribute("FoodChainPhase", phase)
-				resetSemanticModel(phase, 90, if caseName == "teleport-range" then 20 else 4)
-				state.caseBaselineHealth = healthSnapshot()
-				local nowTick = RoundService.getFixedTick()
-				local executePayload = {
-					kind = "execute",
-					index = index,
-					caseName = caseName,
-					serverTick = nowTick,
-					phase = phase,
-				}
-				controlRemote:FireAllClients(executePayload)
-			end)
+				return
+			end
+			if payload.kind == "dash-execute-received" then
+				if
+					state ~= nil
+					and modelUserId ~= nil
+					and state.currentCase == "dash-iframe"
+					and (payload.role == 1 or payload.role == 2)
+					and payload.commandId == state.dashTargetCommandId
+					and payload.targetTick == state.dashTargetRequestedTick
+					and type(payload.clientTick) == "number"
+				then
+					local expectedRole = if modelUserId == state.semanticDriverUserId then 1 else 2
+					if payload.role == expectedRole then
+						if expectedRole == 1 then
+							state.dashDriverDirectiveReceived = true
+						else
+							state.dashTargetDirectiveReceived = true
+							state.dashTargetDirectiveReceivedClientTick = payload.clientTick
+							state.dashTargetDirectiveReceivedServerTick =
+								RoundService.getFixedTick()
+						end
+					end
+				end
+				return
+			end
+			if payload.kind ~= "prepare" then
+				return
+			end
+			local index = payload.index
+			if
+				state == nil
+				or modelUserId == nil
+				or modelUserId ~= state.semanticDriverUserId
+				or type(index) ~= "number"
+				or index ~= #state.caseResults + 1
+				or FAILURE_CASES[index] ~= payload.caseName
+				or state.currentCase ~= nil
+			then
+				return
+			end
+			local caseName = FAILURE_CASES[index]
+			state.currentCase = caseName
+			state.caseStep = 0
+			state.lastInputOutcome = nil
+			state.lastInputReason = nil
+			state.lastInputSequence = nil
+			state.lastInputServerTick = nil
+			state.lastInputClientTick = nil
+			state.lastInputRewindTicks = nil
+			table.clear(state.dashControlAcks)
+			state.dashBarrierPendingCount = 0
+			state.dashTargetInputOutcome = nil
+			state.dashTargetInputReason = nil
+			state.dashTargetInputSequence = nil
+			state.dashTargetModelOutcome = nil
+			state.dashTargetModelReason = nil
+			state.dashTargetDirectiveAck = false
+			state.dashTargetCommandId = nil
+			state.dashTargetDirectiveSentTick = nil
+			state.dashTargetDirectiveLastSentTick = nil
+			state.dashTargetDirectiveSendCount = 0
+			state.dashTargetDirectiveDeadlineTick = nil
+			state.dashDriverDirectiveReceived = false
+			state.dashTargetDirectiveReceived = false
+			state.dashTargetDirectiveReceivedClientTick = nil
+			state.dashTargetDirectiveReceivedServerTick = nil
+			state.dashTargetRequestedTick = nil
+			state.dashTargetReceiptTick = nil
+			state.dashTargetClientTick = nil
+			state.dashTargetServerTick = nil
+			local barrier = runtime.studioSemanticBarrier
+			if barrier ~= nil then
+				table.clear(barrier.pending)
+				table.clear(barrier.receivedTicks)
+				barrier.acceptedTick = nil
+				barrier.scheduledPlayer = nil
+				barrier.scheduledIntent = nil
+				barrier.scheduledIntentTick = nil
+				barrier.scheduledIntentReceivedTick = nil
+				barrier.scheduledAttackPlayer = nil
+				barrier.scheduledAttackIntent = nil
+				barrier.scheduledAttackTick = nil
+				barrier.scheduledAttackReceivedTick = nil
+				table.clear(barrier.dashDirectivePlayers)
+				table.clear(barrier.dashDirectiveLastSentTicks)
+				barrier.dashDirectiveCommandId = nil
+			end
+			runtime.studioHistoricalLos = caseName ~= "wall-historical-los"
+			runtime.studioCurrentLos = caseName ~= "wall-current-los"
+			local phase: Phase = if caseName == "phase1-zero-damage" then "Phase1" else "Phase2"
+			ReplicatedStorage:SetAttribute("FoodChainPhase", phase)
+			resetSemanticModel(phase, 90, if caseName == "teleport-range" then 20 else 4)
+			state.caseBaselineHealth = healthSnapshot()
+			local nowTick = RoundService.getFixedTick()
+			local executePayload = {
+				kind = "execute",
+				index = index,
+				caseName = caseName,
+				serverTick = nowTick,
+				phase = phase,
+			}
+			controlRemote:FireAllClients(executePayload)
+		end
+		runtime.ingressByRemote[CONTROL_REMOTE_NAME] = function(
+			player: Player,
+			payload: { unknown }
 		)
+			handleControlIngress(player, payload[1])
+		end
+		table.insert(runtime.connections, controlRemote.OnServerEvent:Connect(handleControlIngress))
 	end
 	if metricsRemote ~= nil then
-		table.insert(
-			runtime.connections,
-			metricsRemote.OnServerEvent:Connect(function(player, profile, payload)
-				local admission = runtime.metricsBoundary:admit(
-					tostring(player.UserId),
-					{ profile, payload },
-					nil
+		local function handleMetricsIngress(player: Player, profile: unknown, payload: unknown)
+			local admission =
+				runtime.metricsBoundary:admit(tostring(player.UserId), { profile, payload }, nil)
+			recordAdmission(admission.ok)
+			if not admission.ok then
+				return
+			end
+			if type(profile) ~= "string" or type(payload) ~= "table" then
+				return
+			end
+			local state = runtime.studioProfiles[profile]
+			if state == nil then
+				return
+			end
+			local modelUserId = modelUserIdForPlayer(player)
+			if modelUserId == nil then
+				return
+			end
+			local raw = payload :: { [string]: unknown }
+			local evidence = state.clientEvidence[modelUserId]
+			if evidence == nil then
+				evidence = {
+					samples = 0,
+					networkSamples = 0,
+					frameSamples = 0,
+					observationSamples = 0,
+					networkWarmupSamples = 0,
+					frameWarmupSamples = 0,
+					observationWarmupSamples = 0,
+					networkMeasuredFirstSample = 0,
+					networkMeasuredLastSample = 0,
+					frameMeasuredFirstSample = 0,
+					frameMeasuredLastSample = 0,
+					observationMeasuredFirstSample = 0,
+					observationMeasuredLastSample = 0,
+					observationIntervalSeconds = 0,
+					observationSeconds = 0,
+					networkProfileSource = "",
+					units = {},
+					remoteMeasurement = "",
+					raw = PerformanceSampler.newRawSeries(),
+					complete = false,
+					invalidReason = nil,
+				}
+				state.clientEvidence[modelUserId] = evidence
+			end
+			if raw.kind == "samples" then
+				if type(raw.startIndex) ~= "number" then
+					evidence.invalidReason = "RAW_SAMPLE_ORDER_INVALID"
+					return
+				end
+				local valid, validationReason = PerformanceSampler.appendValidatedChunk(
+					evidence.raw,
+					raw.startIndex,
+					raw.values,
+					100
 				)
-				recordAdmission(admission.ok)
-				if not admission.ok then
-					return
+				if not valid then
+					evidence.invalidReason = validationReason or "RAW_SAMPLE_INVALID"
 				end
-				if type(profile) ~= "string" or type(payload) ~= "table" then
-					return
-				end
-				local state = runtime.studioProfiles[profile]
-				if state == nil then
-					return
-				end
-				local modelUserId = modelUserIdForPlayer(player)
-				if modelUserId == nil then
-					return
-				end
-				local raw = payload :: { [string]: unknown }
-				local evidence = state.clientEvidence[modelUserId]
-				if evidence == nil then
-					evidence = {
-						samples = 0,
-						networkSamples = 0,
-						frameSamples = 0,
-						observationSamples = 0,
-						networkWarmupSamples = 0,
-						frameWarmupSamples = 0,
-						observationWarmupSamples = 0,
-						networkMeasuredFirstSample = 0,
-						networkMeasuredLastSample = 0,
-						frameMeasuredFirstSample = 0,
-						frameMeasuredLastSample = 0,
-						observationMeasuredFirstSample = 0,
-						observationMeasuredLastSample = 0,
-						observationIntervalSeconds = 0,
-						observationSeconds = 0,
-						networkProfileSource = "",
-						units = {},
-						remoteMeasurement = "",
-						raw = PerformanceSampler.newRawSeries(),
-						complete = false,
-						invalidReason = nil,
-					}
-					state.clientEvidence[modelUserId] = evidence
-				end
-				if raw.kind == "samples" then
-					if type(raw.startIndex) ~= "number" then
-						evidence.invalidReason = "RAW_SAMPLE_ORDER_INVALID"
-						return
-					end
-					local valid, validationReason = PerformanceSampler.appendValidatedChunk(
+			elseif raw.kind == "complete" then
+				if
+					evidence.invalidReason ~= nil
+					or raw.samples ~= PERFORMANCE_SAMPLE_COUNT
+					or raw.networkSamples ~= PERFORMANCE_SAMPLE_COUNT
+					or raw.frameSamples ~= PERFORMANCE_SAMPLE_COUNT
+					or raw.observationSamples ~= PERFORMANCE_SAMPLE_COUNT
+					or not PerformanceSampler.hasExactRawLengths(
 						evidence.raw,
-						raw.startIndex,
-						raw.values,
-						100
+						PERFORMANCE_SAMPLE_COUNT
 					)
-					if not valid then
-						evidence.invalidReason = validationReason or "RAW_SAMPLE_INVALID"
-					end
-				elseif raw.kind == "complete" then
-					if
-						evidence.invalidReason ~= nil
-						or raw.samples ~= PERFORMANCE_SAMPLE_COUNT
-						or raw.networkSamples ~= PERFORMANCE_SAMPLE_COUNT
-						or raw.frameSamples ~= PERFORMANCE_SAMPLE_COUNT
-						or raw.observationSamples ~= PERFORMANCE_SAMPLE_COUNT
-						or not PerformanceSampler.hasExactRawLengths(
-							evidence.raw,
-							PERFORMANCE_SAMPLE_COUNT
-						)
-						or type(raw.networkWarmupSamples) ~= "number"
-						or raw.networkWarmupSamples <= 0
-						or type(raw.frameWarmupSamples) ~= "number"
-						or raw.frameWarmupSamples <= 0
-						or type(raw.observationWarmupSamples) ~= "number"
-						or raw.observationWarmupSamples <= 0
-						or raw.networkMeasuredFirstSample ~= raw.networkWarmupSamples + 1
-						or raw.networkMeasuredLastSample ~= raw.networkWarmupSamples + raw.samples
-						or raw.frameMeasuredFirstSample ~= raw.frameWarmupSamples + 1
-						or raw.frameMeasuredLastSample ~= raw.frameWarmupSamples + raw.samples
-						or raw.observationMeasuredFirstSample ~= raw.observationWarmupSamples + 1
-						or raw.observationMeasuredLastSample ~= raw.observationWarmupSamples + raw.observationSamples
-						or raw.observationIntervalSeconds ~= 1 / OBSERVATION_HZ
-						or type(raw.observationSeconds) ~= "number"
-						or not finite(raw.observationSeconds)
-						or raw.observationSeconds < 10
-						or raw.networkProfileSource ~= "StudioNetworkSettings"
-						or type(raw.units) ~= "table"
-						or type(raw.remoteMeasurement) ~= "string"
-					then
-						evidence.invalidReason = "RAW_SAMPLE_COMPLETION_INVALID"
-						return
-					end
-					local rawUnits = raw.units :: { [string]: unknown }
-					if
-						rawUnits.latency ~= "ms"
-						or rawUnits.frame ~= "ms"
-						or rawUnits.memory ~= "MiB"
-						or rawUnits.instances ~= "count"
-						or rawUnits.remoteRate ~= "KiB/s"
-						or raw.remoteMeasurement
-							~= "logical combat RemoteEvent payload bytes per fixed observation interval"
-					then
-						evidence.invalidReason = "RAW_SAMPLE_UNITS_INVALID"
-						return
-					end
-					evidence.samples = raw.samples
-					evidence.networkSamples = raw.networkSamples
-					evidence.frameSamples = raw.frameSamples
-					evidence.observationSamples = raw.observationSamples
-					evidence.networkWarmupSamples = raw.networkWarmupSamples
-					evidence.frameWarmupSamples = raw.frameWarmupSamples
-					evidence.observationWarmupSamples = raw.observationWarmupSamples
-					evidence.networkMeasuredFirstSample = raw.networkMeasuredFirstSample
-					evidence.networkMeasuredLastSample = raw.networkMeasuredLastSample
-					evidence.frameMeasuredFirstSample = raw.frameMeasuredFirstSample
-					evidence.frameMeasuredLastSample = raw.frameMeasuredLastSample
-					evidence.observationMeasuredFirstSample = raw.observationMeasuredFirstSample
-					evidence.observationMeasuredLastSample = raw.observationMeasuredLastSample
-					evidence.observationIntervalSeconds = raw.observationIntervalSeconds
-					evidence.observationSeconds = raw.observationSeconds
-					evidence.networkProfileSource = raw.networkProfileSource
-					evidence.units = rawUnits :: { [string]: string }
-					evidence.remoteMeasurement = raw.remoteMeasurement
-					evidence.complete = true
+					or type(raw.networkWarmupSamples) ~= "number"
+					or raw.networkWarmupSamples <= 0
+					or type(raw.frameWarmupSamples) ~= "number"
+					or raw.frameWarmupSamples <= 0
+					or type(raw.observationWarmupSamples) ~= "number"
+					or raw.observationWarmupSamples <= 0
+					or raw.networkMeasuredFirstSample ~= raw.networkWarmupSamples + 1
+					or raw.networkMeasuredLastSample ~= raw.networkWarmupSamples + raw.samples
+					or raw.frameMeasuredFirstSample ~= raw.frameWarmupSamples + 1
+					or raw.frameMeasuredLastSample ~= raw.frameWarmupSamples + raw.samples
+					or raw.observationMeasuredFirstSample ~= raw.observationWarmupSamples + 1
+					or raw.observationMeasuredLastSample ~= raw.observationWarmupSamples + raw.observationSamples
+					or raw.observationIntervalSeconds ~= 1 / OBSERVATION_HZ
+					or type(raw.observationSeconds) ~= "number"
+					or not finite(raw.observationSeconds)
+					or raw.observationSeconds < 10
+					or raw.networkProfileSource ~= "StudioNetworkSettings"
+					or type(raw.units) ~= "table"
+					or type(raw.remoteMeasurement) ~= "string"
+				then
+					evidence.invalidReason = "RAW_SAMPLE_COMPLETION_INVALID"
+					return
 				end
-			end)
+				local rawUnits = raw.units :: { [string]: unknown }
+				if
+					rawUnits.latency ~= "ms"
+					or rawUnits.frame ~= "ms"
+					or rawUnits.memory ~= "MiB"
+					or rawUnits.instances ~= "count"
+					or rawUnits.remoteRate ~= "KiB/s"
+					or raw.remoteMeasurement
+						~= "logical combat RemoteEvent payload bytes per fixed observation interval"
+				then
+					evidence.invalidReason = "RAW_SAMPLE_UNITS_INVALID"
+					return
+				end
+				evidence.samples = raw.samples
+				evidence.networkSamples = raw.networkSamples
+				evidence.frameSamples = raw.frameSamples
+				evidence.observationSamples = raw.observationSamples
+				evidence.networkWarmupSamples = raw.networkWarmupSamples
+				evidence.frameWarmupSamples = raw.frameWarmupSamples
+				evidence.observationWarmupSamples = raw.observationWarmupSamples
+				evidence.networkMeasuredFirstSample = raw.networkMeasuredFirstSample
+				evidence.networkMeasuredLastSample = raw.networkMeasuredLastSample
+				evidence.frameMeasuredFirstSample = raw.frameMeasuredFirstSample
+				evidence.frameMeasuredLastSample = raw.frameMeasuredLastSample
+				evidence.observationMeasuredFirstSample = raw.observationMeasuredFirstSample
+				evidence.observationMeasuredLastSample = raw.observationMeasuredLastSample
+				evidence.observationIntervalSeconds = raw.observationIntervalSeconds
+				evidence.observationSeconds = raw.observationSeconds
+				evidence.networkProfileSource = raw.networkProfileSource
+				evidence.units = rawUnits :: { [string]: string }
+				evidence.remoteMeasurement = raw.remoteMeasurement
+				evidence.complete = true
+			end
+		end
+		runtime.ingressByRemote[METRICS_REMOTE_NAME] = function(
+			player: Player,
+			payload: { unknown }
 		)
+			handleMetricsIngress(player, payload[1], payload[2])
+		end
+		table.insert(runtime.connections, metricsRemote.OnServerEvent:Connect(handleMetricsIngress))
 	end
 end
 
@@ -1998,6 +2018,55 @@ local function getTodo14IngressDiagnosticsForStudioTests(player: Player)
 	}
 end
 
+local function invokeRemoteIngressForStudioTests(
+	player: Player,
+	remoteName: string,
+	payload: { unknown }
+): RemoteIngressWitness
+	local rawArgs: unknown = StudioTestService:GetTestArgs()
+	if
+		not RunService:IsStudio()
+		or type(rawArgs) ~= "string"
+		or string.sub(rawArgs, 1, 7) ~= "todo21:"
+	then
+		error("TODO21_COMBAT_INGRESS_ACCESS_DENIED")
+	end
+	local runtime = activeRuntime
+	local ingress = if runtime == nil then nil else runtime.ingressByRemote[remoteName]
+	if runtime == nil or ingress == nil then
+		error("TODO21_COMBAT_INGRESS_UNAVAILABLE")
+	end
+	local boundary = if remoteName == READY_REMOTE_NAME
+		then runtime.readyBoundary
+		elseif remoteName == CONTROL_REMOTE_NAME then runtime.controlBoundary
+		elseif remoteName == METRICS_REMOTE_NAME then runtime.metricsBoundary
+		else nil
+	if boundary == nil then
+		error("TODO21_COMBAT_REMOTE_UNKNOWN")
+	end
+	local before = boundary:diagnostics()
+	local acceptedBefore, deniedBefore = securityCounts()
+	ingress(player, payload)
+	local after = boundary:diagnostics()
+	local acceptedAfter, deniedAfter = securityCounts()
+	local reason: string? = nil
+	if after.rateDenied > before.rateDenied then
+		reason = "REMOTE_RATE_LIMITED"
+	elseif after.shapeDenied > before.shapeDenied then
+		reason = "REMOTE_SHAPE_REJECTED"
+	elseif after.sequenceDenied > before.sequenceDenied then
+		reason = "REMOTE_SEQUENCE_REJECTED"
+	end
+	return {
+		remoteName = remoteName,
+		handlerInvocations = 1,
+		admitted = after.accepted > before.accepted,
+		reason = reason,
+		mutationBefore = acceptedBefore + deniedBefore,
+		mutationAfter = acceptedAfter + deniedAfter,
+	}
+end
+
 return table.freeze({
 	start = start,
 	stop = stop,
@@ -2007,5 +2076,6 @@ return table.freeze({
 	beginStudioProfile = beginStudioProfile,
 	getStudioDiagnostics = getStudioDiagnostics,
 	getTodo14IngressDiagnosticsForStudioTests = getTodo14IngressDiagnosticsForStudioTests,
+	invokeRemoteIngressForStudioTests = invokeRemoteIngressForStudioTests,
 	observeDeathHandoff = observeDeathHandoff,
 })
