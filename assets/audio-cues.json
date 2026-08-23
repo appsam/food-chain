@@ -1,0 +1,14 @@
+{
+  "schemaVersion": 1,
+  "authority": "PresentationOnly",
+  "playback": "local-safe-haptic",
+  "uploadedRobloxAssetIds": false,
+  "notes": "These authored cue profiles are reviewable local metadata. They deliberately produce haptic fallback only until an owner supplies separately reviewed Roblox audio IDs.",
+  "cues": {
+    "pickup": { "shape": "single-soft-pulse", "durationSeconds": 0.08, "strength": 0.35, "semantic": "item acquired" },
+    "craft-complete": { "shape": "single-soft-pulse", "durationSeconds": 0.08, "strength": 0.35, "semantic": "recipe completed" },
+    "trap-armed": { "shape": "single-soft-pulse", "durationSeconds": 0.08, "strength": 0.35, "semantic": "danger armed" },
+    "hit-confirmed": { "shape": "single-soft-pulse", "durationSeconds": 0.08, "strength": 0.35, "semantic": "hit accepted" },
+    "score-awarded": { "shape": "single-soft-pulse", "durationSeconds": 0.08, "strength": 0.35, "semantic": "score awarded" }
+  }
+}

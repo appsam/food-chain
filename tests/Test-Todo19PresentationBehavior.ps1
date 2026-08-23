@@ -51,6 +51,22 @@ Add-BehaviorCheck "empty-audio-haptic-fallback" ($missingFallback.Count -eq 0) "
 
 Add-BehaviorCheck "sector-label-offset-consumed" ($builder -match "Config\.Geometry\.labelOffset") "labelOffsetConsumed=$($builder -match 'Config\.Geometry\.labelOffset')"
 
+$readabilityMarkers = @(
+    'Label = "RAW INGREDIENT"',
+    'Label = "CRAFTED RECIPE"',
+    'Label = "UTILITY GADGET"',
+    'WarningLabel = "TRAP — KEEP CLEAR"',
+    'WarningLabel = "ARENA EDGE — MOVES INWARD"',
+    'FootprintRail',
+    'AltarFace',
+    'ArenaShrinkLabel'
+)
+$missingReadability = @($readabilityMarkers | Where-Object { ($config + $builder + $controller) -notmatch [regex]::Escape($_) })
+Add-BehaviorCheck "distance-readable-grouped-forms" ($missingReadability.Count -eq 0) "missing=$($missingReadability -join ',')"
+
+$explicitCueMetadata = $config -match 'playback\s*=\s*"local-safe-haptic"' -and $controller -match 'cue\.playback\s*==\s*"local-safe-haptic"'
+Add-BehaviorCheck "explicit-local-safe-audio-cues" $explicitCueMetadata "configMetadata=$($config -match 'playback\s*=\s*"local-safe-haptic"') controllerFallback=$($controller -match 'cue\.playback\s*==\s*"local-safe-haptic"')"
+
 $result = [ordered]@{
     schemaVersion = 1
     status = if ($failures.Count -eq 0) { "PASS" } else { "FAIL" }

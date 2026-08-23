@@ -29,14 +29,23 @@ $worldPresentationText = $presentationText + "`n" + $builderText
 
 $manifestValid = $false
 $manifestCount = 0
+$localArtifactsValid = $false
+$opaquePaths = @()
 if ($manifestText) {
     try {
         $manifest = $manifestText | ConvertFrom-Json
         $manifestCount = @($manifest.assets).Count
         $manifestValid = $manifest.schemaVersion -eq 1 -and $manifestCount -ge 12
+        $opaquePaths = @($manifest.assets | Where-Object { [string]$_.path -like "generated://*" } | ForEach-Object { $_.key })
+        $localArtifactEntries = @($manifest.assets | Where-Object { $_.kind -in @("launch-art-direction", "local-safe-audio-cue") })
+        $localArtifactsValid = $localArtifactEntries.Count -ge 8 -and @($localArtifactEntries | Where-Object {
+            $candidate = Join-Path $root ([string]$_.path).Split('#')[0]
+            -not (Test-Path -LiteralPath $candidate -PathType Leaf)
+        }).Count -eq 0
     } catch { $manifestValid = $false }
 }
 Add-ContractCheck "asset-manifest" $manifestValid "path=$manifestPath assets=$manifestCount"
+Add-ContractCheck "reviewable-local-presentation-artifacts" ($opaquePaths.Count -eq 0 -and $localArtifactsValid) "opaque=$($opaquePaths -join ',') localArtifactsValid=$localArtifactsValid"
 
 $sectorIds = @("TIDE_SHELF", "SUN_QUARRY", "MOSS_BASIN", "EMBER_RUINS")
 $missingSectors = @($sectorIds | Where-Object { $worldPresentationText -notmatch [regex]::Escape($_) })

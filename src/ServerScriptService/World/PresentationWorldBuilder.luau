@@ -66,6 +66,8 @@ local function addLabel(
 	label.Name = "Label"
 	label.Size = UDim2.fromScale(1, 1)
 	label.BackgroundTransparency = Config.Feedback.labelBackgroundTransparency
+	label.BackgroundColor3 = Config.Palette.nearBlack
+	label.BorderSizePixel = 0
 	label.Font = Enum.Font.GothamBold
 	label.TextSize = Config.Geometry.labelTextSize
 	label.TextColor3 = color
@@ -73,6 +75,12 @@ local function addLabel(
 	label.TextStrokeTransparency = Config.Feedback.labelStrokeTransparency
 	label.Text = text
 	label.Parent = billboard
+
+	local outline = Instance.new("UIStroke")
+	outline.Color = color
+	outline.Thickness = 2
+	outline.Transparency = 0.1
+	outline.Parent = label
 end
 
 local function buildSectorIdentity(parent: Instance, sector)
@@ -164,6 +172,7 @@ local function buildSilhouettes(parent: Instance)
 			nil
 		)
 		body.Shape = definition.bodyShape
+		addLabel(body, definition.Label, definition.color, definition.kind, false)
 		presentationPart(
 			model,
 			"Top",
@@ -188,7 +197,7 @@ local function buildAltarCrown(parent: Instance)
 			Config.Geometry.altarRib.Y / 2,
 			math.sin(angle) * Config.Geometry.altarRibRadius
 		)
-		presentationPart(
+		local rib = presentationPart(
 			parent,
 			`AltarRib{index}`,
 			Config.Geometry.altarRib,
@@ -200,6 +209,28 @@ local function buildAltarCrown(parent: Instance)
 			{ "AltarPresentation", "PresentationPrimitive" },
 			{ FaceIndex = index }
 		)
+		local sector = Config.Sectors[index]
+		local facePosition = position + Vector3.new(0, 4, 0)
+		local face = presentationPart(
+			parent,
+			`AltarFace{index}`,
+			Config.Geometry.altarFace,
+			CFrame.lookAt(facePosition, Vector3.new(0, facePosition.Y, 0)),
+			sector.Color,
+			Enum.Material.SmoothPlastic,
+			`PRESENTATION-ALTAR-FACE-{index}`,
+			"AltarFace",
+			{ "AltarPresentation", "PresentationPrimitive" },
+			{ FaceIndex = index, SectorId = sector.Id }
+		)
+		addLabel(
+			face,
+			`ALTAR FACE {index} • {sector.Label}`,
+			sector.Color,
+			`AltarFace{index}`,
+			false
+		)
+		rib:SetAttribute("FaceLabel", sector.Label)
 	end
 	presentationPart(
 		parent,
@@ -213,6 +244,42 @@ local function buildAltarCrown(parent: Instance)
 		{ "AltarPresentation", "PresentationPrimitive" },
 		{ DetailLevel = 2 }
 	)
+end
+
+local function buildFootprintRails(
+	parent: Instance,
+	center: Vector3,
+	extent: number,
+	color: Color3,
+	prefix: string
+)
+	local thickness = Config.Geometry.telegraphRailThickness
+	local railLength = extent + thickness * 2
+	for railIndex = 1, 4 do
+		local horizontal = railIndex <= 2
+		local side = if railIndex % 2 == 1 then -1 else 1
+		local offset = if horizontal
+			then Vector3.new(0, 0, side * extent / 2)
+			else Vector3.new(side * extent / 2, 0, 0)
+		presentationPart(
+			parent,
+			`FootprintRail{railIndex}`,
+			if horizontal
+				then Vector3.new(railLength, 0.7, thickness)
+				else Vector3.new(thickness, 0.7, railLength),
+			CFrame.new(center + offset),
+			color,
+			Enum.Material.Neon,
+			`PRESENTATION-{prefix}-FOOTPRINT-RAIL-{railIndex}`,
+			"MandatoryTelegraphFootprint",
+			{ "PresentationPrimitive", "MandatoryTelegraphFootprint" },
+			{
+				ShapeVersion = "v1",
+				TimingScale = 1,
+				SkinInvariant = true,
+			}
+		)
+	end
 end
 
 local function buildTelegraphWitnesses(parent: Instance)
@@ -235,10 +302,24 @@ local function buildTelegraphWitnesses(parent: Instance)
 	)
 	addLabel(
 		trapWarning,
-		Config.Telegraphs.TrapWarning.label,
+		Config.Telegraphs.TrapWarning.WarningLabel,
 		Config.Telegraphs.TrapWarning.color,
 		"TrapWarning",
+		false
+	)
+	addLabel(
+		trapWarning,
+		Config.Telegraphs.TrapWarning.label,
+		Config.Telegraphs.TrapWarning.color,
+		"TrapWarningAssist",
 		true
+	)
+	buildFootprintRails(
+		parent,
+		Config.Geometry.trapWitnessPosition,
+		Config.Telegraphs.TrapWarning.footprint,
+		Config.Telegraphs.TrapWarning.color,
+		"TRAP"
 	)
 	local arenaBoundary = presentationPart(
 		parent,
@@ -259,10 +340,28 @@ local function buildTelegraphWitnesses(parent: Instance)
 	)
 	addLabel(
 		arenaBoundary,
-		Config.Telegraphs.ArenaBoundary.label,
+		Config.Telegraphs.ArenaBoundary.WarningLabel,
 		Config.Telegraphs.ArenaBoundary.color,
 		"ArenaBoundary",
+		false
+	)
+	addLabel(
+		arenaBoundary,
+		Config.Telegraphs.ArenaBoundary.label,
+		Config.Telegraphs.ArenaBoundary.color,
+		"ArenaBoundaryAssist",
 		true
+	)
+	buildFootprintRails(
+		parent,
+		Vector3.new(
+			Config.Geometry.arenaWitnessPosition.X,
+			0.35,
+			Config.Geometry.arenaWitnessPosition.Z
+		),
+		Config.Telegraphs.ArenaBoundary.footprint,
+		Config.Telegraphs.ArenaBoundary.color,
+		"ARENA-BOUNDARY"
 	)
 end
 

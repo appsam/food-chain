@@ -32,6 +32,7 @@ local tests = {
 			local sectors = 0
 			local silhouettes = 0
 			local presentationParts = 0
+			local readableLabels: { [string]: boolean } = {}
 			for _, descendant in ipairs(world:GetDescendants()) do
 				if CollectionService:HasTag(descendant, "SectorIdentity") then
 					sectors += 1
@@ -48,10 +49,29 @@ local tests = {
 					expect(not descendant.CanTouch, "PRESENTATION_TOUCH_FORBIDDEN")
 					expect(not descendant.CanQuery, "PRESENTATION_QUERY_FORBIDDEN")
 				end
+				if descendant:IsA("TextLabel") and descendant.Visible then
+					readableLabels[descendant.Text] = descendant.TextSize >= 24
+				end
 			end
 			expect(sectors == 4, "SECTOR_IDENTITY_COUNT_INVALID")
 			expect(silhouettes == 3, "SILHOUETTE_COUNT_INVALID")
 			expect(presentationParts >= 28, "PRESENTATION_PRIMITIVE_COUNT_INVALID")
+			for _, expectedLabel in ipairs({
+				"TIDE SHELF",
+				"SUN QUARRY",
+				"MOSS BASIN",
+				"EMBER RUINS",
+				"RAW INGREDIENT",
+				"CRAFTED RECIPE",
+				"UTILITY GADGET",
+				"TRAP — KEEP CLEAR",
+				"ARENA EDGE — MOVES INWARD",
+			}) do
+				expect(
+					readableLabels[expectedLabel] == true,
+					`READABLE_LABEL_MISSING:{expectedLabel}`
+				)
+			end
 			return {
 				sectors = sectors,
 				silhouettes = silhouettes,
@@ -67,6 +87,21 @@ local tests = {
 			expect(#warnings == 2, "MANDATORY_TELEGRAPH_COUNT_INVALID")
 			for _, warning in ipairs(warnings) do
 				expect(warning:IsDescendantOf(root()), "STALE_TELEGRAPH_TAG")
+				expect(warning:IsA("BasePart"), "MANDATORY_TELEGRAPH_NOT_GEOMETRY")
+				if warning:IsA("BasePart") then
+					local footprint = warning:GetAttribute("Footprint")
+					expect(
+						type(footprint) == "number" and warning.Size.X >= footprint,
+						"TELEGRAPH_FOOTPRINT_NOT_VISIBLE"
+					)
+				end
+				local identityLabel = warning:FindFirstChild("IdentityLabel")
+				expect(
+					identityLabel ~= nil
+						and identityLabel:IsA("BillboardGui")
+						and identityLabel.Enabled,
+					"MANDATORY_WARNING_LABEL_HIDDEN"
+				)
 				expect(
 					warning:GetAttribute("SkinInvariant") == true,
 					"SKIN_TELEGRAPH_VARIANCE_FORBIDDEN"
@@ -80,6 +115,8 @@ local tests = {
 					"TELEGRAPH_SHAPE_VARIANCE_FORBIDDEN"
 				)
 			end
+			local footprintRails = CollectionService:GetTagged("MandatoryTelegraphFootprint")
+			expect(#footprintRails == 8, "MANDATORY_FOOTPRINT_RAIL_COUNT_INVALID")
 			for _, mode in ipairs({ "DesktopHigh", "MobileLow", "ColorAssist", "ReducedMotion" }) do
 				expect(
 					Config.Quality[mode].mandatoryWarnings == true,
@@ -102,6 +139,11 @@ local tests = {
 			for _, cue in pairs(Config.Audio) do
 				audioHooks += 1
 				expect(cue.assetId == "", "UNTRACKED_AUDIO_ID_FORBIDDEN")
+				expect(cue.playback == "local-safe-haptic", "LOCAL_SAFE_CUE_MISSING")
+				expect(
+					string.sub(cue.manifestPath, 1, 23) == "assets/audio-cues.json#",
+					"LOCAL_CUE_MANIFEST_PATH_INVALID"
+				)
 				expect(
 					cue.rollOffMin > 0 and cue.rollOffMax > cue.rollOffMin,
 					"SPATIAL_AUDIO_RANGE_INVALID"

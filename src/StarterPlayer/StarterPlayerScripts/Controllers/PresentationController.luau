@@ -87,7 +87,46 @@ local function updateShrinkBoundary()
 		part.Transparency = if visible
 			then Config.ArenaTelegraph.activeTransparency
 			else Config.Feedback.detailHiddenTransparency
+		local label = part:FindFirstChild("ArenaShrinkLabel")
+		if label ~= nil and label:IsA("BillboardGui") then
+			label.Enabled = visible
+		end
 	end
+end
+
+local function addShrinkLabel(part: Part)
+	local billboard = Instance.new("BillboardGui")
+	billboard.Name = "ArenaShrinkLabel"
+	billboard.Size = Config.Geometry.labelSize
+	billboard.StudsOffset = Config.Geometry.labelStudsOffset
+	billboard.AlwaysOnTop = true
+	billboard.MaxDistance = Config.Geometry.labelMaxDistance
+	billboard.Enabled = false
+	billboard:SetAttribute("PresentationOnly", true)
+	billboard:SetAttribute("ShapeVersion", "v1")
+	billboard:SetAttribute("TimingScale", Config.Telegraphs.ArenaBoundary.timingScale)
+	billboard.Parent = part
+
+	local label = Instance.new("TextLabel")
+	label.Name = "Label"
+	label.Size = UDim2.fromScale(1, 1)
+	label.BackgroundColor3 = Config.Palette.nearBlack
+	label.BackgroundTransparency = Config.Feedback.labelBackgroundTransparency
+	label.BorderSizePixel = 0
+	label.Font = Enum.Font.GothamBold
+	label.TextSize = Config.Geometry.labelTextSize
+	label.TextColor3 = Config.Telegraphs.ArenaBoundary.color
+	label.TextStrokeColor3 = Config.Palette.nearBlack
+	label.TextStrokeTransparency = Config.Feedback.labelStrokeTransparency
+	label.Text = Config.Telegraphs.ArenaBoundary.WarningLabel
+	label.Parent = billboard
+
+	local outline = Instance.new("UIStroke")
+	outline.Color = Config.Telegraphs.ArenaBoundary.color
+	outline.Thickness = 2
+	outline.Transparency = 0.1
+	outline.Parent = label
+	table.insert(decorations, billboard)
 end
 
 local function createShrinkBoundary()
@@ -106,6 +145,9 @@ local function createShrinkBoundary()
 		part:SetAttribute("ShapeVersion", "v1")
 		part:SetAttribute("TimingScale", Config.Telegraphs.ArenaBoundary.timingScale)
 		part.Parent = Workspace
+		if (index - 1) % 12 == 0 then
+			addShrinkLabel(part)
+		end
 		table.insert(shrinkParts, part)
 		table.insert(decorations, part)
 	end
@@ -192,8 +234,11 @@ end
 
 function PresentationController.playSpatialFeedback(cueName: CueName, origin: BasePart): boolean
 	local cue = Config.Audio[cueName]
-	if cue.assetId == "" then
+	if cue.playback == "local-safe-haptic" then
 		pulseHaptic()
+		return false
+	end
+	if cue.assetId == "" then
 		return false
 	end
 	local sound = Instance.new("Sound")
@@ -296,21 +341,30 @@ local function attachGadgetTelegraph(instance: Instance)
 	billboard.StudsOffset = Config.Geometry.labelStudsOffset
 	billboard.AlwaysOnTop = true
 	billboard.MaxDistance = Config.Geometry.labelMaxDistance
-	billboard.Enabled = colorAssist
+	billboard.Enabled = true
 	billboard:SetAttribute("PresentationOnly", true)
-	billboard:SetAttribute("ColorAssistOnly", true)
+	billboard:SetAttribute("ColorAssistOnly", false)
+	billboard:SetAttribute("ShapeVersion", "v1")
+	billboard:SetAttribute("TimingScale", Config.Telegraphs.TrapWarning.timingScale)
 	billboard.Parent = instance
 	local label = Instance.new("TextLabel")
 	label.Name = "Label"
 	label.Size = UDim2.fromScale(1, 1)
+	label.BackgroundColor3 = Config.Palette.nearBlack
 	label.BackgroundTransparency = Config.Feedback.labelBackgroundTransparency
+	label.BorderSizePixel = 0
 	label.Font = Enum.Font.GothamBold
 	label.TextSize = Config.Geometry.labelTextSize
 	label.TextColor3 = Config.Telegraphs.TrapWarning.color
 	label.TextStrokeColor3 = Config.Palette.nearBlack
 	label.TextStrokeTransparency = Config.Feedback.labelStrokeTransparency
-	label.Text = Config.Telegraphs.TrapWarning.label
+	label.Text = Config.Telegraphs.TrapWarning.WarningLabel
 	label.Parent = billboard
+	local outline = Instance.new("UIStroke")
+	outline.Color = Config.Telegraphs.TrapWarning.color
+	outline.Thickness = 2
+	outline.Transparency = 0.1
+	outline.Parent = label
 	table.insert(decorations, billboard)
 end
 

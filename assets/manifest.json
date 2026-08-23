@@ -5,25 +5,25 @@
     "externalAssetsAllowed": false,
     "marketplaceModelsAllowed": false,
     "runtimeFallback": "visual-and-haptic",
-    "uploadStatus": "PendingOwnerUpload"
+    "uploadStatus": "LocalArtifactsNoRobloxIds"
   },
   "assets": [
-    { "key": "world.sector.tide-shelf", "kind": "procedural-model", "path": "generated://PresentationWorldBuilder/TIDE_SHELF", "source": "project-original-roblox-primitives", "license": "ProjectOriginal-1.0", "assetId": null },
-    { "key": "world.sector.sun-quarry", "kind": "procedural-model", "path": "generated://PresentationWorldBuilder/SUN_QUARRY", "source": "project-original-roblox-primitives", "license": "ProjectOriginal-1.0", "assetId": null },
-    { "key": "world.sector.moss-basin", "kind": "procedural-model", "path": "generated://PresentationWorldBuilder/MOSS_BASIN", "source": "project-original-roblox-primitives", "license": "ProjectOriginal-1.0", "assetId": null },
-    { "key": "world.sector.ember-ruins", "kind": "procedural-model", "path": "generated://PresentationWorldBuilder/EMBER_RUINS", "source": "project-original-roblox-primitives", "license": "ProjectOriginal-1.0", "assetId": null },
-    { "key": "world.silhouette.ingredients", "kind": "procedural-model", "path": "generated://PresentationWorldBuilder/IngredientSilhouette", "source": "project-original-roblox-primitives", "license": "ProjectOriginal-1.0", "assetId": null },
-    { "key": "world.silhouette.recipes", "kind": "procedural-model", "path": "generated://PresentationWorldBuilder/RecipeSilhouette", "source": "project-original-roblox-primitives", "license": "ProjectOriginal-1.0", "assetId": null },
-    { "key": "world.silhouette.gadgets", "kind": "procedural-model", "path": "generated://PresentationWorldBuilder/GadgetSilhouette", "source": "project-original-roblox-primitives", "license": "ProjectOriginal-1.0", "assetId": null },
-    { "key": "world.telegraph.trap", "kind": "procedural-telegraph", "path": "generated://PresentationWorldBuilder/TrapWarning", "source": "project-original-roblox-primitives", "license": "ProjectOriginal-1.0", "assetId": null },
-    { "key": "world.telegraph.arena-boundary", "kind": "procedural-telegraph", "path": "generated://PresentationWorldBuilder/ArenaBoundary", "source": "project-original-roblox-primitives", "license": "ProjectOriginal-1.0", "assetId": null },
-    { "key": "audio.pickup", "kind": "spatial-audio-hook", "path": "generated://PresentationController/Pickup", "source": "project-original-pending-upload", "license": "ProjectOriginal-1.0", "assetId": null },
-    { "key": "audio.craft-complete", "kind": "spatial-audio-hook", "path": "generated://PresentationController/CraftComplete", "source": "project-original-pending-upload", "license": "ProjectOriginal-1.0", "assetId": null },
-    { "key": "audio.trap-armed", "kind": "spatial-audio-hook", "path": "generated://PresentationController/TrapArmed", "source": "project-original-pending-upload", "license": "ProjectOriginal-1.0", "assetId": null },
-    { "key": "audio.hit-confirmed", "kind": "spatial-audio-hook", "path": "generated://PresentationController/HitConfirmed", "source": "project-original-pending-upload", "license": "ProjectOriginal-1.0", "assetId": null },
-    { "key": "audio.score-awarded", "kind": "spatial-audio-hook", "path": "generated://PresentationController/ScoreAwarded", "source": "project-original-pending-upload", "license": "ProjectOriginal-1.0", "assetId": null },
-    { "key": "launch.icon", "kind": "studio-capture-target", "path": "generated://StudioCapture/launch-icon", "source": "project-original-world-capture", "license": "ProjectOriginal-1.0", "assetId": null },
-    { "key": "launch.thumbnail", "kind": "studio-capture-target", "path": "generated://StudioCapture/launch-thumbnail", "source": "project-original-world-capture", "license": "ProjectOriginal-1.0", "assetId": null },
-    { "key": "launch.key-art", "kind": "studio-capture-target", "path": "generated://StudioCapture/launch-key-art", "source": "project-original-world-capture", "license": "ProjectOriginal-1.0", "assetId": null }
+    { "key": "world.sector.tide-shelf", "kind": "procedural-model", "path": "src/ServerScriptService/World/PresentationWorldBuilder.luau#TIDE_SHELF", "source": "project-original-roblox-primitives", "license": "ProjectOriginal-1.0", "assetId": null },
+    { "key": "world.sector.sun-quarry", "kind": "procedural-model", "path": "src/ServerScriptService/World/PresentationWorldBuilder.luau#SUN_QUARRY", "source": "project-original-roblox-primitives", "license": "ProjectOriginal-1.0", "assetId": null },
+    { "key": "world.sector.moss-basin", "kind": "procedural-model", "path": "src/ServerScriptService/World/PresentationWorldBuilder.luau#MOSS_BASIN", "source": "project-original-roblox-primitives", "license": "ProjectOriginal-1.0", "assetId": null },
+    { "key": "world.sector.ember-ruins", "kind": "procedural-model", "path": "src/ServerScriptService/World/PresentationWorldBuilder.luau#EMBER_RUINS", "source": "project-original-roblox-primitives", "license": "ProjectOriginal-1.0", "assetId": null },
+    { "key": "world.silhouette.ingredients", "kind": "procedural-model", "path": "src/ServerScriptService/World/PresentationWorldBuilder.luau#IngredientSilhouette", "source": "project-original-roblox-primitives", "license": "ProjectOriginal-1.0", "assetId": null },
+    { "key": "world.silhouette.recipes", "kind": "procedural-model", "path": "src/ServerScriptService/World/PresentationWorldBuilder.luau#RecipeSilhouette", "source": "project-original-roblox-primitives", "license": "ProjectOriginal-1.0", "assetId": null },
+    { "key": "world.silhouette.gadgets", "kind": "procedural-model", "path": "src/ServerScriptService/World/PresentationWorldBuilder.luau#GadgetSilhouette", "source": "project-original-roblox-primitives", "license": "ProjectOriginal-1.0", "assetId": null },
+    { "key": "world.telegraph.trap", "kind": "procedural-telegraph", "path": "src/ServerScriptService/World/PresentationWorldBuilder.luau#TrapWarning", "source": "project-original-roblox-primitives", "license": "ProjectOriginal-1.0", "assetId": null },
+    { "key": "world.telegraph.arena-boundary", "kind": "procedural-telegraph", "path": "src/ServerScriptService/World/PresentationWorldBuilder.luau#ArenaBoundary", "source": "project-original-roblox-primitives", "license": "ProjectOriginal-1.0", "assetId": null },
+    { "key": "audio.pickup", "kind": "local-safe-audio-cue", "path": "assets/audio-cues.json#pickup", "source": "project-original-local-cue-metadata", "license": "ProjectOriginal-1.0", "assetId": null },
+    { "key": "audio.craft-complete", "kind": "local-safe-audio-cue", "path": "assets/audio-cues.json#craft-complete", "source": "project-original-local-cue-metadata", "license": "ProjectOriginal-1.0", "assetId": null },
+    { "key": "audio.trap-armed", "kind": "local-safe-audio-cue", "path": "assets/audio-cues.json#trap-armed", "source": "project-original-local-cue-metadata", "license": "ProjectOriginal-1.0", "assetId": null },
+    { "key": "audio.hit-confirmed", "kind": "local-safe-audio-cue", "path": "assets/audio-cues.json#hit-confirmed", "source": "project-original-local-cue-metadata", "license": "ProjectOriginal-1.0", "assetId": null },
+    { "key": "audio.score-awarded", "kind": "local-safe-audio-cue", "path": "assets/audio-cues.json#score-awarded", "source": "project-original-local-cue-metadata", "license": "ProjectOriginal-1.0", "assetId": null },
+    { "key": "launch.icon", "kind": "launch-art-direction", "path": "assets/launch-art.json#icon", "source": "project-original-art-direction", "license": "ProjectOriginal-1.0", "assetId": null },
+    { "key": "launch.thumbnail", "kind": "launch-art-direction", "path": "assets/launch-art.json#thumbnail", "source": "project-original-art-direction", "license": "ProjectOriginal-1.0", "assetId": null },
+    { "key": "launch.key-art", "kind": "launch-art-direction", "path": "assets/launch-art.json#key-art", "source": "project-original-art-direction", "license": "ProjectOriginal-1.0", "assetId": null }
   ]
 }
