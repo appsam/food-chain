@@ -108,7 +108,12 @@ local function buildTopStatus(parent: Instance, report: Report, preview: Preview
 		phase,
 		"hud.phase.timer",
 		preview.timer,
-		{ x = 12, y = 21, width = phaseRect.width - 24, height = phaseRect.height - 24 },
+		{
+			x = 12,
+			y = 20,
+			width = phaseRect.width - 24,
+			height = if report.mode == "compact-landscape" then 20 else phaseRect.height - 40,
+		},
 		if report.mode == "compact-landscape" then 24 else Tokens.Typography.display,
 		Tokens.Colors.text,
 		Tokens.Z.hud + 1,
@@ -116,6 +121,33 @@ local function buildTopStatus(parent: Instance, report: Report, preview: Preview
 		false
 	)
 	timer.Font = Enum.Font.GothamBold
+	Primitives.label(
+		phase,
+		"hud.phase.detail",
+		t(preview.phaseDetailKey or "phase.main"),
+		{ x = 12, y = phaseRect.height - 16, width = phaseRect.width * 0.38, height = 12 },
+		Tokens.Typography.caption,
+		Tokens.Colors.textMuted,
+		Tokens.Z.hud + 1,
+		nil,
+		false
+	)
+	Primitives.label(
+		phase,
+		"hud.phase.objective",
+		t(preview.objectiveKey or "objective.collect"),
+		{
+			x = phaseRect.width * 0.38,
+			y = phaseRect.height - 16,
+			width = phaseRect.width * 0.62 - 12,
+			height = 12,
+		},
+		Tokens.Typography.caption,
+		Tokens.Colors.textMuted,
+		Tokens.Z.hud + 1,
+		Enum.TextXAlignment.Right,
+		false
+	)
 
 	local scoreRect = report.regions.score
 	local score = panel(parent, "hud.score", scoreRect)
@@ -142,6 +174,23 @@ local function buildTopStatus(parent: Instance, report: Report, preview: Preview
 		false
 	)
 	scoreValue.Font = Enum.Font.GothamBold
+	local lifeStatus = if preview.combatLife == "ALIVE"
+		then "status.ready"
+		elseif preview.combatLife == "SPAWN_PROTECTED" then "status.safe"
+		elseif preview.combatLife == "RESPAWNING" then "status.respawn"
+		elseif preview.combatLife == "AFK_SUSPENDED" then "status.afk"
+		else "status.phaseLocked"
+	Primitives.label(
+		score,
+		"hud.score.life",
+		t(lifeStatus),
+		{ x = 10, y = scoreRect.height - 16, width = scoreRect.width - 20, height = 12 },
+		Tokens.Typography.caption,
+		Tokens.Colors.textMuted,
+		Tokens.Z.hud + 1,
+		Enum.TextXAlignment.Right,
+		false
+	)
 end
 
 local function build(
@@ -154,6 +203,51 @@ local function build(
 	callbacks: Callbacks
 )
 	buildTopStatus(parent, report, preview, t)
+	local profileBlocked = preview.participation == "PROFILE_LOADING"
+		or preview.participation == "PROFILE_UNAVAILABLE"
+	local inCombat = preview.combatLife == "ALIVE" or preview.combatLife == "SPAWN_PROTECTED"
+	local transitionLocked = preview.interaction == "TRANSITION_LOCK"
+	local phaseTwo = preview.globalPhase == "PHASE_2"
+	local canMove = not profileBlocked
+		and not transitionLocked
+		and preview.combatLife ~= "RESPAWNING"
+	local canOpenInventory = not profileBlocked and preview.participation ~= "NEXT_ROUND_WAIT"
+	local gadgetStock = preview.gadgetStock or 0
+	local utilityCooldown = preview.utilityCooldown or "status.phaseLocked"
+	Primitives.label(
+		parent,
+		"hud.workflow.gadget",
+		`{t("hud.gadget")}: {t(preview.gadgetKey or "gadget.seal")} · {gadgetStock} · {t(
+			preview.gadgetCooldown or "status.cooldownReady"
+		)}`,
+		{
+			x = report.controls.context.x,
+			y = report.controls.context.y - 34,
+			width = report.controls.context.width * 2 + 8,
+			height = 30,
+		},
+		Tokens.Typography.caption,
+		Tokens.Colors.textMuted,
+		Tokens.Z.hud,
+		nil,
+		true
+	)
+	Primitives.label(
+		parent,
+		"hud.workflow.utility",
+		`{t("hud.utility")}: {t(preview.utilityKey or "utility.free")} · {t(utilityCooldown)}`,
+		{
+			x = report.controls.activeOne.x,
+			y = report.controls.activeOne.y - 34,
+			width = report.controls.activeOne.width * 2 + 8,
+			height = 30,
+		},
+		Tokens.Typography.caption,
+		Tokens.Colors.textMuted,
+		Tokens.Z.hud,
+		nil,
+		true
+	)
 
 	local ingredientLabelY = report.controls.raw1.y - 20
 	local ingredientLabel = Primitives.label(
@@ -206,7 +300,7 @@ local function build(
 		t("tooltip.inventory"),
 		"inventory",
 		"neutral",
-		true,
+		canOpenInventory,
 		Tokens.Z.hud,
 		track,
 		showTooltip,
@@ -222,12 +316,12 @@ local function build(
 		t("tooltip.compass"),
 		"compass",
 		"neutral",
-		true,
+		canOpenInventory,
 		Tokens.Z.hud,
 		track,
 		showTooltip,
 		function()
-			callbacks.onNotify("compass-preview", "toast.error.generic", "accent")
+			callbacks.onModal("INVENTORY_RECIPE")
 		end
 	)
 	Primitives.button(
@@ -238,7 +332,7 @@ local function build(
 		t("tooltip.settings"),
 		"settings",
 		"neutral",
-		true,
+		not profileBlocked,
 		Tokens.Z.hud,
 		track,
 		showTooltip,
@@ -264,7 +358,12 @@ local function build(
 	local disabledActiveCount = 0
 	for _, definition in ipairs(activeDefinitions) do
 		local activeSlot = preview.activeSlots[definition.index]
-		local enabled = activeSlot ~= nil and activeSlot.enabled
+		local enabled = activeSlot ~= nil
+			and activeSlot.enabled
+			and phaseTwo
+			and inCombat
+			and not profileBlocked
+			and not transitionLocked
 		if not enabled then
 			disabledActiveCount += 1
 		end
@@ -294,7 +393,7 @@ local function build(
 		t("tooltip.interact"),
 		"interact",
 		"warning",
-		true,
+		canMove,
 		Tokens.Z.hud,
 		track,
 		showTooltip,
@@ -310,7 +409,7 @@ local function build(
 		t(preview.contextTooltipKey),
 		"context",
 		if preview.phase == "PHASE_1" then "warning" else "accent",
-		true,
+		canMove,
 		Tokens.Z.hud,
 		track,
 		showTooltip,
@@ -326,7 +425,7 @@ local function build(
 		t("tooltip.dash"),
 		"dash",
 		"accent",
-		true,
+		canMove,
 		Tokens.Z.hud,
 		track,
 		showTooltip,
@@ -342,7 +441,7 @@ local function build(
 		t("tooltip.attack"),
 		"attack",
 		"danger",
-		true,
+		phaseTwo and inCombat and not profileBlocked,
 		Tokens.Z.hud,
 		track,
 		showTooltip,

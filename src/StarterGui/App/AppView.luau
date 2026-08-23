@@ -65,6 +65,34 @@ local function clear(parent: Instance)
 	end
 end
 
+local function initialModal(preview: Preview): OverlayId?
+	if preview.modal ~= nil then
+		return preview.modal
+	end
+	if
+		preview.participation == "PROFILE_LOADING"
+		or preview.participation == "PROFILE_UNAVAILABLE"
+	then
+		return "PROFILE_STATUS"
+	end
+	if preview.globalPhase == "RESULTS" then
+		return "RESULTS"
+	end
+	if preview.participation == "NEXT_ROUND_WAIT" then
+		return "NEXT_ROUND_WAIT"
+	end
+	if preview.combatLife == "RESPAWNING" or preview.combatLife == "AFK_SUSPENDED" then
+		return "RESPAWN"
+	end
+	if preview.interaction == "PENDING_CHOICE" then
+		return "ACTIVE_REPLACE"
+	end
+	if preview.interaction == "CRAFT_CHANNEL" then
+		return "CRAFT_PROGRESS"
+	end
+	return nil
+end
+
 local function build(
 	screenGui: ScreenGui,
 	report: Report,
@@ -168,6 +196,7 @@ local function build(
 				callbacks.onModal(nil)
 			end,
 			settings = callbacks.onSettings,
+			retry = callbacks.onProfileRetry,
 		})
 		applySettings(nextSettings)
 	end
@@ -241,7 +270,7 @@ local function build(
 	end
 
 	applySettings(settings)
-	renderModal(preview.modal, settings)
+	renderModal(initialModal(preview), settings)
 	if preview.toastKey ~= nil then
 		renderToast(preview.toastKey, "warning", settings)
 	end

@@ -7,6 +7,7 @@ local OverlayConfig = require(script.Parent.OverlayConfig)
 local PreviewState = require(script.Parent.PreviewState)
 local Primitives = require(script.Parent.UiPrimitives)
 local Tokens = require(script.Parent.DesignTokens)
+local Topology = require(script.Parent.Topology)
 local Types = require(script.Parent.AppTypes)
 
 type Insets = Types.Insets
@@ -21,6 +22,10 @@ type ActiveSlot = Types.ActiveSlot
 type PhaseOnePreview = Types.PhaseOnePreview
 type PhaseTwoPreview = Types.PhaseTwoPreview
 type Preview = AppView.Preview
+type GlobalPhase = Types.GlobalPhase
+type ParticipationState = Types.ParticipationState
+type InteractionState = Types.InteractionState
+type CombatLifeState = Types.CombatLifeState
 type LayoutReport = Layout.LayoutReport
 type View = AppView.View
 export type MountOptions = {
@@ -89,7 +94,7 @@ export type MountedEvidence = {
 }
 export type CurrentEvidence = UnmountedEvidence | MountedEvidence
 
-local OWNER = "FoodChain.Todo5"
+local OWNER = "FoodChain.Todo15"
 local SCREEN_NAME = "FoodChainApp"
 local mounted: State? = nil
 local lastParent: Instance? = nil
@@ -166,6 +171,30 @@ local function isActiveSlot(slot: ActiveSlot?): boolean
 		and type(slot.enabled) == "boolean"
 end
 
+local function contains(values: { [string]: boolean }, value: string): boolean
+	return values[value] == true
+end
+
+local PhaseOneKeys = {
+	["phase.collect"] = true,
+	["phase.waiting"] = true,
+	["phase.intermission"] = true,
+}
+local PhaseOneStatusKeys = {
+	["status.safe"] = true,
+	["status.ready"] = true,
+	["status.waiting"] = true,
+}
+local PhaseTwoKeys = {
+	["phase.battle"] = true,
+	["phase.results"] = true,
+}
+local PhaseTwoStatusKeys = {
+	["phase.frenzy"] = true,
+	["status.ready"] = true,
+	["status.contested"] = true,
+}
+
 local function validPreview(candidate: Preview): Preview
 	if type(candidate) ~= "table" then
 		return PreviewState.phaseOne()
@@ -173,8 +202,22 @@ local function validPreview(candidate: Preview): Preview
 	for key in pairs(candidate) do
 		if
 			key ~= "phase"
+			and key ~= "globalPhase"
+			and key ~= "participation"
+			and key ~= "interaction"
+			and key ~= "combatLife"
 			and key ~= "phaseKey"
 			and key ~= "phaseStatusKey"
+			and key ~= "phaseDetailKey"
+			and key ~= "objectiveKey"
+			and key ~= "gadgetKey"
+			and key ~= "gadgetStock"
+			and key ~= "gadgetCooldown"
+			and key ~= "utilityKey"
+			and key ~= "utilityCooldown"
+			and key ~= "craftProgress"
+			and key ~= "afkSeconds"
+			and key ~= "resultKey"
 			and key ~= "timer"
 			and key ~= "score"
 			and key ~= "health"
@@ -194,6 +237,22 @@ local function validPreview(candidate: Preview): Preview
 		or (candidate.phase ~= "PHASE_1" and candidate.phase ~= "PHASE_2")
 		or type(candidate.phaseKey) ~= "string"
 		or type(candidate.phaseStatusKey) ~= "string"
+		or (candidate.phaseDetailKey ~= nil and type(candidate.phaseDetailKey) ~= "string")
+		or (candidate.objectiveKey ~= nil and type(candidate.objectiveKey) ~= "string")
+		or (candidate.gadgetKey ~= nil and type(candidate.gadgetKey) ~= "string")
+		or (candidate.gadgetStock ~= nil and (type(candidate.gadgetStock) ~= "number" or not finite(
+			candidate.gadgetStock
+		)))
+		or (candidate.gadgetCooldown ~= nil and type(candidate.gadgetCooldown) ~= "string")
+		or (candidate.utilityKey ~= nil and type(candidate.utilityKey) ~= "string")
+		or (candidate.utilityCooldown ~= nil and type(candidate.utilityCooldown) ~= "string")
+		or (candidate.craftProgress ~= nil and (type(candidate.craftProgress) ~= "number" or not finite(
+			candidate.craftProgress
+		)))
+		or (candidate.afkSeconds ~= nil and (type(candidate.afkSeconds) ~= "number" or not finite(
+			candidate.afkSeconds
+		)))
+		or (candidate.resultKey ~= nil and type(candidate.resultKey) ~= "string")
 		or type(candidate.timer) ~= "string"
 		or type(candidate.score) ~= "number"
 		or not finite(candidate.score)
@@ -208,6 +267,21 @@ local function validPreview(candidate: Preview): Preview
 		or (candidate.modal ~= nil and type(candidate.modal) ~= "string")
 		or (candidate.toastKey ~= nil and type(candidate.toastKey) ~= "string")
 	then
+		return PreviewState.phaseOne()
+	end
+	local globalPhase: GlobalPhase = candidate.globalPhase
+		or (if candidate.phase == "PHASE_1" then "P1_MAIN" else "PHASE_2")
+	local participation: ParticipationState = candidate.participation or "ROSTERED_CONNECTED"
+	local interaction: InteractionState = candidate.interaction or "FREE"
+	local combatLife: CombatLifeState = candidate.combatLife
+		or (if candidate.phase == "PHASE_1" then "NOT_IN_COMBAT" else "ALIVE")
+	local topologyValidation = Topology.validate({
+		globalPhase = globalPhase,
+		participation = participation,
+		interaction = interaction,
+		combatLife = combatLife,
+	})
+	if not topologyValidation.ok then
 		return PreviewState.phaseOne()
 	end
 	if candidate.modal ~= nil and OverlayConfig.Priority[candidate.modal] == nil then
@@ -253,8 +327,8 @@ local function validPreview(candidate: Preview): Preview
 	end
 	if candidate.phase == "PHASE_1" then
 		if
-			candidate.phaseKey ~= "phase.collect"
-			or candidate.phaseStatusKey ~= "status.safe"
+			not contains(PhaseOneKeys, candidate.phaseKey)
+			or not contains(PhaseOneStatusKeys, candidate.phaseStatusKey)
 			or candidate.contextLabelKey ~= "control.gadget"
 			or candidate.contextTooltipKey ~= "tooltip.gadget"
 		then
@@ -262,12 +336,26 @@ local function validPreview(candidate: Preview): Preview
 		end
 		local preview: PhaseOnePreview = {
 			phase = "PHASE_1",
-			phaseKey = "phase.collect",
-			phaseStatusKey = "status.safe",
+			globalPhase = globalPhase,
+			participation = participation,
+			interaction = interaction,
+			combatLife = combatLife,
+			phaseKey = candidate.phaseKey,
+			phaseStatusKey = candidate.phaseStatusKey,
 			timer = candidate.timer,
 			score = candidate.score,
 			health = candidate.health,
 			maxHealth = candidate.maxHealth,
+			phaseDetailKey = candidate.phaseDetailKey,
+			objectiveKey = candidate.objectiveKey,
+			gadgetKey = candidate.gadgetKey,
+			gadgetStock = candidate.gadgetStock,
+			gadgetCooldown = candidate.gadgetCooldown,
+			utilityKey = candidate.utilityKey,
+			utilityCooldown = candidate.utilityCooldown,
+			craftProgress = candidate.craftProgress,
+			afkSeconds = candidate.afkSeconds,
+			resultKey = candidate.resultKey,
 			rawSlots = rawSlots,
 			activeSlots = activeSlots,
 			contextLabelKey = "control.gadget",
@@ -278,8 +366,8 @@ local function validPreview(candidate: Preview): Preview
 		return preview
 	end
 	if
-		candidate.phaseKey ~= "phase.battle"
-		or candidate.phaseStatusKey ~= "phase.frenzy"
+		not contains(PhaseTwoKeys, candidate.phaseKey)
+		or not contains(PhaseTwoStatusKeys, candidate.phaseStatusKey)
 		or candidate.contextLabelKey ~= "control.utility"
 		or candidate.contextTooltipKey ~= "tooltip.utility"
 	then
@@ -287,12 +375,26 @@ local function validPreview(candidate: Preview): Preview
 	end
 	local preview: PhaseTwoPreview = {
 		phase = "PHASE_2",
-		phaseKey = "phase.battle",
-		phaseStatusKey = "phase.frenzy",
+		globalPhase = globalPhase,
+		participation = participation,
+		interaction = interaction,
+		combatLife = combatLife,
+		phaseKey = candidate.phaseKey,
+		phaseStatusKey = candidate.phaseStatusKey,
 		timer = candidate.timer,
 		score = candidate.score,
 		health = candidate.health,
 		maxHealth = candidate.maxHealth,
+		phaseDetailKey = candidate.phaseDetailKey,
+		objectiveKey = candidate.objectiveKey,
+		gadgetKey = candidate.gadgetKey,
+		gadgetStock = candidate.gadgetStock,
+		gadgetCooldown = candidate.gadgetCooldown,
+		utilityKey = candidate.utilityKey,
+		utilityCooldown = candidate.utilityCooldown,
+		craftProgress = candidate.craftProgress,
+		afkSeconds = candidate.afkSeconds,
+		resultKey = candidate.resultKey,
 		rawSlots = rawSlots,
 		activeSlots = activeSlots,
 		contextLabelKey = "control.utility",
@@ -327,6 +429,10 @@ local function previewSignature(preview: Preview): string
 	end
 	return table.concat({
 		tostring(preview.phase),
+		tostring(preview.globalPhase),
+		tostring(preview.participation),
+		tostring(preview.interaction),
+		tostring(preview.combatLife),
 		tostring(preview.timer),
 		tostring(preview.score),
 		tostring(preview.health),
@@ -488,6 +594,34 @@ local function refreshToast(state: State)
 	end
 end
 
+local function requiredModal(preview: Preview): OverlayId?
+	if preview.modal ~= nil then
+		return preview.modal
+	end
+	if
+		preview.participation == "PROFILE_LOADING"
+		or preview.participation == "PROFILE_UNAVAILABLE"
+	then
+		return "PROFILE_STATUS"
+	end
+	if preview.globalPhase == "RESULTS" then
+		return "RESULTS"
+	end
+	if preview.participation == "NEXT_ROUND_WAIT" then
+		return "NEXT_ROUND_WAIT"
+	end
+	if preview.combatLife == "RESPAWNING" or preview.combatLife == "AFK_SUSPENDED" then
+		return "RESPAWN"
+	end
+	if preview.interaction == "PENDING_CHOICE" then
+		return "ACTIVE_REPLACE"
+	end
+	if preview.interaction == "CRAFT_CHANNEL" then
+		return "CRAFT_PROGRESS"
+	end
+	return nil
+end
+
 local function applySettings(patch: SettingsPatch)
 	if type(patch.reducedMotion) == "boolean" then
 		sessionSettings.reducedMotion = patch.reducedMotion
@@ -516,6 +650,16 @@ local function showModal(requested: OverlayId?): OverlayId?
 		return nil
 	end
 	if requested == nil then
+		local required = requiredModal(state.preview)
+		if
+			required == "PROFILE_STATUS"
+			or required == "RESULTS"
+			or required == "NEXT_ROUND_WAIT"
+		then
+			state.activeModal = required
+			requireView(state).renderModal(required, sessionSettings)
+			return required
+		end
 		state.activeModal = nil
 		requireView(state).renderModal(nil, sessionSettings)
 		return nil
@@ -638,7 +782,7 @@ local function mount(options: MountOptions): MountHandle
 		overrides = options.localizationOverrides,
 		connections = {},
 		view = nil,
-		activeModal = preview.modal,
+		activeModal = requiredModal(preview),
 		toasts = {},
 		toastSequence = 0,
 		handle = nil,
@@ -661,6 +805,9 @@ local function mount(options: MountOptions): MountHandle
 			end,
 			onNotify = notify,
 			onSettings = applySettings,
+			onProfileRetry = function()
+				notify("profile-retry", "toast.error.generic", "warning")
+			end,
 		}
 	)
 	state.view = view

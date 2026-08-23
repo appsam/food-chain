@@ -4,6 +4,30 @@ export type Insets = { left: number, top: number, right: number, bottom: number 
 export type Rect = { x: number, y: number, width: number, height: number }
 export type Locale = "en" | "ko"
 export type PhaseId = "PHASE_1" | "PHASE_2"
+export type GlobalPhase =
+	"WAITING_FOR_6"
+	| "INTERMISSION"
+	| "P1_OPENING"
+	| "P1_MAIN"
+	| "P1_FRENZY"
+	| "TRANSITION"
+	| "PHASE_2"
+	| "RESULTS"
+export type ParticipationState =
+	"PROFILE_LOADING"
+	| "PROFILE_UNAVAILABLE"
+	| "INTERMISSION_CANDIDATE"
+	| "NEXT_ROUND_WAIT"
+	| "ROSTERED_CONNECTED"
+	| "DISQUALIFIED_DISCONNECT"
+	| "FINISHER"
+export type InteractionState = "FREE" | "CRAFT_CHANNEL" | "PENDING_CHOICE" | "TRANSITION_LOCK"
+export type CombatLifeState =
+	"NOT_IN_COMBAT"
+	| "SPAWN_PROTECTED"
+	| "ALIVE"
+	| "RESPAWNING"
+	| "AFK_SUSPENDED"
 export type Tone = "accent" | "success" | "warning" | "danger" | "neutral" | "disabled"
 export type OverlayId =
 	"PROFILE_STATUS"
@@ -48,6 +72,20 @@ type PreviewCommon = {
 	score: number,
 	health: number,
 	maxHealth: number,
+	globalPhase: GlobalPhase?,
+	participation: ParticipationState?,
+	interaction: InteractionState?,
+	combatLife: CombatLifeState?,
+	objectiveKey: string?,
+	phaseDetailKey: string?,
+	gadgetKey: string?,
+	gadgetStock: number?,
+	gadgetCooldown: string?,
+	utilityKey: string?,
+	utilityCooldown: string?,
+	craftProgress: number?,
+	afkSeconds: number?,
+	resultKey: string?,
 	rawSlots: { RawSlot },
 	activeSlots: { ActiveSlot? },
 	modal: OverlayId?,
@@ -55,17 +93,17 @@ type PreviewCommon = {
 }
 export type PhaseOnePreview = PreviewCommon & {
 	phase: "PHASE_1",
-	phaseKey: "phase.collect",
-	phaseStatusKey: "status.safe",
-	contextLabelKey: "control.gadget",
-	contextTooltipKey: "tooltip.gadget",
+	phaseKey: string,
+	phaseStatusKey: string,
+	contextLabelKey: string,
+	contextTooltipKey: string,
 }
 export type PhaseTwoPreview = PreviewCommon & {
 	phase: "PHASE_2",
-	phaseKey: "phase.battle",
-	phaseStatusKey: "phase.frenzy",
-	contextLabelKey: "control.utility",
-	contextTooltipKey: "tooltip.utility",
+	phaseKey: string,
+	phaseStatusKey: string,
+	contextLabelKey: string,
+	contextTooltipKey: string,
 }
 export type Preview = PhaseOnePreview | PhaseTwoPreview
 
@@ -80,10 +118,12 @@ export type AppCallbacks = {
 	onModal: (OverlayId?) -> (),
 	onNotify: (string, string, Tone) -> (),
 	onSettings: (SettingsPatch) -> (),
+	onProfileRetry: (() -> ())?,
 }
 export type ModalCallbacks = {
 	close: () -> (),
 	settings: (SettingsPatch) -> (),
+	retry: (() -> ())?,
 }
 
 return table.freeze({})

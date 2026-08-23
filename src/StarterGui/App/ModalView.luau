@@ -30,6 +30,10 @@ local function titleKey(modal: OverlayId): string
 		RESULTS = "overlay.results.title",
 		NEXT_ROUND_WAIT = "overlay.nextRound.title",
 		RESPAWN = "overlay.respawn.title",
+		AFK_WARNING = "overlay.afk.title",
+		FULL_BAG_OFFER = "overlay.bag.title",
+		CRAFT_PROGRESS = "overlay.craft.title",
+		SHOP = "overlay.shop.title",
 	}
 	return keys[modal] or "copy.unavailable"
 end
@@ -41,6 +45,10 @@ local function modalGeometry(report: Report, modal: OverlayId): Rect
 	local preferredHeight = if modal == "INVENTORY_RECIPE"
 		then if compact then 340 else 520
 		elseif modal == "SETTINGS" then if compact then 340 else 420
+		elseif modal == "SHOP" then if compact then 300 else 360
+		elseif modal == "FULL_BAG_OFFER" or modal == "CRAFT_PROGRESS" then if compact
+			then 280
+			else 320
 		else if compact then 280 else 300
 	local height = math.min(preferredHeight, available.height)
 	return {
@@ -459,6 +467,152 @@ local function renderSettings(
 	end
 end
 
+local function renderWorkflow(
+	surface: Frame,
+	geometry: Rect,
+	modal: OverlayId,
+	preview: Preview,
+	t: Translate,
+	track: Track,
+	showTooltip: Tooltip,
+	callbacks: Callbacks,
+	compact: boolean
+)
+	local bodyKey = if modal == "PROFILE_STATUS"
+		then if preview.participation == "PROFILE_UNAVAILABLE"
+			then "overlay.profile.retry"
+			else "overlay.profile.loading"
+		elseif modal == "RESULTS" then "overlay.results.body"
+		elseif modal == "NEXT_ROUND_WAIT" then "overlay.nextRound.body"
+		elseif modal == "RESPAWN" then "overlay.respawn.body"
+		elseif modal == "AFK_WARNING" then "overlay.afk.body"
+		elseif modal == "FULL_BAG_OFFER" then "overlay.bag.body"
+		elseif modal == "CRAFT_PROGRESS" then "overlay.craft.body"
+		else "overlay.shop.body"
+	Primitives.label(
+		surface,
+		`modal.{string.lower(modal)}.body`,
+		t(bodyKey),
+		{ x = 20, y = 62, width = geometry.width - 40, height = if compact then 52 else 68 },
+		Tokens.Typography.body,
+		Tokens.Colors.textMuted,
+		Tokens.Z.modal + 2,
+		nil,
+		true
+	)
+
+	local statusKey = if modal == "PROFILE_STATUS"
+		then if preview.participation == "PROFILE_UNAVAILABLE"
+			then "status.retry"
+			else "status.loading"
+		elseif modal == "RESULTS" then "result.confirmed"
+		elseif modal == "RESPAWN" then "status.respawn"
+		elseif modal == "AFK_WARNING" then "status.afk"
+		elseif modal == "CRAFT_PROGRESS" then "status.contested"
+		elseif modal == "SHOP" then "status.available"
+		else "status.waiting"
+	Primitives.label(
+		surface,
+		`modal.{string.lower(modal)}.status`,
+		t(statusKey),
+		{ x = 20, y = if compact then 122 else 138, width = geometry.width - 40, height = 24 },
+		Tokens.Typography.label,
+		if modal == "PROFILE_STATUS" or modal == "RESPAWN"
+			then Tokens.Colors.warning
+			else Tokens.Colors.accent,
+		Tokens.Z.modal + 2,
+		nil,
+		false
+	)
+
+	if modal == "PROFILE_STATUS" and preview.participation == "PROFILE_UNAVAILABLE" then
+		local retry = callbacks.retry
+		if retry ~= nil then
+			Primitives.button(
+				surface,
+				"modal.profile.retry",
+				{ x = 20, y = if compact then 162 else 178, width = 140, height = 48 },
+				t("control.retry"),
+				t("tooltip.retry"),
+				"context",
+				"warning",
+				true,
+				Tokens.Z.modal + 2,
+				track,
+				showTooltip,
+				retry
+			)
+		end
+	elseif modal == "RESULTS" then
+		Primitives.label(
+			surface,
+			"modal.results.score",
+			`{t("hud.score")}: {math.max(0, math.floor(preview.score))}`,
+			{ x = 20, y = if compact then 162 else 178, width = geometry.width - 40, height = 28 },
+			Tokens.Typography.title,
+			Tokens.Colors.text,
+			Tokens.Z.modal + 2,
+			nil,
+			false
+		)
+	elseif modal == "CRAFT_PROGRESS" then
+		local progress = math.clamp(preview.craftProgress or 0.5, 0, 1)
+		Primitives.frame(
+			surface,
+			"modal.craft.track",
+			{ x = 20, y = if compact then 162 else 178, width = geometry.width - 40, height = 8 },
+			Tokens.Colors.border,
+			0.2,
+			Tokens.Z.modal + 2,
+			2
+		)
+		Primitives.frame(surface, "modal.craft.progress", {
+			x = 20,
+			y = if compact then 162 else 178,
+			width = (geometry.width - 40) * progress,
+			height = 8,
+		}, Tokens.Colors.accent, 0, Tokens.Z.modal + 3, 2)
+		Primitives.button(
+			surface,
+			"modal.craft.cancel",
+			{ x = 20, y = if compact then 190 else 210, width = 120, height = 48 },
+			t("control.cancel"),
+			t("tooltip.cancel"),
+			"close",
+			"warning",
+			true,
+			Tokens.Z.modal + 2,
+			track,
+			showTooltip,
+			callbacks.close
+		)
+	elseif modal == "FULL_BAG_OFFER" then
+		Primitives.label(
+			surface,
+			"modal.bag.expiry",
+			t("overlay.bag.expiry"),
+			{ x = 20, y = if compact then 162 else 178, width = geometry.width - 40, height = 24 },
+			Tokens.Typography.caption,
+			Tokens.Colors.warning,
+			Tokens.Z.modal + 2,
+			nil,
+			false
+		)
+	elseif modal == "SHOP" then
+		Primitives.label(
+			surface,
+			"modal.shop.disabled",
+			t("status.phaseLocked"),
+			{ x = 20, y = if compact then 162 else 178, width = geometry.width - 40, height = 24 },
+			Tokens.Typography.caption,
+			Tokens.Colors.textMuted,
+			Tokens.Z.modal + 2,
+			nil,
+			false
+		)
+	end
+end
+
 local function render(
 	parent: Frame,
 	report: Report,
@@ -540,17 +694,7 @@ local function render(
 	elseif modal == "SETTINGS" then
 		renderSettings(surface, geometry, settings, t, track, showTooltip, callbacks.settings)
 	else
-		Primitives.label(
-			surface,
-			"modal.generic.body",
-			t("status.ready"),
-			{ x = 20, y = 72, width = geometry.width - 40, height = 60 },
-			Tokens.Typography.body,
-			Tokens.Colors.textMuted,
-			Tokens.Z.modal + 2,
-			nil,
-			true
-		)
+		renderWorkflow(surface, geometry, modal, preview, t, track, showTooltip, callbacks, compact)
 	end
 end
 

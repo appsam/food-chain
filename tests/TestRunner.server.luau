@@ -165,6 +165,7 @@ local suiteModules = {
 	{ name = "profile-store", parent = "Server", module = "ProfileStoreSuite" },
 	{ name = "world", parent = "Integration", module = "WorldSuite" },
 	{ name = "ui", parent = "Integration", module = "UiSuite" },
+	{ name = "topology", parent = "Integration", module = "TopologySuite" },
 	{ name = "input", parent = "Input", module = "InputSuite" },
 	{ name = "round", parent = "Round", module = "RoundSuite" },
 	{ name = "spawn", parent = "Spawn", module = "SpawnSuite" },

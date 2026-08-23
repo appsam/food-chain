@@ -1,6 +1,7 @@
 --!strict
 
 local Types = require(script.Parent.AppTypes)
+local Topology = require(script.Parent.Topology)
 
 type OverlayId = Types.OverlayId
 
@@ -18,6 +19,8 @@ local Priority: { [OverlayId]: number } = table.freeze({
 	SHOP = 40,
 })
 
+local ModalOverlays = Topology.ModalOverlays
+
 local NonModal = table.freeze({
 	PHASE_HUD = true,
 })
@@ -26,7 +29,12 @@ local ClosesLower: { [OverlayId]: boolean } = table.freeze({
 	PROFILE_STATUS = true,
 	RESULTS = true,
 	NEXT_ROUND_WAIT = true,
+	ACTIVE_REPLACE = true,
 })
+
+local function blocksMatchShopPurchase(modal: OverlayId?): boolean
+	return modal == "PROFILE_STATUS"
+end
 
 local function resolve(overlays: { OverlayId }): OverlayId?
 	local selected: OverlayId? = nil
@@ -43,8 +51,10 @@ end
 
 return table.freeze({
 	Priority = Priority,
+	ModalOverlays = ModalOverlays,
 	NonModal = NonModal,
 	ClosesLower = ClosesLower,
+	blocksMatchShopPurchase = blocksMatchShopPurchase,
 	ToastSeconds = 2,
 	resolve = resolve,
 })
