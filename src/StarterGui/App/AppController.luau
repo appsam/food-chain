@@ -38,6 +38,7 @@ export type MountOptions = {
 	safeInsets: Insets,
 	preview: Preview,
 	localizationOverrides: LocalizationOverrides?,
+	onPurchasePrompt: ((string) -> ())?,
 }
 type Toast = { id: string, key: string, tone: Tone, remaining: number, sequence: number }
 export type DebugSnapshot = {
@@ -881,6 +882,7 @@ local function mount(options: MountOptions): MountHandle
 			onProfileRetry = function()
 				notify("profile-retry", "toast.error.generic", "warning")
 			end,
+			onPurchasePrompt = options.onPurchasePrompt,
 		}
 	)
 	state.view = view

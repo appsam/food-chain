@@ -610,8 +610,20 @@ local function renderShop(
 	geometry: Rect,
 	preview: Preview,
 	t: Translate,
-	compact: boolean
+	compact: boolean,
+	track: Track,
+	showTooltip: Tooltip,
+	callbacks: Callbacks
 )
+	local function reasonCopy(reason: string): string
+		local keys = {
+			COMMERCE_SAFETY_UNAVAILABLE = "purchase.reason.safetyUnavailable",
+			COMMERCE_HEADROOM_LOW = "purchase.reason.headroomLow",
+			GADGET_COOLDOWN_ACTIVE = "purchase.reason.cooldownActive",
+			PROMPT_TRANSPORT_UNAVAILABLE = "purchase.reason.promptUnavailable",
+		}
+		return t(keys[reason] or "purchase.reason.promptUnavailable")
+	end
 	local rows = PurchasePresentation.resolve(ExternalIds.Products, preview.purchase)
 	if #rows == 0 then
 		Primitives.label(
@@ -688,19 +700,32 @@ local function renderShop(
 			Enum.TextXAlignment.Right,
 			true
 		)
-		local action = Primitives.label(
+		local prompt = callbacks.purchasePrompt
+		local enabled = row.action.enabled and prompt ~= nil
+		local reason = if enabled
+			then row.action.reason
+			else if row.action.enabled
+				then "PROMPT_TRANSPORT_UNAVAILABLE"
+				else row.action.reason
+		local action = Primitives.button(
 			card,
 			row.actionId,
-			if row.action.enabled then `{row.price} R$` else row.action.reason,
-			{ x = geometry.width * 0.75, y = 4, width = geometry.width * 0.19 - 20, height = 42 },
-			Tokens.Typography.caption,
-			if row.action.enabled then Tokens.Colors.accent else Tokens.Colors.textMuted,
+			{ x = geometry.width - 130, y = 4, width = 120, height = 48 },
+			if enabled then `{t("purchase.buy")} {row.price} R$` else reasonCopy(reason),
+			reasonCopy(reason),
+			"context",
+			if enabled then "accent" else "disabled",
+			enabled,
 			Tokens.Z.modal + 3,
-			Enum.TextXAlignment.Right,
-			true
+			track,
+			showTooltip,
+			function()
+				if prompt ~= nil then
+					prompt(row.productId)
+				end
+			end
 		)
-		action:SetAttribute("ControlState", if row.action.enabled then "enabled" else "disabled")
-		action:SetAttribute("ActionReason", row.action.reason)
+		action:SetAttribute("ActionReason", reason)
 	end
 end
 
@@ -785,7 +810,7 @@ local function render(
 	elseif modal == "SETTINGS" then
 		renderSettings(surface, geometry, settings, t, track, showTooltip, callbacks.settings)
 	elseif modal == "SHOP" then
-		renderShop(surface, geometry, preview, t, compact)
+		renderShop(surface, geometry, preview, t, compact, track, showTooltip, callbacks)
 	else
 		renderWorkflow(surface, geometry, modal, preview, t, track, showTooltip, callbacks, compact)
 	end

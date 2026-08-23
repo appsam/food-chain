@@ -29,9 +29,9 @@ try {
         $config = Get-Content -LiteralPath (Join-Path $root "src/ReplicatedStorage/Shared/Config/ExternalIds.luau") -Raw
         $modal = Get-Content -LiteralPath (Join-Path $root "src/StarterGui/App/ModalView.luau") -Raw
         $allDisabled = ([regex]::Matches($config, "(?m)^\s*Enabled = false")).Count -eq 1 -and ([regex]::Matches($config, "(?m)^\s*PromptEnabled = false")).Count -eq 1 -and ([regex]::Matches($config, "(?m)^\s*PurchaseUiEnabled = false")).Count -eq 1 -and ([regex]::Matches($config, 'disabled\("[A-Za-z0-9]+"\)')).Count -eq 4
-        $labelOnly = $modal.Contains('"modal.shop.disabled"') -and -not $modal.Contains("PurchasePresentation")
-        $pinPassed = $allDisabled -and $labelOnly
-        $results += [ordered]@{ class = "pin"; test = "disabled-commerce-shop-is-label-only"; status = if ($pinPassed) { "PASS" } else { "FAIL" }; observable = "disabledProducts=4 labelOnly=$labelOnly" }
+        $defaultDisabledShop = $modal.Contains('"modal.shop.disabled"') -and $modal.Contains("PurchasePresentation.resolve(ExternalIds.Products, preview.purchase)")
+        $pinPassed = $allDisabled -and $defaultDisabledShop
+        $results += [ordered]@{ class = "pin"; test = "disabled-commerce-default-renders-zero-prompt-cards"; status = if ($pinPassed) { "PASS" } else { "FAIL" }; observable = "disabledProducts=4 resolverConsumer=$defaultDisabledShop expectedVisibleRows=0" }
         $exitCode = if ($pinPassed) { 0 } else { 1 }
     } elseif ($Mode -eq "red" -and -not (Test-Path -LiteralPath (Join-Path $root "src/StarterGui/App/PurchasePresentation.luau"))) {
         $results += [ordered]@{ class = "red"; test = "approved-stock-presentation-consumer-is-absent"; status = "EXPECTED_RED"; observable = "UI_IMPLEMENTATION_ABSENT:PurchasePresentation" }

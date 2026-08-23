@@ -128,11 +128,13 @@ export type AppCallbacks = {
 	onNotify: (string, string, Tone) -> (),
 	onSettings: (SettingsPatch) -> (),
 	onProfileRetry: (() -> ())?,
+	onPurchasePrompt: ((string) -> ())?,
 }
 export type ModalCallbacks = {
 	close: () -> (),
 	settings: (SettingsPatch) -> (),
 	retry: (() -> ())?,
+	purchasePrompt: ((string) -> ())?,
 }
 
 return table.freeze({})

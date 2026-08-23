@@ -197,6 +197,7 @@ local function build(
 			end,
 			settings = callbacks.onSettings,
 			retry = callbacks.onProfileRetry,
+			purchasePrompt = callbacks.onPurchasePrompt,
 		})
 		applySettings(nextSettings)
 	end
