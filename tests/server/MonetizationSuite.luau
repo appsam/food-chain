@@ -223,6 +223,7 @@ local tests = {
 			})
 			expect(data:load(1804).ok, "load")
 			local service = MonetizationService.new({ dataService = data })
+			local beforeMalformed = data:readProfile(1804) :: DataService.Profile
 			equal(
 				service:processReceipt({ ProductId = 1001, PlayerId = 1804, GrantHash = "x" }).reason,
 				"PURCHASE_ID_MISSING",
@@ -243,6 +244,45 @@ local tests = {
 				"GRANT_HASH_INVALID",
 				"bad hash"
 			)
+			equal(
+				service:processReceipt({
+					PurchaseId = 18,
+					ProductId = 1001,
+					PlayerId = 1804,
+					GrantHash = "SealCharm:1:fixture-v1",
+				}).reason,
+				"PURCHASE_ID_INVALID",
+				"invalid purchase"
+			)
+			equal(
+				service:processReceipt({
+					PurchaseId = "invalid-product",
+					ProductId = "1001",
+					PlayerId = 1804,
+					GrantHash = "SealCharm:1:fixture-v1",
+				}).reason,
+				"PRODUCT_ID_INVALID",
+				"invalid product"
+			)
+			equal(
+				service:processReceipt({
+					PurchaseId = "missing-hash",
+					ProductId = 1001,
+					PlayerId = 1804,
+				}).reason,
+				"GRANT_HASH_MISSING",
+				"missing hash"
+			)
+			local afterMalformed = data:readProfile(1804) :: DataService.Profile
+			equal(
+				afterMalformed.lastCommittedEconomySeq,
+				beforeMalformed.lastCommittedEconomySeq,
+				"malformed seq"
+			)
+			equal(next(afterMalformed.processedReceiptIds), nil, "malformed ledger")
+			for gadgetId, amount in pairs(beforeMalformed.namedStock) do
+				equal(afterMalformed.namedStock[gadgetId], amount, `malformed stock {gadgetId}`)
+			end
 			backend:setOutage(true)
 			equal(
 				service:processReceipt(receipt("outage", 1001, 1804, "SealCharm:1:fixture-v1")).reason,
@@ -280,12 +320,56 @@ local tests = {
 				"stale config"
 			)
 			return {
-				malformed = 4,
+				malformed = 7,
 				outage = "PERSISTENCE_OUTAGE",
 				safety = "SAFETY_STATE_UNAVAILABLE",
 				cooldown = "GADGET_COOLDOWN_ACTIVE",
 				headroom = "COMMERCE_HEADROOM_LOW",
 				stale = "CONFIG_VERSION_STALE",
+			}
+		end,
+	},
+	{
+		name = "old-receipt-remains-authoritative-after-recent-audit-cap",
+		class = "failure",
+		run = function(_seed: number): unknown
+			local backend = LocalAtomicUpdateBackend.new({ environment = "audit18", now = 210 })
+			backend:seed("FoodChainPlayer_v1_audit18:player:1806", profileRecord(205))
+			local data = DataService.new({
+				backend = backend,
+				environment = "audit18",
+				ownerToken = TOKEN_C,
+			})
+			local loaded = data:load(1806)
+			expect(loaded.ok, "audit load")
+			local profile = loaded.profile :: DataService.Profile
+			local ledgerCount = 0
+			for _ in pairs(profile.processedReceiptIds) do
+				ledgerCount += 1
+			end
+			equal(ledgerCount, 205, "non-evicting ledger")
+			equal(#profile.recentReceiptAudit, 200, "audit cap")
+			local service = MonetizationService.new({ dataService = data })
+			local replay = service:processReceipt(receipt("old-1", 1001, 1806, "old"))
+			equal(replay.decision, "PurchaseGranted", "old exact replay decision")
+			equal(replay.reason, "EXACT_RECEIPT_REPLAY", "old exact replay reason")
+			local beforeConflict = data:readProfile(1806) :: DataService.Profile
+			local conflict =
+				service:processReceipt(receipt("old-2", 1002, 1806, "ThiefGlove:1:fixture-v1"))
+			equal(conflict.reason, "RECEIPT_ID_CONFLICT", "old conflict")
+			local afterConflict = data:readProfile(1806) :: DataService.Profile
+			equal(
+				afterConflict.lastCommittedEconomySeq,
+				beforeConflict.lastCommittedEconomySeq,
+				"old conflict seq"
+			)
+			equal(afterConflict.processedReceiptIds["old-2"].productId, "1001", "old record kept")
+			equal(#afterConflict.recentReceiptAudit, 200, "audit still capped")
+			return {
+				ledger = ledgerCount,
+				audit = #afterConflict.recentReceiptAudit,
+				replay = replay.reason,
+				conflict = conflict.reason,
 			}
 		end,
 	},
