@@ -76,6 +76,7 @@ end
 local function withRenderedRows(
 	rows: { unknown },
 	prompt: (string) -> (),
+	translate: (string) -> string,
 	verify: (Frame) -> unknown
 ): unknown
 	local surface = Instance.new("Frame")
@@ -85,9 +86,7 @@ local function withRenderedRows(
 			surface,
 			{ x = 0, y = 0, width = 640, height = 400 },
 			rows,
-			function(key: string): string
-				return key
-			end,
+			translate,
 			false,
 			function(connection: RBXScriptConnection)
 				table.insert(connections, connection)
@@ -109,6 +108,29 @@ local function withRenderedRows(
 		error(result)
 	end
 	return result
+end
+
+local function horizontalOffset(axis: unknown): number
+	if type(axis) == "number" then
+		return axis
+	end
+	return (axis :: UDim).Offset
+end
+
+local function expectCaptionContained(card: Frame, button: TextButton, locale: string)
+	local left = horizontalOffset(button.Position.X)
+	local width = horizontalOffset(button.Size.X)
+	local cardWidth = horizontalOffset(card.Size.X)
+	expect(left >= 0, `action left inset {locale}`)
+	expect(left + width <= cardWidth, `action card containment {locale}`)
+	local caption = button:FindFirstChild(`{button.Name}.label`)
+	expect(caption ~= nil and caption:IsA("TextLabel"), `action caption {locale}`)
+	local label = caption :: TextLabel
+	local captionLeft = horizontalOffset(label.Position.X)
+	local captionWidth = horizontalOffset(label.Size.X)
+	expect(captionLeft >= 0, `caption left inset {locale}`)
+	expect(captionLeft + captionWidth <= width, `caption containment {locale}`)
+	expect(label.Text ~= "", `caption copy {locale}`)
 end
 
 local tests = {
@@ -280,7 +302,9 @@ local tests = {
 				productId: string,
 				action: { enabled: boolean, reason: string },
 			}
-			withRenderedRows({ approvedRow }, prompt, function(surface: Frame): unknown
+			withRenderedRows({ approvedRow }, prompt, function(key: string): string
+				return key
+			end, function(surface: Frame): unknown
 				local card = surface:FindFirstChild(approvedRow.id)
 				expect(card ~= nil and card:IsA("Frame"), "approved purchase card")
 				equal(card:GetAttribute("ActionEnabled"), true, "approved card action enabled")
@@ -296,6 +320,19 @@ local tests = {
 			end)
 			equal(#promptCalls, 1, "approved prompt call count")
 			equal(promptCalls[1], "SealCharmStock1", "approved prompt product id")
+			for _, localized in ipairs({
+				{ locale = "en", buy = "Buy" },
+				{ locale = "ko", buy = "구매" },
+			}) do
+				withRenderedRows({ approvedRow }, prompt, function(key: string): string
+					return if key == "purchase.buy" then localized.buy else key
+				end, function(surface: Frame): unknown
+					local card = surface:FindFirstChild(approvedRow.id) :: Frame
+					local button = card:FindFirstChild(approvedRow.actionId) :: TextButton
+					expectCaptionContained(card, button, localized.locale)
+					return nil
+				end)
+			end
 
 			local disabledReasons = {
 				"COMMERCE_SAFETY_UNAVAILABLE",
@@ -315,7 +352,9 @@ local tests = {
 				equal(row.action.enabled, false, `disabled row {expectedReason}`)
 				equal(row.action.reason, expectedReason, `disabled row reason {expectedReason}`)
 				local before = #promptCalls
-				withRenderedRows({ row }, prompt, function(surface: Frame): unknown
+				withRenderedRows({ row }, prompt, function(key: string): string
+					return key
+				end, function(surface: Frame): unknown
 					local card = surface:FindFirstChild(row.id)
 					expect(
 						card ~= nil and card:IsA("Frame"),
@@ -355,6 +394,7 @@ local tests = {
 				promptCalls = #promptCalls,
 				productId = promptCalls[1],
 				disabledReasons = disabledReasons,
+				captionLocales = { "en", "ko" },
 			}
 		end,
 	},

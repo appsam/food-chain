@@ -696,7 +696,7 @@ local function renderPurchaseRows(
 		local action = Primitives.button(
 			card,
 			row.actionId,
-			{ x = geometry.width - 130, y = 4, width = 120, height = 48 },
+			{ x = geometry.width - 170, y = 4, width = 120, height = 48 },
 			if enabled then `{t("purchase.buy")} {row.price} R$` else reasonCopy(reason),
 			reasonCopy(reason),
 			"context",
