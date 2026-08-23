@@ -214,34 +214,26 @@ local function build(
 	local canOpenInventory = not profileBlocked and preview.participation ~= "NEXT_ROUND_WAIT"
 	local gadgetStock = preview.gadgetStock or 0
 	local utilityCooldown = preview.utilityCooldown or "status.phaseLocked"
+	local gadgetCopyRect = report.regions.gadgetCopy
 	Primitives.label(
 		parent,
 		"hud.workflow.gadget",
 		`{t("hud.gadget")}: {t(preview.gadgetKey or "gadget.seal")} · {gadgetStock} · {t(
 			preview.gadgetCooldown or "status.cooldownReady"
 		)}`,
-		{
-			x = report.controls.context.x,
-			y = report.controls.context.y - 34,
-			width = report.controls.context.width * 2 + 8,
-			height = 30,
-		},
+		gadgetCopyRect,
 		Tokens.Typography.caption,
 		Tokens.Colors.textMuted,
 		Tokens.Z.hud,
 		nil,
 		true
 	)
+	local utilityCopyRect = report.regions.utilityCopy
 	Primitives.label(
 		parent,
 		"hud.workflow.utility",
 		`{t("hud.utility")}: {t(preview.utilityKey or "utility.free")} · {t(utilityCooldown)}`,
-		{
-			x = report.controls.activeOne.x,
-			y = report.controls.activeOne.y - 34,
-			width = report.controls.activeOne.width * 2 + 8,
-			height = 30,
-		},
+		utilityCopyRect,
 		Tokens.Typography.caption,
 		Tokens.Colors.textMuted,
 		Tokens.Z.hud,
@@ -249,12 +241,11 @@ local function build(
 		true
 	)
 
-	local ingredientLabelY = report.controls.raw1.y - 20
 	local ingredientLabel = Primitives.label(
 		parent,
 		"hud.ingredients.label",
 		t("hud.ingredients"),
-		{ x = report.controls.raw1.x, y = ingredientLabelY, width = 300, height = 18 },
+		report.regions.ingredientLabel,
 		Tokens.Typography.caption,
 		Tokens.Colors.text,
 		Tokens.Z.hud,

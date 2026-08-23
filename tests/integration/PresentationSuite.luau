@@ -2,13 +2,50 @@
 
 local CollectionService = game:GetService("CollectionService")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local StarterGui = game:GetService("StarterGui")
 local Workspace = game:GetService("Workspace")
 
 local Config = require(ReplicatedStorage.Shared.Presentation.PresentationConfig)
+local HudView = require(StarterGui.App.HudView)
+local Layout = require(StarterGui.App.Layout)
+local PreviewState = require(StarterGui.App.PreviewState)
+type Rect = { x: number, y: number, width: number, height: number }
 
 local function expect(value: boolean, code: string)
 	if not value then
 		error(code)
+	end
+end
+
+local function right(item: Rect): number
+	return item.x + item.width
+end
+
+local function bottom(item: Rect): number
+	return item.y + item.height
+end
+
+local function contained(item: Rect, container: Rect): boolean
+	return item.x >= container.x
+		and item.y >= container.y
+		and right(item) <= right(container)
+		and bottom(item) <= bottom(container)
+end
+
+local function overlaps(first: Rect, second: Rect): boolean
+	return first.x < right(second)
+		and right(first) > second.x
+		and first.y < bottom(second)
+		and bottom(first) > second.y
+end
+
+local function assertOffsetBounds(instance: Instance, expected: Rect, id: string)
+	expect(instance:IsA("GuiObject"), `HUD_INSTANCE_NOT_GUI:{id}`)
+	if instance:IsA("GuiObject") then
+		expect(instance.Position.X.Offset == expected.x, `HUD_X_MISMATCH:{id}`)
+		expect(instance.Position.Y.Offset == expected.y, `HUD_Y_MISMATCH:{id}`)
+		expect(instance.Size.X.Offset == expected.width, `HUD_WIDTH_MISMATCH:{id}`)
+		expect(instance.Size.Y.Offset == expected.height, `HUD_HEIGHT_MISMATCH:{id}`)
 	end
 end
 
@@ -377,6 +414,101 @@ local tests = {
 				malformedErrorCode = malformedErrorCode,
 				malformedSoundCountDelta = malformedSoundCountDelta,
 			}
+		end,
+	},
+	{
+		name = "iphone-xr-landscape-hud-reflows-within-the-safe-viewport",
+		class = "happy",
+		run = function(_seed: number): unknown
+			local viewport = Vector2.new(801, 392)
+			local safeInsets = { left = 44, top = 0, right = 44, bottom = 0 }
+			local observations = {}
+			for _, scenario in ipairs({
+				{ id = "normal", textScale = 1 },
+				{ id = "reduced-motion", textScale = 1.15 },
+			}) do
+				local report = Layout.validate(viewport, safeInsets, scenario.textScale)
+				expect(report.supported, `IPHONE_XR_UNSUPPORTED:{scenario.id}`)
+				expect(
+					report.ok,
+					`IPHONE_XR_LAYOUT_INVALID:{scenario.id}:{table.concat(report.issues, "|")}`
+				)
+
+				for name, control in pairs(report.controls) do
+					expect(
+						contained(control, report.safeRect),
+						`IPHONE_XR_CONTROL_OUTSIDE_SAFE_AREA:{scenario.id}:{name}`
+					)
+					for otherName, otherControl in pairs(report.controls) do
+						if name < otherName then
+							expect(
+								not overlaps(control, otherControl),
+								`IPHONE_XR_CONTROL_OVERLAP:{scenario.id}:{name}:{otherName}`
+							)
+						end
+					end
+				end
+
+				for name, region in pairs(report.regions) do
+					expect(
+						contained(region, report.safeRect),
+						`IPHONE_XR_REGION_OUTSIDE_SAFE_AREA:{scenario.id}:{name}`
+					)
+				end
+				for _, copyRegion in ipairs({
+					report.regions.ingredientLabel,
+					report.regions.gadgetCopy,
+					report.regions.utilityCopy,
+				}) do
+					for controlName, control in pairs(report.controls) do
+						expect(
+							not overlaps(copyRegion, control),
+							`IPHONE_XR_COPY_OVERLAPS_CONTROL:{scenario.id}:{controlName}`
+						)
+					end
+					expect(
+						not overlaps(copyRegion, report.regions.notification),
+						`IPHONE_XR_COPY_OVERLAPS_WARNING:{scenario.id}`
+					)
+				end
+				expect(
+					contained(report.regions.modal, report.safeRect),
+					`IPHONE_XR_MODAL_OUTSIDE_SAFE_AREA:{scenario.id}`
+				)
+
+				local screen = Instance.new("ScreenGui")
+				local connections: { RBXScriptConnection } = {}
+				HudView.build(screen, report, PreviewState.phaseTwo(), function(key: string): string
+					return key
+				end, function(connection: RBXScriptConnection)
+					table.insert(connections, connection)
+				end, function(_visible: boolean, _copy: string, _bounds: Rect) end, {
+					onModal = function(_modal: string) end,
+					onNotify = function(_id: string, _key: string, _tone: string) end,
+				})
+				for id, expected in pairs({
+					["hud.ingredients.label"] = report.regions.ingredientLabel,
+					["hud.workflow.gadget"] = report.regions.gadgetCopy,
+					["hud.workflow.utility"] = report.regions.utilityCopy,
+				}) do
+					local instance = screen:FindFirstChild(id, true)
+					expect(instance ~= nil, `IPHONE_XR_HUD_LABEL_MISSING:{scenario.id}:{id}`)
+					if instance ~= nil then
+						assertOffsetBounds(instance, expected, id)
+					end
+				end
+				for _, connection in connections do
+					connection:Disconnect()
+				end
+				screen:Destroy()
+				table.insert(observations, {
+					id = scenario.id,
+					mode = report.mode,
+					fingerprint = report.fingerprint,
+					safeRect = report.safeRect,
+				})
+			end
+			return observations
 		end,
 	},
 }

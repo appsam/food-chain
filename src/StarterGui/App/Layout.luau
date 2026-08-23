@@ -171,6 +171,15 @@ local function validate(viewport: Vector2, insets: Insets, requestedTextScale: n
 	local safeBottom = bottom(safeRect)
 	local systemReserve = if compact then 96 else 112
 	local utilityRight = safeRight - systemReserve
+	local ingredientRailWidth = 6 * Tokens.Controls.touch + 5 * 6
+	local actionTotal = Tokens.Controls.attack
+		+ Tokens.Controls.interact
+		+ 4 * Tokens.Controls.action
+		+ 5 * gap
+	local actionStacked = compact
+		and safeRect.width < ingredientRailWidth + gap + Tokens.Controls.touch + actionTotal
+	local copyHeight = if compact then 42 else 30
+	local copyWidth = if actionStacked then 192 else Tokens.Controls.action * 2 + gap
 
 	local controls: { [string]: Rect } = {}
 	controls.settings = rect(
@@ -202,34 +211,75 @@ local function validate(viewport: Vector2, insets: Insets, requestedTextScale: n
 		)
 	end
 
-	local actionTotal = Tokens.Controls.attack
-		+ Tokens.Controls.interact
-		+ 4 * Tokens.Controls.action
-		+ 5 * gap
-	local actionX = safeRight - actionTotal
-	controls.interact = rect(
-		actionX,
-		safeBottom - Tokens.Controls.interact,
-		Tokens.Controls.interact,
-		Tokens.Controls.interact
-	)
-	actionX += Tokens.Controls.interact + gap
-	local actionNames = { "context", "activeTwo", "activeOne", "dash" }
-	for _, name in ipairs(actionNames) do
-		controls[name] = rect(
-			actionX,
+	if actionStacked then
+		local bottomRowWidth = Tokens.Controls.interact + 2 * Tokens.Controls.action + 2 * gap
+		local topRowWidth = Tokens.Controls.attack + 2 * Tokens.Controls.action + 2 * gap
+		local bottomActionX = safeRight - bottomRowWidth
+		controls.interact = rect(
+			bottomActionX,
+			safeBottom - Tokens.Controls.interact,
+			Tokens.Controls.interact,
+			Tokens.Controls.interact
+		)
+		controls.context = rect(
+			bottomActionX + Tokens.Controls.interact + gap,
 			safeBottom - Tokens.Controls.action,
 			Tokens.Controls.action,
 			Tokens.Controls.action
 		)
-		actionX += Tokens.Controls.action + gap
+		controls.activeTwo = rect(
+			controls.context.x + Tokens.Controls.action + gap,
+			safeBottom - Tokens.Controls.action,
+			Tokens.Controls.action,
+			Tokens.Controls.action
+		)
+
+		local topActionBottom = controls.context.y - copyHeight - gap - gap
+		local topActionX = safeRight - topRowWidth
+		controls.activeOne = rect(
+			topActionX,
+			topActionBottom - Tokens.Controls.action,
+			Tokens.Controls.action,
+			Tokens.Controls.action
+		)
+		controls.dash = rect(
+			controls.activeOne.x + Tokens.Controls.action + gap,
+			controls.activeOne.y,
+			Tokens.Controls.action,
+			Tokens.Controls.action
+		)
+		controls.attack = rect(
+			controls.dash.x + Tokens.Controls.action + gap,
+			topActionBottom - Tokens.Controls.attack,
+			Tokens.Controls.attack,
+			Tokens.Controls.attack
+		)
+	else
+		local actionX = safeRight - actionTotal
+		controls.interact = rect(
+			actionX,
+			safeBottom - Tokens.Controls.interact,
+			Tokens.Controls.interact,
+			Tokens.Controls.interact
+		)
+		actionX += Tokens.Controls.interact + gap
+		local actionNames = { "context", "activeTwo", "activeOne", "dash" }
+		for _, name in ipairs(actionNames) do
+			controls[name] = rect(
+				actionX,
+				safeBottom - Tokens.Controls.action,
+				Tokens.Controls.action,
+				Tokens.Controls.action
+			)
+			actionX += Tokens.Controls.action + gap
+		end
+		controls.attack = rect(
+			actionX,
+			safeBottom - Tokens.Controls.attack,
+			Tokens.Controls.attack,
+			Tokens.Controls.attack
+		)
 	end
-	controls.attack = rect(
-		actionX,
-		safeBottom - Tokens.Controls.attack,
-		Tokens.Controls.attack,
-		Tokens.Controls.attack
-	)
 
 	local scoreX = controls.settings.x - gap - scoreWidth
 	local regions: { [string]: Rect } = {
@@ -244,13 +294,34 @@ local function validate(viewport: Vector2, insets: Insets, requestedTextScale: n
 		ingredientRail = rect(
 			safeRect.x,
 			safeBottom - Tokens.Controls.touch,
-			6 * Tokens.Controls.touch + 5 * 6,
+			ingredientRailWidth,
 			Tokens.Controls.touch
+		),
+		ingredientLabel = rect(controls.raw1.x, controls.raw1.y - 20, 300, 18),
+		gadgetCopy = rect(
+			if actionStacked then safeRight - copyWidth else controls.context.x,
+			controls.context.y - copyHeight - gap,
+			copyWidth,
+			copyHeight
+		),
+		utilityCopy = rect(
+			controls.activeOne.x,
+			(
+				if actionStacked
+					then math.min(controls.activeOne.y, controls.attack.y)
+					else controls.activeOne.y
+			)
+				- copyHeight
+				- gap,
+			copyWidth,
+			copyHeight
 		),
 	}
 	local notificationWidth = math.min(if compact then 460 else 520, safeRect.width - 2 * edge)
 	regions.notification = rect(
-		safeRect.x + (safeRect.width - notificationWidth) / 2,
+		if actionStacked
+			then safeRect.x + edge
+			else safeRect.x + (safeRect.width - notificationWidth) / 2,
 		safeRect.y + topHeight + gap,
 		notificationWidth,
 		if compact then 72 else 64
