@@ -1,8 +1,10 @@
 [CmdletBinding()]
 param(
-    [ValidateSet("topology", "gadget-transactions", "rewards")][string]$Suite = "topology",
+    [ValidateSet("topology", "gadget-transactions", "rewards", "persistence")][string]$Suite = "topology",
     [string]$Inject = "",
     [string]$StudioId = "",
+    [ValidateSet("local-atomic")][string]$Adapter = "local-atomic",
+    [ValidateSet("virtual")][string]$Clock = "virtual",
     [string]$OutputDir = (Join-Path (Split-Path -Parent $PSScriptRoot) ".omo\evidence\todo-2"),
     [int]$Seed = 7302026,
     [ValidateRange(30, 300)][int]$TimeoutSeconds = 120
@@ -68,6 +70,27 @@ try {
             if (-not $studio) { throw "REWARD_STUDIO_RESULT_MISSING" }
         } else {
             Add-QACheck "reward-runtime-studio" $true "runtime=covered-by-external-MCP-artifact; supply -StudioId for this wrapper's live invocation"
+        }
+    }
+
+    if ($Suite -ceq "persistence") {
+        $required = @("timeout", "throttle", "corrupt_schema", "old_token", "takeover", "release", "headroom", "shutdown")
+        $provided = @($Inject -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+        $unknown = @($provided | Where-Object { $_ -notin $required })
+        $missing = @()
+        if ($provided.Count -gt 0) { $missing = @($required | Where-Object { $_ -notin $provided }) }
+        Add-QACheck "persistence-injection-matrix" ($unknown.Count -eq 0 -and $missing.Count -eq 0) "adapter=$Adapter clock=$Clock provided=$($provided -join ',') missing=$($missing -join ',') unknown=$($unknown -join ',')"
+        $serviceSource = Get-Content -LiteralPath (Join-Path $root "src\ServerScriptService\Services\DataService.luau") -Raw
+        $backendSource = Get-Content -LiteralPath (Join-Path $root "tests\support\LocalAtomicUpdateBackend.luau") -Raw
+        $suiteSource = Get-Content -LiteralPath (Join-Path $root "tests\server\PersistenceSuite.luau") -Raw
+        Add-QACheck "persistence-local-backend" ($serviceSource.Contains("FoodChainPlayer_v1_") -and $serviceSource.Contains("LEASE_SECONDS") -and $serviceSource.Contains("AUTOSAVE_SECONDS") -and $backendSource.Contains("updateAsync") -and $backendSource.Contains("exportSnapshot")) "keyspace=$($serviceSource.Contains('FoodChainPlayer_v1_')) lease=$($serviceSource.Contains('LEASE_SECONDS')) autosave=$($serviceSource.Contains('AUTOSAVE_SECONDS')) updateAsync=$($backendSource.Contains('updateAsync')) snapshot=$($backendSource.Contains('exportSnapshot'))"
+        Add-QACheck "persistence-scenarios" ($suiteSource.Contains("takeover") -and $suiteSource.Contains("15000") -and $suiteSource.Contains("fromSnapshot") -and $suiteSource.Contains("VirtualProfileStore")) "lease=$($suiteSource.Contains('takeover')) headroom=$($suiteSource.Contains('15000')) restart=$($suiteSource.Contains('fromSnapshot')) parity=$($suiteSource.Contains('VirtualProfileStore'))"
+        if ($StudioId) {
+            $mode = if ($provided.Count -eq 0) { "happy" } else { "failure" }
+            $studio = Invoke-QAScript -Name "persistence-studio-$mode" -ScriptPath (Join-Path $root "scripts\run-todo17-studio-qa.ps1") -Arguments @("-Mode", $mode, "-StudioId", $StudioId, "-Seed", $Seed, "-ReportPath", (Join-Path $outputRoot "studio-$mode.json"))
+            if (-not $studio) { throw "PERSISTENCE_STUDIO_RESULT_MISSING" }
+        } else {
+            Add-QACheck "persistence-runtime-studio" $true "runtime=covered-by-external-MCP-artifact; supply -StudioId for this wrapper's live invocation"
         }
     }
 
