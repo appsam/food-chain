@@ -154,7 +154,7 @@ local function validate(viewport: Vector2, insets: Insets, requestedTextScale: n
 		viewport.X - normalizedInsets.left - normalizedInsets.right,
 		viewport.Y - normalizedInsets.top - normalizedInsets.bottom
 	)
-	if safeRect.width < 700 or safeRect.height < 340 then
+	if safeRect.width < 700 or safeRect.height < 320 then
 		return unsupported(viewport, "SAFE_AREA_TOO_SMALL")
 	end
 
@@ -176,8 +176,18 @@ local function validate(viewport: Vector2, insets: Insets, requestedTextScale: n
 		+ Tokens.Controls.interact
 		+ 4 * Tokens.Controls.action
 		+ 5 * gap
+	local notificationHeight = if compact then 72 else 64
+	local unstackedWorkflowHeight = topHeight
+		+ notificationHeight
+		+ 3 * gap
+		+ 2 * (if compact then 42 else 30)
+		+ Tokens.Controls.attack
+		+ Tokens.Controls.touch
 	local actionStacked = compact
-		and safeRect.width < ingredientRailWidth + gap + Tokens.Controls.touch + actionTotal
+		and (
+			safeRect.width < ingredientRailWidth + gap + Tokens.Controls.touch + actionTotal
+			or safeRect.height < unstackedWorkflowHeight
+		)
 	local copyHeight = if compact then 42 else 30
 	local copyWidth = if actionStacked then 192 else Tokens.Controls.action * 2 + gap
 
@@ -324,7 +334,7 @@ local function validate(viewport: Vector2, insets: Insets, requestedTextScale: n
 			else safeRect.x + (safeRect.width - notificationWidth) / 2,
 		safeRect.y + topHeight + gap,
 		notificationWidth,
-		if compact then 72 else 64
+		notificationHeight
 	)
 	regions.modal = rect(
 		safeRect.x + edge,

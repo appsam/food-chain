@@ -1,6 +1,7 @@
 --!strict
 
 local LocalizationService = game:GetService("LocalizationService")
+local GuiService = game:GetService("GuiService")
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
@@ -23,6 +24,21 @@ local localeId = string.lower(LocalizationService.RobloxLocaleId)
 local locale = if string.sub(localeId, 1, 2) == "ko" then "ko" else "en"
 local preview = PreviewState.phaseTwo(false)
 
+local function safeInsetsFor(
+	viewport: Vector2
+): { left: number, top: number, right: number, bottom: number }
+	if viewport.X >= 1100 and viewport.Y >= 600 then
+		return { left = 0, top = 0, right = 0, bottom = 0 }
+	end
+	local topLeft, bottomRight = GuiService:GetGuiInset()
+	return {
+		left = topLeft.X,
+		top = topLeft.Y,
+		right = bottomRight.X,
+		bottom = bottomRight.Y,
+	}
+end
+
 local function mountForViewport()
 	local activeCamera = workspace.CurrentCamera
 	local viewport = if activeCamera ~= nil
@@ -33,7 +49,7 @@ local function mountForViewport()
 		parent = playerGui,
 		locale = locale,
 		viewport = viewport,
-		safeInsets = { left = 0, top = 0, right = 0, bottom = 0 },
+		safeInsets = safeInsetsFor(viewport),
 		preview = preview,
 	})
 end

@@ -6,6 +6,7 @@ local StarterGui = game:GetService("StarterGui")
 local Workspace = game:GetService("Workspace")
 
 local Config = require(ReplicatedStorage.Shared.Presentation.PresentationConfig)
+local AppController = require(StarterGui.App.AppController)
 local HudView = require(StarterGui.App.HudView)
 local Layout = require(StarterGui.App.Layout)
 local PreviewState = require(StarterGui.App.PreviewState)
@@ -509,6 +510,69 @@ local tests = {
 				})
 			end
 			return observations
+		end,
+	},
+	{
+		name = "iphone-xr-runtime-gui-inset-keeps-the-bottom-hud-visible",
+		class = "happy",
+		run = function(_seed: number): unknown
+			local viewport = Vector2.new(896, 394)
+			local guiInsets = { left = 0, top = 58, right = 0, bottom = 0 }
+			local report = Layout.validate(viewport, guiInsets, 1)
+			expect(report.supported, `IPHONE_XR_GUI_INSET_UNSUPPORTED:{report.reason or "unknown"}`)
+			expect(report.ok, `IPHONE_XR_GUI_INSET_INVALID:{table.concat(report.issues, "|")}`)
+			expect(report.safeRect.y == guiInsets.top, "IPHONE_XR_GUI_INSET_NOT_APPLIED")
+			expect(report.mode == "compact-landscape", "IPHONE_XR_GUI_INSET_MODE_REGRESSION")
+			for name, control in pairs(report.controls) do
+				expect(
+					contained(control, report.safeRect),
+					`IPHONE_XR_RUNTIME_CONTROL_OUTSIDE_SAFE_AREA:{name}`
+				)
+			end
+			for _, copyRegion in ipairs({
+				report.regions.ingredientLabel,
+				report.regions.gadgetCopy,
+				report.regions.utilityCopy,
+			}) do
+				for controlName, control in pairs(report.controls) do
+					expect(
+						not overlaps(copyRegion, control),
+						`IPHONE_XR_RUNTIME_COPY_OVERLAPS_CONTROL:{controlName}`
+					)
+				end
+			end
+
+			local parent = Instance.new("Folder")
+			local mountedOk, mountedOrError = pcall(function()
+				local handle = AppController.mount({
+					parent = parent,
+					locale = "en",
+					viewport = viewport,
+					safeInsets = guiInsets,
+					preview = PreviewState.phaseTwo(),
+				})
+				expect(handle.root.IgnoreGuiInset, "IPHONE_XR_RUNTIME_GUI_INSET_NOT_MANUAL")
+				expect(
+					handle.root.ScreenInsets == Enum.ScreenInsets.None,
+					"IPHONE_XR_RUNTIME_SCREEN_INSETS_NOT_DISABLED"
+				)
+				assertOffsetBounds(
+					handle.root:FindFirstChild("hud.ingredients.label", true)
+						or error("IPHONE_XR_RUNTIME_INGREDIENTS_LABEL_MISSING"),
+					report.regions.ingredientLabel,
+					"hud.ingredients.label"
+				)
+			end)
+			AppController.unmount()
+			parent:Destroy()
+			if not mountedOk then
+				error(mountedOrError)
+			end
+			return {
+				safeRect = report.safeRect,
+				mode = report.mode,
+				fingerprint = report.fingerprint,
+			}
 		end,
 	},
 }
