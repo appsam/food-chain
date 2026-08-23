@@ -23,6 +23,29 @@ local function root(): Instance
 	return value
 end
 
+local function presentationController(): ModuleScript
+	local StarterPlayer = game:GetService("StarterPlayer")
+	local starterPlayerScripts = StarterPlayer:FindFirstChild("StarterPlayerScripts")
+		or error("PRESENTATION_STARTER_PLAYER_SCRIPTS_MISSING")
+	local controllers = starterPlayerScripts:FindFirstChild("Controllers")
+		or error("PRESENTATION_CONTROLLERS_MISSING")
+	local module = controllers:FindFirstChild("PresentationController")
+	if module == nil or not module:IsA("ModuleScript") then
+		error("PRESENTATION_CONTROLLER_MISSING")
+	end
+	return module
+end
+
+local function soundCount(origin: Instance): number
+	local count = 0
+	for _, child in ipairs(origin:GetChildren()) do
+		if child:IsA("Sound") then
+			count += 1
+		end
+	end
+	return count
+end
+
 local tests = {
 	{
 		name = "original-primitive-sector-identities-and-silhouettes-are-readable",
@@ -312,6 +335,48 @@ local tests = {
 			expect(unknown == nil, "UNKNOWN_VISUAL_TOKEN_ACCEPTED")
 			expect(Config.Quality.MobileLow.mandatoryWarnings == before, "QUALITY_STATE_MUTATED")
 			return { rejected = "UnknownVisualToken", mandatoryWarnings = before }
+		end,
+	},
+	{
+		name = "unknown-audio-cue-is-rejected-without-sound-side-effect",
+		class = "failure",
+		run = function(_seed: number): unknown
+			local controller = require(presentationController())
+			local origin = Instance.new("Part")
+			origin.Name = "PresentationAudioGuardProbe"
+			origin.Parent = Workspace
+			local function probe(cueName: string): (boolean, unknown, unknown, number)
+				local before = soundCount(origin)
+				local ok, returned, errorCode = pcall(function()
+					return controller.playSpatialFeedback(cueName, origin)
+				end)
+				local after = soundCount(origin)
+				return ok, returned, errorCode, after - before
+			end
+			local ok, returned, errorCode, soundCountDelta = probe("UnknownCue")
+			local malformedCue = (nil :: unknown) :: string
+			local malformedOk, malformedReturned, malformedErrorCode, malformedSoundCountDelta =
+				probe(malformedCue)
+			origin:Destroy()
+			expect(ok, `UNKNOWN_AUDIO_CUE_UNHANDLED:{tostring(returned)}`)
+			expect(returned == false, "UNKNOWN_AUDIO_CUE_RETURNED_TRUE")
+			expect(errorCode == "UNKNOWN_AUDIO_CUE", "UNKNOWN_AUDIO_CUE_DIAGNOSTIC_MISSING")
+			expect(soundCountDelta == 0, "UNKNOWN_AUDIO_CUE_CREATED_SOUND")
+			expect(malformedOk, `MALFORMED_AUDIO_CUE_UNHANDLED:{tostring(malformedReturned)}`)
+			expect(malformedReturned == false, "MALFORMED_AUDIO_CUE_RETURNED_TRUE")
+			expect(
+				malformedErrorCode == "UNKNOWN_AUDIO_CUE",
+				"MALFORMED_AUDIO_CUE_DIAGNOSTIC_MISSING"
+			)
+			expect(malformedSoundCountDelta == 0, "MALFORMED_AUDIO_CUE_CREATED_SOUND")
+			return {
+				returned = returned,
+				errorCode = errorCode,
+				soundCountDelta = soundCountDelta,
+				malformedReturned = malformedReturned,
+				malformedErrorCode = malformedErrorCode,
+				malformedSoundCountDelta = malformedSoundCountDelta,
+			}
 		end,
 	},
 }

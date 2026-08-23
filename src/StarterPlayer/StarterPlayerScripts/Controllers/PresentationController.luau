@@ -13,6 +13,7 @@ local Config = require(ReplicatedStorage.Shared.Presentation.PresentationConfig)
 type QualityName = "DesktopHigh" | "MobileLow"
 type FeedbackName = "HitFeedback" | "ScoreFeedback" | "CraftFeedback" | "PickupFeedback"
 type CueName = "Pickup" | "CraftComplete" | "TrapArmed" | "HitConfirmed" | "ScoreAwarded"
+type AudioDiagnostic = "UNKNOWN_AUDIO_CUE"
 type PhaseFamily = "Lobby" | "Phase1" | "Phase2" | "Results"
 local PresentationController = {}
 local quality: QualityName = "DesktopHigh"
@@ -232,8 +233,15 @@ local function pulseHaptic()
 	end)
 end
 
-function PresentationController.playSpatialFeedback(cueName: CueName, origin: BasePart): boolean
-	local cue = Config.Audio[cueName]
+function PresentationController.playSpatialFeedback(
+	cueName: CueName,
+	origin: BasePart
+): (boolean, AudioDiagnostic?)
+	local cue = if type(cueName) == "string" then Config.Audio[cueName] else nil
+	if cue == nil then
+		warn(`PresentationController:UNKNOWN_AUDIO_CUE:{tostring(cueName)}`)
+		return false, "UNKNOWN_AUDIO_CUE"
+	end
 	if cue.playback == "local-safe-haptic" then
 		pulseHaptic()
 		return false
