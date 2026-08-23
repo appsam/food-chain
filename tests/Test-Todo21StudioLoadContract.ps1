@@ -16,7 +16,8 @@ foreach ($revision in @(& git -C $root rev-list --all -- scripts/AdversarialLoad
     $candidate = (& git -C $root show "${revision}:scripts/AdversarialLoad.ps1" 2>$null | Out-String)
     if ($candidate -match 'Get-DeterministicValue') { $oldLoad = $candidate; break }
 }
-$oldSuite = (& git -C $root show "HEAD:tests/security/AdversarialSuite.luau" 2>$null | Out-String)
+$rejectedStudioLoadCommit = "e740f02357993e5b1f9700447c077b4bc9ba42ce"
+$oldSuite = (& git -C $root show "${rejectedStudioLoadCommit}:tests/security/AdversarialSuite.luau" 2>$null | Out-String)
 $load = Get-Content -LiteralPath (Join-Path $root "scripts/AdversarialLoad.ps1") -Raw
 $runner = Get-Content -LiteralPath (Join-Path $root "scripts/run-todo21-studio-load.ps1") -Raw
 $qa = Get-Content -LiteralPath (Join-Path $root "scripts/qa.ps1") -Raw
