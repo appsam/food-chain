@@ -13,6 +13,25 @@ local Reward = table.freeze({
 	EligibleFloor = 30,
 })
 
+local PlacementBonuses = table.freeze({
+	[1] = 30,
+	[2] = 20,
+	[3] = 12,
+})
+
+local ShopPrices = table.freeze({
+	SealCharm = 45,
+	ThiefGlove = 60,
+	DecoyOffering = 45,
+	PushPlate = 45,
+})
+
+local AFK = table.freeze({
+	WarningSeconds = 45,
+	SuspensionSeconds = 60,
+	RespawnSeconds = 3.5,
+})
+
 local function calculateBaseReward(
 	pickups: number,
 	firstCrafts: number,
@@ -33,6 +52,9 @@ end
 
 return table.freeze({
 	Reward = Reward,
+	PlacementBonuses = PlacementBonuses,
+	ShopPrices = ShopPrices,
+	AFK = AFK,
 	PaidImpact = table.freeze({
 		TwoActiveCompletionPercentagePoints = 8,
 		DamagePerActiveMinuteFraction = 0.05,

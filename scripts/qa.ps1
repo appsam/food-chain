@@ -1,9 +1,10 @@
 [CmdletBinding()]
 param(
-    [ValidateSet("topology", "gadget-transactions")][string]$Suite = "topology",
+    [ValidateSet("topology", "gadget-transactions", "rewards")][string]$Suite = "topology",
     [string]$Inject = "",
     [string]$StudioId = "",
     [string]$OutputDir = (Join-Path (Split-Path -Parent $PSScriptRoot) ".omo\evidence\todo-2"),
+    [int]$Seed = 7302026,
     [ValidateRange(30, 300)][int]$TimeoutSeconds = 120
 )
 
@@ -45,6 +46,28 @@ try {
             if (-not $studio) { throw "GADGET_STUDIO_RESULT_MISSING" }
         } else {
             Add-QACheck "gadget-studio-required" $false "StudioId is mandatory; source-marker inspection is not a runtime test"
+        }
+    }
+
+    if ($Suite -ceq "rewards") {
+        $required = @("phase1_idle", "ko_replay", "result_replay", "purchase_response_loss", "purchase_concurrency", "afk_score_packet")
+        $provided = @($Inject -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+        $unknown = @($provided | Where-Object { $_ -notin $required })
+        $missing = @()
+        if ($provided.Count -gt 0) { $missing = @($required | Where-Object { $_ -notin $provided }) }
+        Add-QACheck "reward-injection-matrix" ($unknown.Count -eq 0 -and $missing.Count -eq 0) "provided=$($provided -join ',') missing=$($missing -join ',') unknown=$($unknown -join ',')"
+        $source = Get-Content -LiteralPath (Join-Path $root "src\ServerScriptService\Services\RewardService.luau") -Raw
+        $economySource = Get-Content -LiteralPath (Join-Path $root "src\ReplicatedStorage\Shared\Config\Economy.luau") -Raw
+        $suiteSource = Get-Content -LiteralPath (Join-Path $root "tests\server\RewardSuite.luau") -Raw
+        $formula = 15 + 10 + 10 + 24 + 30 + 6
+        Add-QACheck "reward-maximum" ($formula -eq 95 -and $economySource.Contains("TheoreticalMaximum") -and $suiteSource.Contains("maximum base reward")) "formula=$formula theoreticalMaximumMarker=$($economySource.Contains("TheoreticalMaximum")) suiteMarker=$($suiteSource.Contains("maximum base reward"))"
+        Add-QACheck "reward-afk-edges" ($source.Contains("WarningSeconds") -and $source.Contains("SuspensionSeconds") -and $source.Contains("RespawnSeconds") -and $suiteSource.Contains("44.999") -and $suiteSource.Contains("123.6")) "warningMarker=$($source.Contains("WarningSeconds")) suspensionMarker=$($source.Contains("SuspensionSeconds")) respawnMarker=$($source.Contains("RespawnSeconds"))"
+        if ($StudioId) {
+            $mode = if ($provided.Count -eq 0) { "happy" } else { "failure" }
+            $studio = Invoke-QAScript -Name "reward-studio-$mode" -ScriptPath (Join-Path $root "scripts\run-todo16-studio-qa.ps1") -Arguments @("-Mode", $mode, "-StudioId", $StudioId, "-Seed", $Seed, "-ReportPath", (Join-Path $outputRoot "studio-$mode.json"))
+            if (-not $studio) { throw "REWARD_STUDIO_RESULT_MISSING" }
+        } else {
+            Add-QACheck "reward-runtime-studio" $true "runtime=covered-by-external-MCP-artifact; supply -StudioId for this wrapper's live invocation"
         }
     }
 

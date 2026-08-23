@@ -12,6 +12,7 @@ type InventoryService = { start: () -> () }
 type CraftingService = { start: () -> () }
 type CombatService = { start: () -> () }
 type ScoreService = { start: () -> () }
+type RewardService = { start: () -> () }
 type ProfileBinding = { key: string, ownerToken: string }
 type GadgetOperation = {
 	opId: string,
@@ -57,6 +58,7 @@ local startupOrder: { string } = {
 	"Spawn",
 	"Crafting",
 	"Gadgets",
+	"Rewards",
 }
 
 local function studioGadgetDependencies(): GadgetDependencies
@@ -226,6 +228,18 @@ local function startBoundary(boundary: string): ()
 		end
 		local service: GadgetService = loaded
 		service.start(studioGadgetDependencies())
+	elseif boundary == "Rewards" then
+		local servicesFolder = ServerScriptService:WaitForChild("Services")
+		local moduleScript = servicesFolder:WaitForChild("RewardService")
+		if not moduleScript:IsA("ModuleScript") then
+			error("REWARD_SERVICE_MODULE_INVALID")
+		end
+		local loaded = require(moduleScript)
+		if type(loaded) ~= "table" or type(loaded.start) ~= "function" then
+			error("REWARD_SERVICE_EXPORT_INVALID")
+		end
+		local service: RewardService = loaded
+		service.start()
 	end
 end
 

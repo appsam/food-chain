@@ -2,6 +2,9 @@
 
 export type ProfileData = {
 	coins: number,
+	wins: number?,
+	matches: number?,
+	placements: number?,
 	namedStock: { [string]: number },
 	lastCommittedEconomySeq: number,
 	gadgetCooldowns: { [string]: number }?,
@@ -32,6 +35,9 @@ export type UpdateRequest = {
 	ownerToken: string,
 	economySeq: number,
 	coinDelta: number,
+	winDelta: number?,
+	matchDelta: number?,
+	placementDelta: number?,
 	stockDeltas: { [string]: number },
 	gadgetMutation: GadgetMutation?,
 	onCommitted: ((Snapshot) -> ())?,

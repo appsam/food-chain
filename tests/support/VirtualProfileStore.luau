@@ -2,6 +2,9 @@
 
 type ProfileData = {
 	coins: number,
+	wins: number?,
+	matches: number?,
+	placements: number?,
 	namedStock: { [string]: number },
 	lastCommittedEconomySeq: number,
 	gadgetCooldowns: { [string]: number }?,
@@ -25,6 +28,9 @@ type Request = {
 	ownerToken: string,
 	economySeq: number,
 	coinDelta: number,
+	winDelta: number?,
+	matchDelta: number?,
+	placementDelta: number?,
 	stockDeltas: { [string]: number },
 	gadgetMutation: (
 		{ kind: "reserve", operation: GadgetOperation }
@@ -52,6 +58,9 @@ local function cloneProfile(profile: ProfileData): ProfileData
 	end
 	return {
 		coins = profile.coins,
+		wins = profile.wins or 0,
+		matches = profile.matches or 0,
+		placements = profile.placements or 0,
 		namedStock = table.clone(profile.namedStock),
 		lastCommittedEconomySeq = profile.lastCommittedEconomySeq,
 		gadgetCooldowns = table.clone(profile.gadgetCooldowns or {}),
@@ -132,6 +141,16 @@ function Store.compareUpdate(self: StoreState, request: Request): Result
 	end
 	local nextProfile = cloneProfile(current.profile)
 	nextProfile.coins += request.coinDelta
+	nextProfile.wins = (nextProfile.wins or 0) + (request.winDelta or 0)
+	nextProfile.matches = (nextProfile.matches or 0) + (request.matchDelta or 0)
+	nextProfile.placements = (nextProfile.placements or 0) + (request.placementDelta or 0)
+	if
+		not validWhole(request.winDelta or 0)
+		or not validWhole(request.matchDelta or 0)
+		or not validWhole(request.placementDelta or 0)
+	then
+		return rejected("MUTATION_REJECTED")
+	end
 	if nextProfile.coins < 0 then
 		return rejected("MUTATION_REJECTED")
 	end
