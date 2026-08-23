@@ -66,6 +66,14 @@ export type ActiveSlot = {
 	tone: Tone,
 	enabled: boolean,
 }
+export type PurchaseAvailability = "NOW" | "NEXT_INTERMISSION"
+export type PurchasePromptSafety = { allowed: boolean, reason: string? }
+export type PurchaseReceiptStock = { stock: number, grantedMidRound: boolean }
+export type PurchaseState = {
+	roundPhase: "MID_ROUND" | "INTERMISSION",
+	promptSafetyByProductId: { [string]: PurchasePromptSafety },
+	receiptsByGadgetId: { [string]: PurchaseReceiptStock },
+}
 
 type PreviewCommon = {
 	timer: string,
@@ -90,6 +98,7 @@ type PreviewCommon = {
 	activeSlots: { ActiveSlot? },
 	modal: OverlayId?,
 	toastKey: string?,
+	purchase: PurchaseState?,
 }
 export type PhaseOnePreview = PreviewCommon & {
 	phase: "PHASE_1",

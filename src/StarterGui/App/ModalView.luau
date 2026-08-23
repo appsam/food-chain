@@ -1,8 +1,12 @@
 --!strict
 
 local Primitives = require(script.Parent.UiPrimitives)
+local PurchasePresentation = require(script.Parent.PurchasePresentation)
 local Tokens = require(script.Parent.DesignTokens)
 local Types = require(script.Parent.AppTypes)
+
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local ExternalIds = require(ReplicatedStorage.Shared.Config.ExternalIds)
 
 type Rect = Types.Rect
 type Report = { regions: { [string]: Rect }, mode: string }
@@ -45,7 +49,7 @@ local function modalGeometry(report: Report, modal: OverlayId): Rect
 	local preferredHeight = if modal == "INVENTORY_RECIPE"
 		then if compact then 340 else 520
 		elseif modal == "SETTINGS" then if compact then 340 else 420
-		elseif modal == "SHOP" then if compact then 300 else 360
+		elseif modal == "SHOP" then if compact then 360 else 400
 		elseif modal == "FULL_BAG_OFFER" or modal == "CRAFT_PROGRESS" then if compact
 			then 280
 			else 320
@@ -598,18 +602,105 @@ local function renderWorkflow(
 			nil,
 			false
 		)
-	elseif modal == "SHOP" then
+	end
+end
+
+local function renderShop(
+	surface: Frame,
+	geometry: Rect,
+	preview: Preview,
+	t: Translate,
+	compact: boolean
+)
+	local rows = PurchasePresentation.resolve(ExternalIds.Products, preview.purchase)
+	if #rows == 0 then
 		Primitives.label(
 			surface,
 			"modal.shop.disabled",
 			t("status.phaseLocked"),
-			{ x = 20, y = if compact then 162 else 178, width = geometry.width - 40, height = 24 },
+			{ x = 20, y = if compact then 94 else 108, width = geometry.width - 40, height = 24 },
 			Tokens.Typography.caption,
 			Tokens.Colors.textMuted,
 			Tokens.Z.modal + 2,
 			nil,
 			false
 		)
+		return
+	end
+	Primitives.label(
+		surface,
+		"modal.shop.body",
+		t("overlay.shop.body"),
+		{ x = 20, y = 60, width = geometry.width - 40, height = 34 },
+		Tokens.Typography.caption,
+		Tokens.Colors.textMuted,
+		Tokens.Z.modal + 2,
+		nil,
+		true
+	)
+	local rowHeight = if compact then 62 else 68
+	for index, row in ipairs(rows) do
+		local y = 100 + (index - 1) * rowHeight
+		local card = Primitives.frame(
+			surface,
+			row.id,
+			{ x = 20, y = y, width = geometry.width - 40, height = rowHeight - 6 },
+			Tokens.Colors.surfaceQuiet,
+			Tokens.Transparency.quiet,
+			Tokens.Z.modal + 2,
+			Tokens.Radii.small
+		)
+		card:SetAttribute("ProductId", row.productId)
+		card:SetAttribute("Availability", row.availability)
+		card:SetAttribute("Usable", row.usable)
+		card:SetAttribute("ActionEnabled", row.action.enabled)
+		card:SetAttribute("ActionReason", row.action.reason)
+		Primitives.label(
+			card,
+			`{row.id}.name`,
+			t(row.labelKey),
+			{ x = 10, y = 4, width = geometry.width * 0.42, height = 22 },
+			Tokens.Typography.label,
+			Tokens.Colors.text,
+			Tokens.Z.modal + 3,
+			nil,
+			false
+		)
+		Primitives.label(
+			card,
+			`{row.id}.stock`,
+			`{t("purchase.stock")}: {row.stock}`,
+			{ x = 10, y = 28, width = geometry.width * 0.42, height = 18 },
+			Tokens.Typography.caption,
+			if row.usable then Tokens.Colors.success else Tokens.Colors.warning,
+			Tokens.Z.modal + 3,
+			nil,
+			false
+		)
+		Primitives.label(
+			card,
+			`{row.id}.availability`,
+			if row.availability == "NOW" then t("purchase.now") else t("purchase.nextIntermission"),
+			{ x = geometry.width * 0.44, y = 4, width = geometry.width * 0.29, height = 22 },
+			Tokens.Typography.caption,
+			if row.usable then Tokens.Colors.success else Tokens.Colors.warning,
+			Tokens.Z.modal + 3,
+			Enum.TextXAlignment.Right,
+			true
+		)
+		local action = Primitives.label(
+			card,
+			row.actionId,
+			if row.action.enabled then `{row.price} R$` else row.action.reason,
+			{ x = geometry.width * 0.75, y = 4, width = geometry.width * 0.19 - 20, height = 42 },
+			Tokens.Typography.caption,
+			if row.action.enabled then Tokens.Colors.accent else Tokens.Colors.textMuted,
+			Tokens.Z.modal + 3,
+			Enum.TextXAlignment.Right,
+			true
+		)
+		action:SetAttribute("ControlState", if row.action.enabled then "enabled" else "disabled")
+		action:SetAttribute("ActionReason", row.action.reason)
 	end
 end
 
@@ -693,6 +784,8 @@ local function render(
 		renderReplacement(surface, geometry, preview, t, track, showTooltip, callbacks.close)
 	elseif modal == "SETTINGS" then
 		renderSettings(surface, geometry, settings, t, track, showTooltip, callbacks.settings)
+	elseif modal == "SHOP" then
+		renderShop(surface, geometry, preview, t, compact)
 	else
 		renderWorkflow(surface, geometry, modal, preview, t, track, showTooltip, callbacks, compact)
 	end

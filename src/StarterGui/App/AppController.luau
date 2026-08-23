@@ -19,6 +19,9 @@ type OverlayId = Types.OverlayId
 type Tone = Types.Tone
 type RawSlot = Types.RawSlot
 type ActiveSlot = Types.ActiveSlot
+type PurchasePromptSafety = Types.PurchasePromptSafety
+type PurchaseReceiptStock = Types.PurchaseReceiptStock
+type PurchaseState = Types.PurchaseState
 type PhaseOnePreview = Types.PhaseOnePreview
 type PhaseTwoPreview = Types.PhaseTwoPreview
 type Preview = AppView.Preview
@@ -171,6 +174,72 @@ local function isActiveSlot(slot: ActiveSlot?): boolean
 		and type(slot.enabled) == "boolean"
 end
 
+local function isPurchaseState(state: PurchaseState?): boolean
+	if state == nil then
+		return true
+	end
+	if state.roundPhase ~= "MID_ROUND" and state.roundPhase ~= "INTERMISSION" then
+		return false
+	end
+	for productId, safety in pairs(state.promptSafetyByProductId) do
+		if type(productId) ~= "string" or type(safety) ~= "table" then
+			return false
+		end
+		for key in pairs(safety) do
+			if key ~= "allowed" and key ~= "reason" then
+				return false
+			end
+		end
+		if
+			type(safety.allowed) ~= "boolean"
+			or (safety.reason ~= nil and type(safety.reason) ~= "string")
+		then
+			return false
+		end
+	end
+	for gadgetId, receipt in pairs(state.receiptsByGadgetId) do
+		if type(gadgetId) ~= "string" or type(receipt) ~= "table" then
+			return false
+		end
+		for key in pairs(receipt) do
+			if key ~= "stock" and key ~= "grantedMidRound" then
+				return false
+			end
+		end
+		if
+			type(receipt.stock) ~= "number"
+			or not finite(receipt.stock)
+			or receipt.stock < 0
+			or type(receipt.grantedMidRound) ~= "boolean"
+		then
+			return false
+		end
+	end
+	return true
+end
+
+local function clonePurchaseState(state: PurchaseState?): PurchaseState?
+	if state == nil then
+		return nil
+	end
+	local promptSafetyByProductId: { [string]: PurchasePromptSafety } = {}
+	for productId, safety in pairs(state.promptSafetyByProductId) do
+		promptSafetyByProductId[productId] = { allowed = safety.allowed, reason = safety.reason }
+	end
+	local receiptsByGadgetId: { [string]: PurchaseReceiptStock } = {}
+	for gadgetId, receipt in pairs(state.receiptsByGadgetId) do
+		receiptsByGadgetId[gadgetId] = {
+			stock = receipt.stock,
+			grantedMidRound = receipt.grantedMidRound,
+		}
+	end
+	return {
+		roundPhase = state.roundPhase,
+		promptSafetyByProductId = promptSafetyByProductId,
+		receiptsByGadgetId = receiptsByGadgetId,
+	}
+end
+
 local function contains(values: { [string]: boolean }, value: string): boolean
 	return values[value] == true
 end
@@ -228,6 +297,7 @@ local function validPreview(candidate: Preview): Preview
 			and key ~= "contextTooltipKey"
 			and key ~= "modal"
 			and key ~= "toastKey"
+			and key ~= "purchase"
 		then
 			return PreviewState.phaseOne()
 		end
@@ -266,6 +336,7 @@ local function validPreview(candidate: Preview): Preview
 		or type(candidate.contextTooltipKey) ~= "string"
 		or (candidate.modal ~= nil and type(candidate.modal) ~= "string")
 		or (candidate.toastKey ~= nil and type(candidate.toastKey) ~= "string")
+		or not isPurchaseState(candidate.purchase)
 	then
 		return PreviewState.phaseOne()
 	end
@@ -362,6 +433,7 @@ local function validPreview(candidate: Preview): Preview
 			contextTooltipKey = "tooltip.gadget",
 			modal = candidate.modal,
 			toastKey = candidate.toastKey,
+			purchase = clonePurchaseState(candidate.purchase),
 		}
 		return preview
 	end
@@ -401,6 +473,7 @@ local function validPreview(candidate: Preview): Preview
 		contextTooltipKey = "tooltip.utility",
 		modal = candidate.modal,
 		toastKey = candidate.toastKey,
+		purchase = clonePurchaseState(candidate.purchase),
 	}
 	return preview
 end
