@@ -23,7 +23,23 @@ end
 
 local localeId = string.lower(LocalizationService.RobloxLocaleId)
 local locale = if string.sub(localeId, 1, 2) == "ko" then "ko" else "en"
-local preview = PreviewState.phaseTwo(false)
+
+local function currentPhase(): string
+	local phase = ReplicatedStorage:GetAttribute("FoodChainPhase")
+	return if phase == "Phase1" or phase == "Phase2" then phase else "Lobby"
+end
+
+local function previewForReplicatedPhase()
+	local phase = currentPhase()
+	if phase == "Phase1" then
+		return PreviewState.phaseOne()
+	elseif phase == "Phase2" then
+		return PreviewState.phaseTwo(false)
+	end
+	return PreviewState.waiting()
+end
+
+local preview = previewForReplicatedPhase()
 
 local function safeInsetsFor(viewport: Vector2)
 	local topLeft, bottomRight = GuiService:GetGuiInset()
@@ -45,17 +61,37 @@ local function mountForViewport()
 	})
 end
 
+local inputRemote: RemoteEvent? = nil
+local function viewportChanged()
+	mountForViewport()
+	if inputRemote ~= nil then
+		InputController.start(inputRemote, currentPhase())
+		InputController.transition(currentPhase())
+	end
+end
+
+local viewportConnection = camera:GetPropertyChangedSignal("ViewportSize"):Connect(viewportChanged)
+local cameraConnection = workspace:GetPropertyChangedSignal("CurrentCamera"):Connect(function()
+	local nextCamera = workspace.CurrentCamera
+	if nextCamera == nil then
+		return
+	end
+	viewportConnection:Disconnect()
+	viewportConnection =
+		nextCamera:GetPropertyChangedSignal("ViewportSize"):Connect(viewportChanged)
+	viewportChanged()
+end)
+local insetConnection = GuiService:GetPropertyChangedSignal("TopbarInset"):Connect(viewportChanged)
+
 mountForViewport()
+task.delay(1, viewportChanged)
+task.delay(3, viewportChanged)
 PresentationController.start()
 local remoteInstance = ReplicatedStorage:WaitForChild("FoodChainInputIntent", 30)
 if remoteInstance == nil or not remoteInstance:IsA("RemoteEvent") then
 	error("INPUT_REMOTE_MISSING")
 end
-
-local function currentPhase(): string
-	local phase = ReplicatedStorage:GetAttribute("FoodChainPhase")
-	return if phase == "Phase1" or phase == "Phase2" then phase else "Lobby"
-end
+inputRemote = remoteInstance
 
 InputController.start(remoteInstance, currentPhase())
 local craftRemote = ReplicatedStorage:WaitForChild("FoodChainCraftRequest", 30)
@@ -73,16 +109,10 @@ then
 end
 CraftingController.start(craftRemote, craftCancelRemote, craftChoiceRemote)
 InputController.transition(currentPhase())
-local viewportConnection = camera:GetPropertyChangedSignal("ViewportSize"):Connect(function()
-	mountForViewport()
-	InputController.start(remoteInstance, currentPhase())
-	InputController.transition(currentPhase())
-end)
-local insetConnection = GuiService:GetPropertyChangedSignal("TopbarInset"):Connect(function()
-	mountForViewport()
-end)
 local phaseConnection = ReplicatedStorage:GetAttributeChangedSignal("FoodChainPhase")
 	:Connect(function()
+		preview = previewForReplicatedPhase()
+		mountForViewport()
 		InputController.transition(currentPhase())
 	end)
 local characterConnection = player.CharacterAdded:Connect(function()
@@ -91,6 +121,7 @@ local characterConnection = player.CharacterAdded:Connect(function()
 end)
 script.Destroying:Once(function()
 	viewportConnection:Disconnect()
+	cameraConnection:Disconnect()
 	insetConnection:Disconnect()
 	phaseConnection:Disconnect()
 	characterConnection:Disconnect()

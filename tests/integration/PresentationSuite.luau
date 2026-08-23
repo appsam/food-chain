@@ -256,6 +256,149 @@ local tests = {
 		end,
 	},
 	{
+		name = "desktop-sector-signs-and-mobile-hud-backing-baseline-remain-visible",
+		class = "happy",
+		run = function(_seed: number): unknown
+			local world = root()
+			local visibleSigns = 0
+			for _, sectorCode in ipairs({ "TIDE_SHELF", "SUN_QUARRY", "MOSS_BASIN", "EMBER_RUINS" }) do
+				local sector = world:FindFirstChild(sectorCode, true)
+				local panel = if sector == nil
+					then nil
+					else sector:FindFirstChild("SectorSignPanel")
+				local title = if panel == nil then nil else panel:FindFirstChild("Title", true)
+				expect(
+					panel ~= nil and panel:IsA("BasePart"),
+					`SECTOR_SIGN_PANEL_MISSING:{sectorCode}`
+				)
+				expect(
+					title ~= nil and title:IsA("TextLabel"),
+					`SECTOR_SIGN_TITLE_MISSING:{sectorCode}`
+				)
+				if title ~= nil and title:IsA("TextLabel") then
+					expect(title.TextSize >= 92, `DESKTOP_SIGN_TITLE_REGRESSION:{sectorCode}`)
+					expect(
+						title.TextStrokeTransparency == 0,
+						`DESKTOP_SIGN_CONTRAST_REGRESSION:{sectorCode}`
+					)
+					visibleSigns += 1
+				end
+			end
+
+			local viewport = Vector2.new(896, 394)
+			local report =
+				Layout.validate(viewport, { left = 0, top = 58, right = 0, bottom = 0 }, 1)
+			local screen = Instance.new("ScreenGui")
+			local connections: { RBXScriptConnection } = {}
+			HudView.build(screen, report, PreviewState.phaseTwo(), function(key: string): string
+				return key
+			end, function(connection: RBXScriptConnection)
+				table.insert(connections, connection)
+			end, function(_visible: boolean, _copy: string, _bounds: Rect) end, {
+				onModal = function(_modal: string) end,
+				onNotify = function(_id: string, _key: string, _tone: string) end,
+			})
+			for _, id in ipairs({ "hud.workflow.gadget.backing", "hud.workflow.utility.backing" }) do
+				local backing = screen:FindFirstChild(id, true)
+				expect(backing ~= nil and backing:IsA("Frame"), `MOBILE_HUD_BACKING_MISSING:{id}`)
+			end
+			for _, connection in connections do
+				connection:Disconnect()
+			end
+			screen:Destroy()
+			return { desktopSigns = visibleSigns, mobileHudBackings = 2 }
+		end,
+	},
+	{
+		name = "phone-signs-warnings-and-waiting-launch-are-rendered-readably",
+		class = "happy",
+		run = function(_seed: number): unknown
+			local world = root()
+			for _, sectorCode in ipairs({ "TIDE_SHELF", "SUN_QUARRY", "MOSS_BASIN", "EMBER_RUINS" }) do
+				local sector = world:FindFirstChild(sectorCode, true)
+				local panel = if sector == nil
+					then nil
+					else sector:FindFirstChild("SectorSignPanel")
+				local title = if panel == nil then nil else panel:FindFirstChild("Title", true)
+				local wayfinding = if panel == nil
+					then nil
+					else panel:FindFirstChild("Wayfinding", true)
+				expect(
+					panel ~= nil
+						and panel:IsA("BasePart")
+						and panel.Size.X >= 58
+						and panel.Size.Y >= 30,
+					`PHONE_SIGN_PANEL_TOO_SMALL:{sectorCode}`
+				)
+				expect(
+					title ~= nil and title:IsA("TextLabel") and title.TextSize >= 112,
+					`PHONE_SIGN_TITLE_TOO_SMALL:{sectorCode}`
+				)
+				expect(
+					wayfinding ~= nil and wayfinding:IsA("TextLabel") and wayfinding.TextSize >= 48,
+					`PHONE_SIGN_WAYFINDING_TOO_SMALL:{sectorCode}`
+				)
+			end
+
+			local trap = world:FindFirstChild("TrapWarning", true)
+			local warningPanel = world:FindFirstChild("TrapWarningPanel", true)
+			local warningTitle = if warningPanel == nil
+				then nil
+				else warningPanel:FindFirstChild("WarningTitle", true)
+			expect(
+				trap ~= nil and trap:IsA("BasePart") and trap.Position.Magnitude >= 86,
+				"ALTAR_TRAP_WARNING_REGION_OVERLAP"
+			)
+			expect(
+				warningPanel ~= nil and warningPanel:IsA("BasePart"),
+				"MANDATORY_WARNING_PANEL_MISSING"
+			)
+			expect(
+				warningTitle ~= nil
+					and warningTitle:IsA("TextLabel")
+					and warningTitle.TextSize >= 72,
+				"PHONE_WARNING_TEXT_TOO_SMALL"
+			)
+
+			local viewport = Vector2.new(896, 394)
+			local parent = Instance.new("Folder")
+			local mountedOk, mountedOrError = pcall(function()
+				local handle = AppController.mount({
+					parent = parent,
+					locale = "en",
+					viewport = viewport,
+					safeInsets = { left = 0, top = 58, right = 0, bottom = 0 },
+					preview = PreviewState.waiting(),
+				})
+				local launchTitle = handle.root:FindFirstChild("launch.title", true)
+				local launchTagline = handle.root:FindFirstChild("launch.tagline", true)
+				local modalHost = handle.root:FindFirstChild("app.modal-host", true)
+				expect(
+					launchTitle ~= nil
+						and launchTitle:IsA("TextLabel")
+						and launchTitle.Text == "FOOD CHAIN",
+					"WAITING_LAUNCH_TITLE_NOT_RENDERED"
+				)
+				expect(
+					launchTagline ~= nil
+						and launchTagline:IsA("TextLabel")
+						and launchTagline.Text == "COLLECT • CRAFT • CONTEST",
+					"WAITING_LAUNCH_TAGLINE_NOT_RENDERED"
+				)
+				expect(
+					modalHost ~= nil and modalHost:IsA("GuiObject") and not modalHost.Visible,
+					"WAITING_LAUNCH_COPY_OCCLUDED_BY_MODAL"
+				)
+			end)
+			AppController.unmount()
+			parent:Destroy()
+			if not mountedOk then
+				error(mountedOrError)
+			end
+			return { phoneSigns = 4, warningPanel = true, launchCopy = true }
+		end,
+	},
+	{
 		name = "mandatory-telegraphs-survive-quality-accessibility-and-skin-modes",
 		class = "failure",
 		run = function(_seed: number): unknown
@@ -271,11 +414,19 @@ local tests = {
 						"TELEGRAPH_FOOTPRINT_NOT_VISIBLE"
 					)
 				end
-				local identityLabel = warning:FindFirstChild("IdentityLabel")
+				local warningPanelName = if warning.Name == "TrapWarning"
+					then "TrapWarningPanel"
+					else "ArenaBoundaryWarningPanel"
+				local warningPanel = root():FindFirstChild(warningPanelName, true)
+				local warningTitle = if warningPanel == nil
+					then nil
+					else warningPanel:FindFirstChild("WarningTitle", true)
 				expect(
-					identityLabel ~= nil
-						and identityLabel:IsA("BillboardGui")
-						and identityLabel.Enabled,
+					warningPanel ~= nil
+						and warningPanel:IsA("BasePart")
+						and warningTitle ~= nil
+						and warningTitle:IsA("TextLabel")
+						and warningTitle.Visible,
 					"MANDATORY_WARNING_LABEL_HIDDEN"
 				)
 				expect(
@@ -602,6 +753,37 @@ local tests = {
 				mode = report.mode,
 				fingerprint = report.fingerprint,
 			}
+		end,
+	},
+	{
+		name = "physical-size-phone-runtime-inset-stays-compact-and-contained",
+		class = "happy",
+		run = function(_seed: number): unknown
+			local viewport = Vector2.new(750, 361)
+			local guiInsets = { left = 0, top = 58, right = 0, bottom = 0 }
+			local report = Layout.validate(viewport, guiInsets, 1)
+			expect(report.supported, `PHYSICAL_PHONE_UNSUPPORTED:{report.reason or "unknown"}`)
+			expect(report.ok, `PHYSICAL_PHONE_LAYOUT_INVALID:{table.concat(report.issues, "|")}`)
+			expect(report.mode == "compact-landscape", "PHYSICAL_PHONE_MODE_REGRESSION")
+			expect(report.safeRect.width == 750, "PHYSICAL_PHONE_SAFE_WIDTH_REGRESSION")
+			expect(report.safeRect.height == 303, "PHYSICAL_PHONE_SAFE_HEIGHT_REGRESSION")
+			for name, control in pairs(report.controls) do
+				expect(
+					contained(control, report.safeRect),
+					`PHYSICAL_PHONE_CONTROL_OUTSIDE_SAFE_AREA:{name}`
+				)
+			end
+			for name, region in pairs(report.regions) do
+				expect(
+					contained(region, report.safeRect),
+					`PHYSICAL_PHONE_REGION_OUTSIDE_SAFE_AREA:{name}`
+				)
+			end
+			expect(
+				right(report.regions.phase) <= report.regions.score.x - 12,
+				"PHYSICAL_PHONE_PHASE_SCORE_GAP_REGRESSION"
+			)
+			return { mode = report.mode, safeRect = report.safeRect }
 		end,
 	},
 }

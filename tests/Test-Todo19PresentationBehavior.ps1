@@ -13,6 +13,8 @@ $worldConfig = Get-Content -LiteralPath (Join-Path $root "src/ServerScriptServic
 $altarBuilder = Get-Content -LiteralPath (Join-Path $root "src/ServerScriptService/World/AltarWorldBuilder.luau") -Raw
 $arenaBuilder = Get-Content -LiteralPath (Join-Path $root "src/ServerScriptService/World/ArenaWorldBuilder.luau") -Raw
 $hud = Get-Content -LiteralPath (Join-Path $root "src/StarterGui/App/HudView.luau") -Raw
+$layout = Get-Content -LiteralPath (Join-Path $root "src/StarterGui/App/Layout.luau") -Raw
+$clientMain = Get-Content -LiteralPath (Join-Path $root "src/StarterPlayer/StarterPlayerScripts/ClientMain.client.luau") -Raw
 $checks = [System.Collections.Generic.List[object]]::new()
 $failures = [System.Collections.Generic.List[string]]::new()
 function Add-BehaviorCheck([string]$Name, [bool]$Passed, [string]$Observable) {
@@ -68,16 +70,19 @@ $motifGeometryPreserved = $config -match 'motifScale\s*=\s*1\.[5-9]' `
 Add-BehaviorCheck "sector-motif-geometry-preserved" $motifGeometryPreserved "motifScale=$($config -match 'motifScale\s*=\s*1\.[5-9]') motifBuilder=$($builder -match 'local function buildLandmarkMotif') motifConsumer=$($builder -match 'buildLandmarkMotif\(model, sector, frame\)')"
 
 $physicalSectorSigns = $config -match 'sectorSignPanelSize\s*=\s*Vector3\.new' `
-    -and $config -match 'sectorSignCanvasSize\s*=\s*UDim2\.fromOffset' `
+    -and $config -match 'sectorSignCanvasSize\s*=\s*Vector2\.new' `
     -and $builder -match 'local function buildSectorSign' `
     -and $builder -match 'SectorSignPanel' `
     -and $builder -match 'SectorIdentitySignPanel' `
     -and $builder -match 'Instance\.new\("SurfaceGui"\)' `
     -and $builder -match 'surfaceGui\.Face\s*=\s*Enum\.NormalId\.Front' `
+    -and $builder -match 'backSurface\.Face\s*=\s*Enum\.NormalId\.Back' `
+    -and $builder -match 'buildPhysicalText\(' `
+    -and $builder -match 'block:SetAttribute\("PhysicalGlyph", true\)' `
     -and $builder -match 'signTitle\.Text\s*=\s*sector\.Label' `
     -and $builder -match 'signWayfinding\.Text\s*=\s*sector\.Wayfinding' `
     -and $builder -match 'buildSectorSign\(model, sector\)'
-Add-BehaviorCheck "sector-identity-physical-camera-facing-sign-panels" $physicalSectorSigns "panelToken=$($config -match 'sectorSignPanelSize\s*=\s*Vector3\.new') canvasToken=$($config -match 'sectorSignCanvasSize\s*=\s*UDim2\.fromOffset') physicalPanel=$($builder -match 'SectorIdentitySignPanel') surfaceGui=$($builder -match 'Instance\.new\("SurfaceGui"\)') frontFace=$($builder -match 'surfaceGui\.Face\s*=\s*Enum\.NormalId\.Front') title=$($builder -match 'signTitle\.Text\s*=\s*sector\.Label') wayfinding=$($builder -match 'signWayfinding\.Text\s*=\s*sector\.Wayfinding') consumer=$($builder -match 'buildSectorSign\(model, sector\)')"
+Add-BehaviorCheck "sector-identity-physical-camera-facing-sign-panels" $physicalSectorSigns "panelToken=$($config -match 'sectorSignPanelSize\s*=\s*Vector3\.new') canvasToken=$($config -match 'sectorSignCanvasSize\s*=\s*Vector2\.new') physicalPanel=$($builder -match 'SectorIdentitySignPanel') surfaceGui=$($builder -match 'Instance\.new\("SurfaceGui"\)') frontFace=$($builder -match 'surfaceGui\.Face\s*=\s*Enum\.NormalId\.Front') title=$($builder -match 'signTitle\.Text\s*=\s*sector\.Label') wayfinding=$($builder -match 'signWayfinding\.Text\s*=\s*sector\.Wayfinding') consumer=$($builder -match 'buildSectorSign\(model, sector\)')"
 
 $forbiddenWorldColorConstructors = [regex]::Matches(($worldConfig + "`n" + $altarBuilder + "`n" + $arenaBuilder), 'Color3\.(fromRGB|new)')
 $semanticWorldTokens = $config -match 'local World = table\.freeze' `
@@ -98,6 +103,47 @@ $mobileCopyBacking = $hud -match 'local function workflowCopy' `
     -and $hud -match 'Tokens\.Colors\.surfaceQuiet' `
     -and $hud -match 'Tokens\.Colors\.text'
 Add-BehaviorCheck "mobile-utility-copy-contrast-backing" $mobileCopyBacking "backing=$($hud -match 'workflowCopy') highContrastText=$($hud -match 'Tokens\.Colors\.text')"
+
+$desktopPresentationBaseline = $config -match 'sectorSignTitleTextSize\s*=\s*(9[2-9]|[1-9][0-9]{2,})' `
+    -and $builder -match 'signTitle\.Text\s*=\s*sector\.Label' `
+    -and $builder -match 'buildLandmarkMotif\(model, sector, frame\)' `
+    -and $mobileCopyBacking
+Add-BehaviorCheck "desktop-sector-and-mobile-hud-baseline" $desktopPresentationBaseline "desktopTitle=$($config -match 'sectorSignTitleTextSize\s*=\s*(9[2-9]|[1-9][0-9]{2,})') motifs=$($builder -match 'buildLandmarkMotif\(model, sector, frame\)') hudBacking=$mobileCopyBacking"
+
+$largePhonePanel = $config -match 'sectorSignPanelSize\s*=\s*Vector3\.new\((5[8-9]|[6-9][0-9]),\s*(3[0-9]|[4-9][0-9])'
+$largePhoneTitle = $config -match 'sectorSignTitleTextSize\s*=\s*(11[2-9]|1[2-9][0-9]|[2-9][0-9]{2,})'
+$largePhoneWayfinding = $config -match 'sectorSignWayfindingTextSize\s*=\s*(4[8-9]|[5-9][0-9]|[1-9][0-9]{2,})'
+$phoneReadablePresentation = $largePhonePanel `
+    -and $largePhoneTitle `
+    -and $largePhoneWayfinding `
+    -and $builder -match 'MandatoryWarningPanel' `
+    -and $builder -match 'buildMandatoryWarningPanel\(' `
+    -and $builder -match 'Config\.Telegraphs\.TrapWarning\.WarningLabel'
+Add-BehaviorCheck "phone-readable-sector-and-warning-panels" $phoneReadablePresentation "largePanel=$largePhonePanel title112=$largePhoneTitle wayfinding48=$largePhoneWayfinding warningPanel=$($builder -match 'MandatoryWarningPanel')"
+
+$unclutteredAltarTrap = $config -match 'trapWitnessPosition\s*=\s*Vector3\.new\((6[8-9]|7[0-9]),\s*0\.12,\s*(6[8-9]|7[0-9])\)' `
+    -and $builder -match 'TrapWarningPanel' `
+    -and $builder -match 'WarningPanelSurface'
+Add-BehaviorCheck "altar-trap-warning-regions-separated" $unclutteredAltarTrap "trapSeparated=$($config -match 'trapWitnessPosition\s*=\s*Vector3\.new\((6[8-9]|7[0-9]),\s*0\.12,\s*(6[8-9]|7[0-9])\)') physicalWarning=$($builder -match 'TrapWarningPanel')"
+
+$launchVisibleAtBoot = $clientMain -match 'local preview\s*=\s*previewForReplicatedPhase\(\)' `
+    -and $clientMain -match 'return PreviewState\.waiting\(\)' `
+    -and $clientMain -match 'preview\s*=\s*previewForReplicatedPhase\(\)' `
+    -and $hud -match 'if preview\.globalPhase == "WAITING_FOR_6" then\s+buildLaunchCard\(parent, report\)'
+Add-BehaviorCheck "launch-copy-visible-in-first-waiting-viewport" $launchVisibleAtBoot "phaseAwareBoot=$($clientMain -match 'local preview\s*=\s*previewForReplicatedPhase\(\)') waitingFallback=$($clientMain -match 'return PreviewState\.waiting\(\)') liveMount=$($hud -match 'buildLaunchCard\(parent, report\)')"
+
+$launchResponsiveAfterCameraSwap = $hud -match 'card\.AnchorPoint\s*=\s*Vector2\.new\(0\.5,\s*0\.5\)' `
+    -and $hud -match 'card\.Position\s*=\s*UDim2\.fromScale\(0\.5,\s*0\.5\)' `
+    -and $clientMain -match 'workspace:GetPropertyChangedSignal\("CurrentCamera"\)' `
+    -and $clientMain -match 'viewportConnection\s*=\s*nextCamera:GetPropertyChangedSignal\("ViewportSize"\)'
+Add-BehaviorCheck "launch-card-centers-after-device-camera-swap" $launchResponsiveAfterCameraSwap "centered=$($hud -match 'card\.Position\s*=\s*UDim2\.fromScale') cameraRebound=$($clientMain -match 'workspace:GetPropertyChangedSignal\("CurrentCamera"\)')"
+
+$hudContainmentAfterSimulatorSwap = $clientMain -match 'task\.delay\(1,\s*viewportChanged\)' `
+    -and $clientMain -match 'task\.delay\(3,\s*viewportChanged\)' `
+    -and $layout -match 'safeRect\.height\s*<\s*300' `
+    -and $clientMain -match 'GetPropertyChangedSignal\("ViewportSize"\):Connect\(viewportChanged\)[\s\S]*mountForViewport\(\)[\s\S]*PresentationController\.start\(\)' `
+    -and $hud -match 'report\.regions\.score\.x\s*-\s*phaseRect\.x\s*-\s*12'
+Add-BehaviorCheck "hud-contained-after-device-simulator-swap" $hudContainmentAfterSimulatorSwap "compactSafeHeight=$($layout -match 'safeRect\.height\s*<\s*300') settledRemounts=$($clientMain -match 'task\.delay\(1,\s*viewportChanged\)' -and $clientMain -match 'task\.delay\(3,\s*viewportChanged\)') phaseScoreGap=$($hud -match 'report\.regions\.score\.x\s*-\s*phaseRect\.x\s*-\s*12')"
 
 $readabilityMarkers = @(
     'Label = "RAW INGREDIENT"',

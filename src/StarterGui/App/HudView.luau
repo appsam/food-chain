@@ -87,7 +87,9 @@ local function buildTopStatus(parent: Instance, report: Report, preview: Preview
 		2
 	)
 
-	local phaseRect = report.regions.phase
+	local phaseRect = table.clone(report.regions.phase)
+	phaseRect.width =
+		math.max(1, math.min(phaseRect.width, report.regions.score.x - phaseRect.x - 12))
 	local phase = panel(parent, "hud.phase", phaseRect)
 	local phaseLabel = Primitives.label(
 		phase,
@@ -245,6 +247,10 @@ local function buildLaunchCard(parent: Instance, report: Report)
 		Tokens.Z.hud + 4,
 		Tokens.Radii.large
 	)
+	-- Keep the launch promise centered when Studio's device simulator swaps cameras
+	-- before the layout remount observes its new viewport.
+	card.AnchorPoint = Vector2.new(0.5, 0.5)
+	card.Position = UDim2.fromScale(0.5, 0.5)
 	Primitives.stroke(card, Tokens.Colors.borderStrong, 2, 0.04)
 
 	local barWidth = width / #Presentation.Sectors

@@ -7,6 +7,32 @@ local WorldParts = require(script.Parent.WorldParts)
 
 local PresentationWorldBuilder = {}
 
+local PIXEL_GLYPHS = table.freeze({
+	A = { "010", "101", "111", "101", "101" },
+	B = { "110", "101", "110", "101", "110" },
+	C = { "011", "100", "100", "100", "011" },
+	D = { "110", "101", "101", "101", "110" },
+	E = { "111", "100", "110", "100", "111" },
+	F = { "111", "100", "110", "100", "100" },
+	G = { "011", "100", "101", "101", "011" },
+	H = { "101", "101", "111", "101", "101" },
+	I = { "111", "010", "010", "010", "111" },
+	K = { "101", "101", "110", "101", "101" },
+	L = { "100", "100", "100", "100", "111" },
+	M = { "101", "111", "111", "101", "101" },
+	N = { "101", "111", "111", "111", "101" },
+	O = { "010", "101", "101", "101", "010" },
+	P = { "110", "101", "110", "100", "100" },
+	Q = { "010", "101", "101", "011", "001" },
+	R = { "110", "101", "110", "101", "101" },
+	S = { "011", "100", "010", "001", "110" },
+	T = { "111", "010", "010", "010", "010" },
+	U = { "101", "101", "101", "101", "111" },
+	V = { "101", "101", "101", "101", "010" },
+	W = { "101", "101", "111", "111", "101" },
+	Y = { "101", "101", "010", "010", "010" },
+})
+
 local function presentationPart(
 	parent: Instance,
 	name: string,
@@ -39,6 +65,49 @@ local function presentationPart(
 			attributes = values,
 		},
 	})
+end
+
+local function buildPhysicalText(
+	parent: Instance,
+	panel: BasePart,
+	name: string,
+	text: string,
+	pixel: number,
+	yOffset: number,
+	color: Color3
+)
+	local normalized = string.gsub(string.upper(text), "—", " ")
+	local advance = pixel * 4
+	local totalWidth = math.max(pixel, #normalized * advance - pixel)
+	for characterIndex = 1, #normalized do
+		local glyph = PIXEL_GLYPHS[string.sub(normalized, characterIndex, characterIndex)]
+		if glyph ~= nil then
+			for rowIndex, row in ipairs(glyph) do
+				for columnIndex = 1, 3 do
+					if string.sub(row, columnIndex, columnIndex) == "1" then
+						local block = Instance.new("Part")
+						block.Name = `{name}Glyph`
+						block.Anchored = true
+						block.CanCollide = false
+						block.CanTouch = false
+						block.CanQuery = false
+						block.CastShadow = false
+						block.Material = Enum.Material.Neon
+						block.Color = color
+						block.Size = Vector3.new(pixel * 0.82, pixel * 0.82, panel.Size.Z + 0.32)
+						local x = totalWidth / 2
+							- (characterIndex - 1) * advance
+							- (columnIndex - 1) * pixel
+						local y = yOffset + (3 - rowIndex) * pixel
+						block.CFrame = panel.CFrame * CFrame.new(x, y, 0)
+						block:SetAttribute("PresentationOnly", true)
+						block:SetAttribute("PhysicalGlyph", true)
+						block.Parent = parent
+					end
+				end
+			end
+		end
+	end
 end
 
 local function addLabel(
@@ -351,6 +420,30 @@ local function buildSectorSign(model: Model, sector)
 	signWayfinding.TextStrokeTransparency = 0
 	signWayfinding.TextWrapped = true
 	signWayfinding.Parent = surfaceGui
+
+	local backSurface = surfaceGui:Clone()
+	backSurface.Name = "SectorSignSurfaceBack"
+	backSurface.Face = Enum.NormalId.Back
+	backSurface.Parent = panel
+
+	buildPhysicalText(
+		model,
+		panel,
+		"SectorTitle",
+		sector.Label,
+		Config.Geometry.sectorSignTitleGlyphPixel,
+		5,
+		Config.Palette.text
+	)
+	buildPhysicalText(
+		model,
+		panel,
+		"SectorRoute",
+		`{sector.Code} TO ALTAR`,
+		Config.Geometry.sectorSignRouteGlyphPixel,
+		-7,
+		sector.Color
+	)
 end
 
 local function buildSectorIdentity(parent: Instance, sector)
@@ -609,6 +702,77 @@ local function buildFootprintRails(
 	end
 end
 
+local function buildMandatoryWarningPanel(
+	parent: Instance,
+	name: string,
+	position: Vector3,
+	lookAt: Vector3,
+	text: string,
+	color: Color3,
+	stablePrefix: string
+)
+	local panelPosition = position
+		+ Vector3.new(0, Config.Geometry.mandatoryWarningPanelCenterHeight, 0)
+	local panel = presentationPart(
+		parent,
+		name,
+		Config.Geometry.mandatoryWarningPanelSize,
+		CFrame.lookAt(panelPosition, Vector3.new(lookAt.X, panelPosition.Y, lookAt.Z)),
+		Config.World.Colors.sectorSignPanel,
+		Config.World.Materials.sectorSignPanel,
+		`PRESENTATION-{stablePrefix}-WARNING-PANEL`,
+		"MandatoryWarningPanel",
+		{ "PresentationPrimitive", "MandatoryWarningPanel" },
+		{ ReadableAtDistance = true, SkinInvariant = true, TimingScale = 1 }
+	)
+
+	local surface = Instance.new("SurfaceGui")
+	surface.Name = "WarningPanelSurface"
+	surface.Face = Enum.NormalId.Front
+	surface.CanvasSize = Config.Geometry.mandatoryWarningCanvasSize
+	surface.AlwaysOnTop = true
+	surface.LightInfluence = 0
+	surface:SetAttribute("PresentationOnly", true)
+	surface.Parent = panel
+
+	local accent = Instance.new("Frame")
+	accent.Name = "WarningAccent"
+	accent.Size = UDim2.new(1, 0, 0, 36)
+	accent.BackgroundColor3 = color
+	accent.BorderSizePixel = 0
+	accent.Parent = surface
+
+	local warningTitle = Instance.new("TextLabel")
+	warningTitle.Name = "WarningTitle"
+	warningTitle.Position = UDim2.fromOffset(32, 52)
+	warningTitle.Size = UDim2.new(1, -64, 1, -78)
+	warningTitle.BackgroundTransparency = 1
+	warningTitle.BorderSizePixel = 0
+	warningTitle.Font = Enum.Font.GothamBlack
+	warningTitle.Text = text
+	warningTitle.TextColor3 = color
+	warningTitle.TextSize = Config.Geometry.mandatoryWarningTextSize
+	warningTitle.TextStrokeColor3 = Config.Palette.nearBlack
+	warningTitle.TextStrokeTransparency = 0
+	warningTitle.TextWrapped = true
+	warningTitle.Parent = surface
+
+	local backSurface = surface:Clone()
+	backSurface.Name = "WarningPanelSurfaceBack"
+	backSurface.Face = Enum.NormalId.Back
+	backSurface.Parent = panel
+
+	buildPhysicalText(
+		parent,
+		panel,
+		"Warning",
+		if stablePrefix == "TRAP" then "TRAP KEEP CLEAR" else "ARENA EDGE",
+		Config.Geometry.mandatoryWarningGlyphPixel,
+		0,
+		color
+	)
+end
+
 local function buildTelegraphWitnesses(parent: Instance)
 	local trapWarning = presentationPart(
 		parent,
@@ -630,13 +794,6 @@ local function buildTelegraphWitnesses(parent: Instance)
 	)
 	addLabel(
 		trapWarning,
-		Config.Telegraphs.TrapWarning.WarningLabel,
-		Config.Telegraphs.TrapWarning.color,
-		"TrapWarning",
-		false
-	)
-	addLabel(
-		trapWarning,
 		Config.Telegraphs.TrapWarning.label,
 		Config.Telegraphs.TrapWarning.color,
 		"TrapWarningAssist",
@@ -646,6 +803,15 @@ local function buildTelegraphWitnesses(parent: Instance)
 		parent,
 		Config.Geometry.trapWitnessPosition,
 		Config.Telegraphs.TrapWarning.footprint,
+		Config.Telegraphs.TrapWarning.color,
+		"TRAP"
+	)
+	buildMandatoryWarningPanel(
+		parent,
+		"TrapWarningPanel",
+		Config.Geometry.trapWitnessPosition,
+		Vector3.zero,
+		Config.Telegraphs.TrapWarning.WarningLabel,
 		Config.Telegraphs.TrapWarning.color,
 		"TRAP"
 	)
@@ -685,13 +851,6 @@ local function buildTelegraphWitnesses(parent: Instance)
 	)
 	addLabel(
 		arenaBoundary,
-		Config.Telegraphs.ArenaBoundary.WarningLabel,
-		Config.Telegraphs.ArenaBoundary.color,
-		"ArenaBoundary",
-		false
-	)
-	addLabel(
-		arenaBoundary,
 		Config.Telegraphs.ArenaBoundary.label,
 		Config.Telegraphs.ArenaBoundary.color,
 		"ArenaBoundaryAssist",
@@ -705,6 +864,15 @@ local function buildTelegraphWitnesses(parent: Instance)
 			Config.Geometry.arenaWitnessPosition.Z
 		),
 		Config.Telegraphs.ArenaBoundary.footprint,
+		Config.Telegraphs.ArenaBoundary.color,
+		"ARENA-BOUNDARY"
+	)
+	buildMandatoryWarningPanel(
+		parent,
+		"ArenaBoundaryWarningPanel",
+		Config.Geometry.arenaWitnessPosition,
+		Config.ArenaTelegraph.center,
+		Config.Telegraphs.ArenaBoundary.WarningLabel,
 		Config.Telegraphs.ArenaBoundary.color,
 		"ARENA-BOUNDARY"
 	)

@@ -173,7 +173,7 @@ local function validate(viewport: Vector2, insets: Insets, requestedTextScale: n
 		viewport.X - normalizedInsets.left - normalizedInsets.right,
 		viewport.Y - normalizedInsets.top - normalizedInsets.bottom
 	)
-	if safeRect.width < 700 or safeRect.height < 320 then
+	if safeRect.width < 700 or safeRect.height < 300 then
 		return unsupported(viewport, "SAFE_AREA_TOO_SMALL")
 	end
 

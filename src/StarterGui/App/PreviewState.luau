@@ -127,7 +127,7 @@ local function waiting(): Preview
 	preview.phaseStatusKey = "status.waiting"
 	preview.phaseDetailKey = "phase.waiting"
 	preview.timer = "--:--"
-	preview.modal = "NEXT_ROUND_WAIT"
+	preview.modal = nil
 	return preview
 end
 
