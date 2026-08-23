@@ -12,8 +12,12 @@ export type SharedState = {
 	outage: boolean,
 	throttleCount: number,
 	conflictCount: number,
+	interruptions: { Interruption },
+	interleave: Interleave?,
 	clockSeconds: number,
 }
+export type Interruption = { operation: string, reason: string, count: number }
+export type Interleave = { operation: string, callback: () -> () }
 export type BackendOptions = {
 	environment: string?,
 	now: number?,
@@ -32,10 +36,12 @@ export type Backend = {
 	read: (self: Backend, key: string) -> unknown?,
 	readRecord: (self: Backend, key: string) -> StoredRecord?,
 	seed: (self: Backend, key: string, value: unknown) -> (),
-	updateAsync: (self: Backend, key: string, transform: Transform) -> Result,
+	updateAsync: (self: Backend, key: string, transform: Transform, operation: string?) -> Result,
 	setOutage: (self: Backend, enabled: boolean) -> (),
 	throttleNext: (self: Backend, count: number) -> (),
 	conflictNext: (self: Backend, count: number) -> (),
+	interruptNext: (self: Backend, operation: string, reason: string, count: number?) -> (),
+	interleaveNext: (self: Backend, operation: string, callback: () -> ()) -> (),
 	server: (self: Backend) -> Backend,
 	exportSnapshot: (self: Backend) -> unknown,
 }
@@ -106,6 +112,8 @@ local function newState(now: number): SharedState
 		outage = false,
 		throttleCount = 0,
 		conflictCount = 0,
+		interruptions = {},
+		interleave = nil,
 		clockSeconds = now,
 	}
 end
@@ -150,7 +158,50 @@ function BackendModel.conflictNext(self: Backend, count: number)
 	backendInternal(self)._state.conflictCount = count
 end
 
-function BackendModel.updateAsync(self: Backend, key: string, transform: Transform): Result
+function BackendModel.interruptNext(
+	self: Backend,
+	operation: string,
+	reason: string,
+	count: number?
+)
+	local selectedCount = count or 1
+	if operation == "" or reason == "" or selectedCount < 1 or selectedCount % 1 ~= 0 then
+		error("BACKEND_INTERRUPTION_INVALID")
+	end
+	table.insert(backendInternal(self)._state.interruptions, {
+		operation = operation,
+		reason = reason,
+		count = selectedCount,
+	})
+end
+
+function BackendModel.interleaveNext(self: Backend, operation: string, callback: () -> ())
+	if operation == "" then
+		error("BACKEND_INTERLEAVE_INVALID")
+	end
+	backendInternal(self)._state.interleave = { operation = operation, callback = callback }
+end
+
+local function consumeInterruption(state: SharedState, operation: string): string?
+	for index, interruption in ipairs(state.interruptions) do
+		if interruption.operation == operation then
+			interruption.count -= 1
+			local reason = interruption.reason
+			if interruption.count == 0 then
+				table.remove(state.interruptions, index)
+			end
+			return reason
+		end
+	end
+	return nil
+end
+
+function BackendModel.updateAsync(
+	self: Backend,
+	key: string,
+	transform: Transform,
+	operation: string?
+): Result
 	if type(key) ~= "string" or key == "" then
 		return { ok = false, reason = "KEY_INVALID" }
 	end
@@ -180,6 +231,21 @@ function BackendModel.updateAsync(self: Backend, key: string, transform: Transfo
 			value = currentValue,
 			revision = currentRevision,
 		}
+	end
+	local operationName = operation or "update"
+	local interleave = state.interleave
+	if interleave ~= nil and interleave.operation == operationName then
+		state.interleave = nil
+		interleave.callback()
+		local latest = state.records[key]
+		local latestRevision = if latest == nil then 0 else latest.revision
+		if latestRevision ~= currentRevision then
+			return { ok = false, reason = "BACKEND_CONFLICT" }
+		end
+	end
+	local interrupted = consumeInterruption(state, operationName)
+	if interrupted ~= nil then
+		return { ok = false, reason = interrupted }
 	end
 	local nextRecord: StoredRecord = {
 		revision = currentRevision + 1,

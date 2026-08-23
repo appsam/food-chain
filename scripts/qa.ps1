@@ -80,18 +80,34 @@ try {
         $missing = @()
         if ($provided.Count -gt 0) { $missing = @($required | Where-Object { $_ -notin $provided }) }
         Add-QACheck "persistence-injection-matrix" ($unknown.Count -eq 0 -and $missing.Count -eq 0) "adapter=$Adapter clock=$Clock provided=$($provided -join ',') missing=$($missing -join ',') unknown=$($unknown -join ',')"
-        $serviceSource = Get-Content -LiteralPath (Join-Path $root "src\ServerScriptService\Services\DataService.luau") -Raw
-        $backendSource = Get-Content -LiteralPath (Join-Path $root "tests\support\LocalAtomicUpdateBackend.luau") -Raw
-        $suiteSource = Get-Content -LiteralPath (Join-Path $root "tests\server\PersistenceSuite.luau") -Raw
-        Add-QACheck "persistence-local-backend" ($serviceSource.Contains("FoodChainPlayer_v1_") -and $serviceSource.Contains("LEASE_SECONDS") -and $serviceSource.Contains("AUTOSAVE_SECONDS") -and $backendSource.Contains("updateAsync") -and $backendSource.Contains("exportSnapshot")) "keyspace=$($serviceSource.Contains('FoodChainPlayer_v1_')) lease=$($serviceSource.Contains('LEASE_SECONDS')) autosave=$($serviceSource.Contains('AUTOSAVE_SECONDS')) updateAsync=$($backendSource.Contains('updateAsync')) snapshot=$($backendSource.Contains('exportSnapshot'))"
-        Add-QACheck "persistence-scenarios" ($suiteSource.Contains("takeover") -and $suiteSource.Contains("15000") -and $suiteSource.Contains("fromSnapshot") -and $suiteSource.Contains("VirtualProfileStore")) "lease=$($suiteSource.Contains('takeover')) headroom=$($suiteSource.Contains('15000')) restart=$($suiteSource.Contains('fromSnapshot')) parity=$($suiteSource.Contains('VirtualProfileStore'))"
-        if ($StudioId) {
-            $mode = if ($provided.Count -eq 0) { "happy" } else { "failure" }
-            $studio = Invoke-QAScript -Name "persistence-studio-$mode" -ScriptPath (Join-Path $root "scripts\run-todo17-studio-qa.ps1") -Arguments @("-Mode", $mode, "-StudioId", $StudioId, "-Seed", $Seed, "-ReportPath", (Join-Path $outputRoot "studio-$mode.json"))
-            if (-not $studio) { throw "PERSISTENCE_STUDIO_RESULT_MISSING" }
-        } else {
-            Add-QACheck "persistence-runtime-studio" $true "runtime=covered-by-external-MCP-artifact; supply -StudioId for this wrapper's live invocation"
+        $studioArguments = @("-Mode", "all", "-Seed", $Seed, "-ReportPath", (Join-Path $outputRoot "studio-all.json"))
+        if ($StudioId) { $studioArguments += @("-StudioId", $StudioId) }
+        $studio = Invoke-QAScript -Name "persistence-runtime-local-atomic" -ScriptPath (Join-Path $root "scripts\run-todo17-studio-qa.ps1") -Arguments $studioArguments
+        if (-not $studio) { throw "PERSISTENCE_STUDIO_RESULT_MISSING" }
+        $studioReport = $null
+        try { $studioReport = $studio.stdout | ConvertFrom-Json -Depth 60 } catch {}
+        $runtimeResults = if ($null -eq $studioReport) { @() } else { @($studioReport.testResult.results) }
+        $parityResult = @($runtimeResults | Where-Object { $_.test -ceq "todo11-and-todo16-normalized-state-event-adapter-parity" -and $_.status -ceq "PASS" })
+        $failureResult = @($runtimeResults | Where-Object { $_.test -ceq "timeout-failed-release-shutdown-and-concurrent-takeover-injections" -and $_.status -ceq "PASS" })
+        $suiteOracle = @($runtimeResults | Where-Object { $_.test -ceq "complete-todo11-and-todo16-unit-oracles-are-invoked" -and $_.status -ceq "PASS" })
+        Add-QACheck "persistence-adapter-parity" ($parityResult.Count -eq 1 -and $suiteOracle.Count -eq 1) "runtimeResults=$($runtimeResults.Count) parity=$($parityResult.Count) completeSuites=$($suiteOracle.Count)"
+        Add-QACheck "persistence-failure-injections" ($failureResult.Count -eq 1) "runtimeResults=$($runtimeResults.Count) failureMatrix=$($failureResult.Count)"
+        $parityArtifact = [ordered]@{
+            schemaVersion = 1
+            status = if ($parityResult.Count -eq 1 -and $suiteOracle.Count -eq 1) { "PASS" } else { "FAIL" }
+            seed = $Seed
+            completeSuites = if ($suiteOracle.Count -eq 1) { $suiteOracle[0].observable } else { $null }
+            normalizedParity = if ($parityResult.Count -eq 1) { $parityResult[0].observable } else { $null }
         }
+        Write-FoodChainJson -Value $parityArtifact -Path (Join-Path $outputRoot "adapter-parity.json") -Depth 60
+        $failureArtifact = [ordered]@{
+            schemaVersion = 1
+            status = if ($failureResult.Count -eq 1) { "PASS" } else { "FAIL" }
+            seed = $Seed
+            injectionTokens = $required
+            observable = if ($failureResult.Count -eq 1) { $failureResult[0].observable } else { $null }
+        }
+        Write-FoodChainJson -Value $failureArtifact -Path (Join-Path $outputRoot "failure-injections.json") -Depth 60
     }
 
     New-Item -ItemType Directory -Path $fixtureDirectory -Force | Out-Null

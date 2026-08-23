@@ -69,7 +69,8 @@ export type Backend = {
 	updateAsync: (
 		self: Backend,
 		key: string,
-		transform: (current: unknown?, revision: number) -> unknown?
+		transform: (current: unknown?, revision: number) -> unknown?,
+		operation: string?
 	) -> BackendResult,
 	clock: (self: Backend) -> Clock,
 	exportSnapshot: (self: Backend) -> unknown,
@@ -500,7 +501,10 @@ local function normalizeProfile(value: unknown, now: number): (Profile?, string?
 end
 
 local function isRetryable(reason: string?): boolean
-	return reason == "BACKEND_CONFLICT" or reason == "BACKEND_THROTTLED" or reason == "CONFLICT"
+	return reason == "BACKEND_CONFLICT"
+		or reason == "BACKEND_THROTTLED"
+		or reason == "BACKEND_TIMEOUT"
+		or reason == "CONFLICT"
 end
 
 local function cloneProfile(profile: Profile): Profile
@@ -598,12 +602,13 @@ end
 local function retryUpdate(
 	self: DataService,
 	key: string,
-	transform: (unknown?, number) -> unknown?
+	transform: (unknown?, number) -> unknown?,
+	operation: string
 ): (BackendResult, number)
 	local internal = serviceInternal(self)
 	local retries = 0
 	for attempt = 0, #RETRY_DELAYS do
-		local result = internal._backend:updateAsync(key, transform)
+		local result = internal._backend:updateAsync(key, transform, operation)
 		if result.ok then
 			return result, retries
 		end
@@ -684,7 +689,8 @@ function ServiceModel.load(self: DataService, userId: number): Result
 			}
 			profile.updatedAt = internal._clock:now()
 			return profile
-		end
+		end,
+		"load"
 	)
 	if not result.ok then
 		return {
@@ -740,7 +746,8 @@ function ServiceModel.save(self: DataService, userId: number, patch: SavePatch?)
 			end
 			profile.updatedAt = internal._clock:now()
 			return profile
-		end
+		end,
+		"save"
 	)
 	if not result.ok then
 		return {
@@ -818,7 +825,9 @@ function ServiceModel.commitEconomy(
 				transformReason = "SESSION_LEASE_EXPIRED"
 				return nil
 			end
-			if request.economySeq == profile.lastCommittedEconomySeq then
+			local isAbort = request.gadgetMutation ~= nil
+				and request.gadgetMutation.kind == "abortOperation"
+			if request.economySeq == profile.lastCommittedEconomySeq and not isAbort then
 				transformReason = "ECONOMY_SEQ_DUPLICATE"
 				return nil
 			end
@@ -882,7 +891,8 @@ function ServiceModel.commitEconomy(
 			nextProfile.lastCommittedEconomySeq = request.economySeq
 			nextProfile.updatedAt = internal._clock:now()
 			return nextProfile
-		end
+		end,
+		"commit"
 	)
 	if not result.ok then
 		return {
@@ -932,7 +942,8 @@ function ServiceModel.renew(self: DataService, userId: number): Result
 			lease.expiresAt = internal._clock:now() + LEASE_SECONDS
 			profile.updatedAt = internal._clock:now()
 			return profile
-		end
+		end,
+		"renew"
 	)
 	if not result.ok then
 		return {
@@ -978,7 +989,8 @@ function ServiceModel.release(self: DataService, userId: number): Result
 			profile.sessionLease = nil
 			profile.updatedAt = internal._clock:now()
 			return profile
-		end
+		end,
+		"release"
 	)
 	if not result.ok then
 		return {
