@@ -138,6 +138,75 @@ local tests = {
 		end,
 	},
 	{
+		name = "exact-receipt-contention-replays-after-stale-precheck-without-safety-latch",
+		class = "happy",
+		run = function(_seed: number): unknown
+			local backend = LocalAtomicUpdateBackend.new({ environment = "exact-race", now = 20 })
+			local dataA = DataService.new({
+				backend = backend,
+				environment = "exact-race",
+				ownerToken = TOKEN_A,
+			})
+			local dataB = DataService.new({
+				backend = backend:server(),
+				environment = "exact-race",
+				ownerToken = TOKEN_A,
+			})
+			expect(dataA:load(1807).ok, "A load")
+			expect(dataB:load(1807).ok, "B load")
+			local exact = {
+				purchaseId = "exact-race-1",
+				productId = "1001",
+				grantHash = "SealCharm:1:fixture-v1",
+			}
+			local competing: DataService.Result? = nil
+			backend:interleaveNext("commit", function()
+				competing = dataB:commitEconomy(1807, {
+					economySeq = 1,
+					coinDelta = 0,
+					stockDeltas = { SealCharm = 1 },
+					receipt = exact,
+				})
+			end)
+			local raced = dataA:commitEconomy(1807, {
+				economySeq = 2,
+				coinDelta = 0,
+				stockDeltas = { SealCharm = 1 },
+				receipt = exact,
+			})
+			expect(competing ~= nil and competing.ok, "competing durable commit")
+			local safety = backend:read("commerce-safety:exact-race")
+			expect(
+				raced.ok and raced.replay == true,
+				`stale precheck exact replay: reason={tostring(raced.reason)} digest={tostring(
+					raced.conflictDigest
+				)} safetyRecord={type(safety)}`
+			)
+			local replay = MonetizationService.new({ dataService = dataA }):processReceipt(
+				receipt("exact-race-1", 1001, 1807, "SealCharm:1:fixture-v1")
+			)
+			equal(replay.decision, "PurchaseGranted", "exact contention decision")
+			equal(replay.reason, "EXACT_RECEIPT_REPLAY", "exact contention reason")
+			equal(replay.stock, 1, "exact contention stock")
+			local stored = backend:read(dataA:recordKey(1807)) :: DataService.Profile
+			local ledgerCount = 0
+			for _ in pairs(stored.processedReceiptIds) do
+				ledgerCount += 1
+			end
+			equal(ledgerCount, 1, "exact contention ledger count")
+			equal(stored.namedStock.SealCharm, 1, "exact contention durable stock")
+			equal(safety, nil, "exact contention safety disabled set empty")
+			return {
+				decision = replay.decision,
+				reason = replay.reason,
+				stock = replay.stock,
+				ledger = ledgerCount,
+				safetyDisabled = 0,
+				retried = raced.retried,
+			}
+		end,
+	},
+	{
 		name = "conflict-latches-both-ids-fleet-wide-without-unrelated-disable",
 		class = "failure",
 		run = function(_seed: number): unknown
@@ -202,12 +271,45 @@ local tests = {
 			)
 			local safety =
 				restartedBackend:read("commerce-safety:conflict") :: DataService.CommerceSafety
+			local hashBackend =
+				LocalAtomicUpdateBackend.new({ environment = "hash-conflict", now = 7 })
+			local hashData = DataService.new({
+				backend = hashBackend,
+				environment = "hash-conflict",
+				ownerToken = TOKEN_A,
+			})
+			expect(hashData:load(1808).ok, "hash load")
+			local hashService = MonetizationService.new({ dataService = hashData })
+			equal(
+				hashService:processReceipt(
+					receipt("hash-collision", 1003, 1808, "DecoyOffering:1:fixture-v1")
+				).decision,
+				"PurchaseGranted",
+				"hash initial"
+			)
+			local hashConflict = hashService:processReceipt(
+				receipt("hash-collision", 1003, 1808, "DecoyOffering:1:different")
+			)
+			equal(hashConflict.reason, "RECEIPT_ID_CONFLICT", "different hash conflict")
+			local hashProfile = hashData:readProfile(1808) :: DataService.Profile
+			equal(hashProfile.namedStock.DecoyOffering, 1, "different hash no mutation")
+			equal(
+				hashProfile.processedReceiptIds["hash-collision"].grantHash,
+				"DecoyOffering:1:fixture-v1",
+				"different hash ledger unchanged"
+			)
+			local hashSafety =
+				hashBackend:read("commerce-safety:hash-conflict") :: DataService.CommerceSafety
+			equal(hashSafety.disabledProductIds["1003"], true, "different hash latched")
 			return {
 				reason = conflict.reason,
 				digest = conflict.conflictDigest,
 				disabled1001 = safety.disabledProductIds["1001"],
 				disabled1002 = safety.disabledProductIds["1002"],
 				unrelated = safety.disabledProductIds["1003"] == nil,
+				differentHash = hashConflict.reason,
+				differentHashLatched = hashSafety.disabledProductIds["1003"],
+				differentHashStock = hashProfile.namedStock.DecoyOffering,
 			}
 		end,
 	},

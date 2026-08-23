@@ -946,6 +946,7 @@ function ServiceModel.commitEconomy(
 		end
 	end
 	local transformReason: string? = nil
+	local transformReplay = false
 	local result, retries = retryUpdate(
 		self,
 		self:recordKey(userId),
@@ -963,6 +964,21 @@ function ServiceModel.commitEconomy(
 			if lease.expiresAt <= internal._clock:now() then
 				transformReason = "SESSION_LEASE_EXPIRED"
 				return nil
+			end
+			if request.receipt ~= nil then
+				local receipt = request.receipt
+				local existing = profile.processedReceiptIds[receipt.purchaseId]
+				if existing ~= nil then
+					if
+						existing.productId == receipt.productId
+						and existing.grantHash == receipt.grantHash
+					then
+						transformReplay = true
+						return profile
+					end
+					transformReason = "RECEIPT_ID_CONFLICT"
+					return nil
+				end
 			end
 			local isAbort = request.gadgetMutation ~= nil
 				and request.gadgetMutation.kind == "abortOperation"
@@ -1016,10 +1032,6 @@ function ServiceModel.commitEconomy(
 			end
 			if request.receipt ~= nil then
 				local receipt = request.receipt
-				if nextProfile.processedReceiptIds[receipt.purchaseId] ~= nil then
-					transformReason = "RECEIPT_ID_CONFLICT"
-					return nil
-				end
 				nextProfile.processedReceiptIds[receipt.purchaseId] = {
 					productId = receipt.productId,
 					grantHash = receipt.grantHash,
@@ -1069,6 +1081,7 @@ function ServiceModel.commitEconomy(
 	return {
 		ok = true,
 		profile = cloneProfile(profile),
+		replay = transformReplay,
 		revision = result.revision,
 		retried = retries,
 	}
