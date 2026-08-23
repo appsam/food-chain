@@ -28,6 +28,15 @@ $accessibilityMarkers = @("FoodChainApp", "ColorAssist", "ReducedMotion", "Color
 $missingAccessibility = @($accessibilityMarkers | Where-Object { ($controller + $builder) -notmatch [regex]::Escape($_) })
 Add-BehaviorCheck "accessibility-applied-to-rendering" ($missingAccessibility.Count -eq 0) "missing=$($missingAccessibility -join ',')"
 
+$reducedMotionPatterns = @(
+    'if\s+reducedMotion\s+then\s+Config\.Quality\.ReducedMotion\.transitionSeconds',
+    'if\s+transitionSeconds\s*<=\s*0\s+then',
+    'task\.delay\(transitionSeconds'
+)
+$missingReducedMotion = @($reducedMotionPatterns | Where-Object { $controller -notmatch $_ })
+$zeroTransitionToken = $config -match 'ReducedMotion\s*=\s*table\.freeze\(\{\s*transitionSeconds\s*=\s*0'
+Add-BehaviorCheck "reduced-motion-removes-feedback-transition" ($zeroTransitionToken -and $missingReducedMotion.Count -eq 0) "zeroTransitionToken=$zeroTransitionToken missing=$($missingReducedMotion -join ',')"
+
 $eventMarkers = @("FoodChainCraftResult", "FoodChainCombatResult", "FoodChainGadgetResult", "OnClientEvent", "FoodChainClaimReceiptCount", "ScoreAwarded")
 $missingEvents = @($eventMarkers | Where-Object { $controller -notmatch [regex]::Escape($_) })
 Add-BehaviorCheck "feedback-wired-to-client-events" ($missingEvents.Count -eq 0) "missing=$($missingEvents -join ',')"

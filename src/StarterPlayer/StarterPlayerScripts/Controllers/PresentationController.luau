@@ -214,6 +214,12 @@ end
 
 function PresentationController.showFeedback(feedbackName: FeedbackName, target: Instance)
 	local feedback = Config.Telegraphs[feedbackName]
+	local transitionSeconds = if reducedMotion
+		then Config.Quality.ReducedMotion.transitionSeconds
+		else feedback.duration
+	if transitionSeconds <= 0 then
+		return
+	end
 	generation += 1
 	local ownGeneration = generation
 	local highlight = Instance.new("Highlight")
@@ -227,7 +233,7 @@ function PresentationController.showFeedback(feedbackName: FeedbackName, target:
 	highlight:SetAttribute("ReducedMotion", reducedMotion)
 	highlight.Parent = target
 	table.insert(highlights, highlight)
-	task.delay(feedback.duration, function()
+	task.delay(transitionSeconds, function()
 		if ownGeneration <= generation and highlight.Parent ~= nil then
 			highlight:Destroy()
 		end
