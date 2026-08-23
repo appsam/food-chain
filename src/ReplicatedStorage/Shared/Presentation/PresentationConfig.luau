@@ -401,6 +401,6 @@ return table.freeze({
 		position = Vector3.new(0, 22, 300),
 		anchorSize = Vector3.new(72, 40, 4),
 		canvasSize = UDim2.fromOffset(960, 540),
-		maxDistance = 800,
+		maxDistance = 220,
 	}),
 })

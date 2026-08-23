@@ -92,7 +92,10 @@ Add-BehaviorCheck "semantic-world-presentation-tokens" ($forbiddenWorldColorCons
 $launchLive = $config -match 'renderMode\s*=\s*"live-procedural-screen-card"' `
     -and $hud -match 'buildLaunchCard' `
     -and $hud -match 'Presentation\.Launch\.title' `
-    -and $hud -match 'Presentation\.Launch\.tagline'
+    -and $hud -match 'Presentation\.Launch\.tagline' `
+    -and $builder -match 'billboard\.Name\s*=\s*"LaunchBillboard"' `
+    -and $builder -match 'billboard\.AlwaysOnTop\s*=\s*false' `
+    -and $config -match 'maxDistance\s*=\s*2[0-9]{2}'
 Add-BehaviorCheck "live-launch-card-copy" $launchLive "liveSurface=$($hud -match 'buildLaunchCard') requiredCopy=$($hud -match 'Presentation\.Launch\.tagline')"
 
 $mobileCopyBacking = $hud -match 'local function workflowCopy' `

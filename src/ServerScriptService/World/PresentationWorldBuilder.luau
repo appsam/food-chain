@@ -874,7 +874,7 @@ local function buildLaunchSurface(parent: Instance)
 	local billboard = Instance.new("BillboardGui")
 	billboard.Name = "LaunchBillboard"
 	billboard.Size = Config.Launch.canvasSize
-	billboard.AlwaysOnTop = true
+	billboard.AlwaysOnTop = false
 	billboard.MaxDistance = Config.Launch.maxDistance
 	billboard.LightInfluence = 0
 	billboard:SetAttribute("PresentationOnly", true)
