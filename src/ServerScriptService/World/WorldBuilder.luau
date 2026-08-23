@@ -6,6 +6,7 @@ local Workspace = game:GetService("Workspace")
 local ArenaWorldBuilder = require(script.Parent.ArenaWorldBuilder)
 local CollectionWorldBuilder = require(script.Parent.CollectionWorldBuilder)
 local Config = require(script.Parent.WorldConfig)
+local PresentationWorldBuilder = require(script.Parent.PresentationWorldBuilder)
 local WorldFingerprint = require(script.Parent.WorldFingerprint)
 local WorldParts = require(script.Parent.WorldParts)
 
@@ -25,6 +26,7 @@ local function buildCandidate(): Model
 	})
 	CollectionWorldBuilder.build(root)
 	ArenaWorldBuilder.build(root)
+	PresentationWorldBuilder.build(root)
 	root:SetAttribute("TopologyFingerprint", WorldFingerprint.compute(root))
 	return root
 end

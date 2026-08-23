@@ -1,0 +1,276 @@
+--!strict
+
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+
+local Config = require(ReplicatedStorage.Shared.Presentation.PresentationConfig)
+local WorldParts = require(script.Parent.WorldParts)
+
+local PresentationWorldBuilder = {}
+
+local function presentationPart(
+	parent: Instance,
+	name: string,
+	size: Vector3,
+	cframe: CFrame,
+	color: Color3,
+	material: Enum.Material,
+	stableId: string,
+	spatialKind: string,
+	tags: { string },
+	attributes: { [string]: string | number | boolean }?
+): Part
+	local values = attributes or {}
+	values.PresentationOnly = true
+	return WorldParts.createPart(parent, {
+		name = name,
+		size = size,
+		cframe = cframe,
+		color = color,
+		material = material,
+		canCollide = false,
+		canTouch = false,
+		canQuery = false,
+		castShadow = false,
+		metadata = {
+			stableId = stableId,
+			spatialKind = spatialKind,
+			tags = tags,
+			attributes = values,
+		},
+	})
+end
+
+local function addLabel(anchor: BasePart, text: string, color: Color3, identity: string)
+	local billboard = Instance.new("BillboardGui")
+	billboard.Name = "IdentityLabel"
+	billboard.Size = Config.Geometry.labelSize
+	billboard.StudsOffset = Config.Geometry.labelStudsOffset
+	billboard.AlwaysOnTop = true
+	billboard.MaxDistance = Config.Geometry.labelMaxDistance
+	billboard:SetAttribute("PresentationOnly", true)
+	billboard:SetAttribute("Identity", identity)
+	billboard.Parent = anchor
+
+	local label = Instance.new("TextLabel")
+	label.Name = "Label"
+	label.Size = UDim2.fromScale(1, 1)
+	label.BackgroundTransparency = 1
+	label.Font = Enum.Font.GothamBold
+	label.TextSize = Config.Geometry.labelTextSize
+	label.TextColor3 = color
+	label.TextStrokeColor3 = Config.Palette.nearBlack
+	label.TextStrokeTransparency = 0
+	label.Text = text
+	label.Parent = billboard
+end
+
+local function buildSectorIdentity(parent: Instance, sector)
+	local model = WorldParts.createModel(parent, sector.Code, {
+		stableId = `PRESENTATION-{sector.Code}`,
+		spatialKind = "SectorIdentity",
+		tags = { "SectorIdentity", sector.Code },
+		attributes = {
+			PresentationOnly = true,
+			SectorId = sector.Id,
+			IdentityCode = sector.Code,
+		},
+	})
+	local frame = CFrame.new(sector.Center + Config.Geometry.identityOffset)
+		* CFrame.Angles(0, math.rad(sector.Rotation), 0)
+	local base = presentationPart(
+		model,
+		"IdentityBase",
+		Config.Geometry.identityBase,
+		frame,
+		Config.Palette.nearBlack,
+		Enum.Material.Slate,
+		`PRESENTATION-{sector.Code}-BASE`,
+		"SectorIdentityBase",
+		{ "PresentationPrimitive" },
+		{ SectorId = sector.Id }
+	)
+	for bladeIndex = 1, sector.Index do
+		local lateral = (bladeIndex - (sector.Index + 1) / 2) * Config.Geometry.identityBladeSpacing
+		local bladeFrame = frame
+			* CFrame.new(lateral, Config.Geometry.identityStem.Y / 2, 0)
+			* CFrame.Angles(
+				0,
+				math.rad((bladeIndex - 1) * Config.Geometry.identityBladeYaw),
+				math.rad(
+					if bladeIndex % 2 == 0
+						then Config.Geometry.identityBladeTilt
+						else -Config.Geometry.identityBladeTilt
+				)
+			)
+		presentationPart(
+			model,
+			`IdentityBlade{bladeIndex}`,
+			if bladeIndex == 1 then Config.Geometry.identityStem else Config.Geometry.identityBlade,
+			bladeFrame,
+			sector.Color,
+			if sector.Index == 2 then Enum.Material.Sandstone else Enum.Material.SmoothPlastic,
+			`PRESENTATION-{sector.Code}-BLADE-{bladeIndex}`,
+			"SectorIdentityBlade",
+			{ "PresentationPrimitive" },
+			{ SectorId = sector.Id, BladeIndex = bladeIndex }
+		)
+	end
+	addLabel(base, sector.Label, sector.Color, sector.Code)
+end
+
+local function buildSilhouettes(parent: Instance)
+	local definitions = {
+		{ kind = "IngredientSilhouette", color = Config.Palette.cyan },
+		{ kind = "RecipeSilhouette", color = Config.Palette.green },
+		{ kind = "GadgetSilhouette", color = Config.Palette.amber },
+	}
+	for index, definition in ipairs(definitions) do
+		local center = Config.Geometry.silhouetteOrigin
+			+ Vector3.new((index - 2) * Config.Geometry.silhouetteSpacing, 0, 0)
+		local model = WorldParts.createModel(parent, definition.kind, {
+			stableId = `PRESENTATION-{string.upper(definition.kind)}`,
+			spatialKind = definition.kind,
+			tags = { definition.kind, "GameplaySilhouette" },
+			attributes = { PresentationOnly = true, SilhouetteIndex = index },
+		})
+		presentationPart(
+			model,
+			"Base",
+			Config.Geometry.silhouetteBase,
+			CFrame.new(center),
+			Config.Palette.nearBlack,
+			Enum.Material.Slate,
+			`SILHOUETTE-{index}-BASE`,
+			definition.kind,
+			{ "PresentationPrimitive" },
+			nil
+		)
+		presentationPart(
+			model,
+			"Body",
+			Config.Geometry.silhouetteBody,
+			CFrame.new(center + Vector3.new(0, Config.Geometry.silhouetteBody.Y / 2, 0)),
+			definition.color,
+			Enum.Material.SmoothPlastic,
+			`SILHOUETTE-{index}-BODY`,
+			definition.kind,
+			{ "PresentationPrimitive" },
+			nil
+		)
+		presentationPart(
+			model,
+			"Top",
+			Config.Geometry.silhouetteTop,
+			CFrame.new(center + Vector3.new(0, Config.Geometry.silhouetteBody.Y, 0))
+				* CFrame.Angles(0, math.rad(index * 30), 0),
+			Config.Palette.text,
+			Enum.Material.SmoothPlastic,
+			`SILHOUETTE-{index}-TOP`,
+			definition.kind,
+			{ "PresentationPrimitive" },
+			nil
+		)
+	end
+end
+
+local function buildAltarCrown(parent: Instance)
+	for index = 1, 4 do
+		local angle = math.rad((index - 1) * 90)
+		local position = Vector3.new(
+			math.cos(angle) * Config.Geometry.altarRibRadius,
+			Config.Geometry.altarRib.Y / 2,
+			math.sin(angle) * Config.Geometry.altarRibRadius
+		)
+		presentationPart(
+			parent,
+			`AltarRib{index}`,
+			Config.Geometry.altarRib,
+			CFrame.new(position),
+			Config.Palette.text,
+			Enum.Material.Marble,
+			`PRESENTATION-ALTAR-RIB-{index}`,
+			"AltarPresentation",
+			{ "AltarPresentation", "PresentationPrimitive" },
+			{ FaceIndex = index }
+		)
+	end
+	presentationPart(
+		parent,
+		"AltarCrown",
+		Config.Geometry.altarCrown,
+		CFrame.new(0, Config.Geometry.altarRib.Y, 0),
+		Config.Palette.amber,
+		Enum.Material.SmoothPlastic,
+		"PRESENTATION-ALTAR-CROWN",
+		"AltarPresentation",
+		{ "AltarPresentation", "PresentationPrimitive" },
+		nil
+	)
+end
+
+local function buildTelegraphWitnesses(parent: Instance)
+	presentationPart(
+		parent,
+		"TrapWarning",
+		Config.Geometry.telegraphTrap,
+		CFrame.new(Config.Geometry.trapWitnessPosition),
+		Config.Telegraphs.TrapWarning.color,
+		Enum.Material.Neon,
+		"PRESENTATION-TRAP-WARNING",
+		"MandatoryTelegraph",
+		{ "MandatoryTelegraph", "TrapWarning" },
+		{
+			Footprint = Config.Telegraphs.TrapWarning.footprint,
+			TimingScale = Config.Telegraphs.TrapWarning.timingScale,
+			ShapeVersion = "v1",
+			SkinInvariant = true,
+		}
+	)
+	presentationPart(
+		parent,
+		"ArenaBoundary",
+		Config.Geometry.telegraphBoundary,
+		CFrame.new(Config.Geometry.arenaWitnessPosition),
+		Config.Telegraphs.ArenaBoundary.color,
+		Enum.Material.Neon,
+		"PRESENTATION-ARENA-BOUNDARY",
+		"MandatoryTelegraph",
+		{ "MandatoryTelegraph", "ArenaBoundary" },
+		{
+			Footprint = Config.Telegraphs.ArenaBoundary.footprint,
+			TimingScale = Config.Telegraphs.ArenaBoundary.timingScale,
+			ShapeVersion = "v1",
+			SkinInvariant = true,
+		}
+	)
+end
+
+function PresentationWorldBuilder.build(root: Instance)
+	local presentation = WorldParts.createModel(root, "Presentation", {
+		stableId = "PRESENTATION-ROOT",
+		spatialKind = "PresentationRoot",
+		tags = { "FoodChainPresentation" },
+		attributes = { PresentationOnly = true, PresentationVersion = Config.Version },
+	})
+	local sectors = WorldParts.createModel(presentation, "SectorIdentities", {
+		stableId = "PRESENTATION-SECTORS",
+		spatialKind = "PresentationGroup",
+		tags = { "PresentationGroup" },
+		attributes = { PresentationOnly = true },
+	})
+	for _, sector in ipairs(Config.Sectors) do
+		buildSectorIdentity(sectors, sector)
+	end
+	local silhouettes = WorldParts.createModel(presentation, "Silhouettes", {
+		stableId = "PRESENTATION-SILHOUETTES",
+		spatialKind = "PresentationGroup",
+		tags = { "PresentationGroup" },
+		attributes = { PresentationOnly = true },
+	})
+	buildSilhouettes(silhouettes)
+	buildAltarCrown(presentation)
+	buildTelegraphWitnesses(presentation)
+	return presentation
+end
+
+return table.freeze(PresentationWorldBuilder)

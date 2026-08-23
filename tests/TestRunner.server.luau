@@ -32,6 +32,7 @@ if
 		and string.sub(rawArgs, 1, 7) ~= "todo16:"
 		and string.sub(rawArgs, 1, 7) ~= "todo17:"
 		and string.sub(rawArgs, 1, 7) ~= "todo18:"
+		and string.sub(rawArgs, 1, 7) ~= "todo19:"
 	)
 then
 	return
@@ -89,6 +90,7 @@ if
 	or string.sub(rawArgs, 1, 7) == "todo16:"
 	or string.sub(rawArgs, 1, 7) == "todo17:"
 	or string.sub(rawArgs, 1, 7) == "todo18:"
+	or string.sub(rawArgs, 1, 7) == "todo19:"
 then
 	local expectedCommit = parts[6]
 	local expectedTree = parts[7]
@@ -173,6 +175,7 @@ local suiteModules = {
 	{ name = "ui", parent = "Integration", module = "UiSuite" },
 	{ name = "purchase-ui", parent = "Integration", module = "PurchaseUiSuite" },
 	{ name = "topology", parent = "Integration", module = "TopologySuite" },
+	{ name = "presentation", parent = "Integration", module = "PresentationSuite" },
 	{ name = "input", parent = "Input", module = "InputSuite" },
 	{ name = "round", parent = "Round", module = "RoundSuite" },
 	{ name = "spawn", parent = "Spawn", module = "SpawnSuite" },

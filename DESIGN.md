@@ -48,10 +48,16 @@ The interface is a quiet tactical instrument panel over a bright world. Informat
 - `IconButton`: primitive icon, label, focus treatment, and tooltip behavior.
 - `ModalHost`: one active overlay selected by locked priority; recipe/inventory, replacement, settings, and generic status shells.
 - `ToastHost`: deterministic, deduplicated two-second errors that do not mutate shell state.
+- `SectorIdentity`: one original low-poly landmark family and a Gotham world label per collection sector; decorative parts never collide or query.
+- `GameplaySilhouette`: primitive-only ingredient, recipe, and gadget markers that remain legible at the mobile-low effect tier.
+- `MandatoryTelegraph`: fixed-shape trap and arena-boundary markers. Quality, motion, color assist, and paid skins may add labels or reduce decoration but never change warning footprint or timing.
+- `PresentationFeedback`: non-authoritative hit, score, craft, and pickup feedback with simultaneous visual and spatial-audio hooks; gameplay outcomes never read presentation state.
 
 ## 7. Tokens and states
 
 All color, spacing, radius, type, control, motion, safe-area, and z-order values live in `DesignTokens.luau`. Semantic colors are distinct. Modal z-order exceeds HUD; toast exceeds modal. Overlay priorities live in `OverlayConfig.luau`, separate from gameplay state authority.
+
+World-presentation color, geometry, lighting, audio attenuation, telegraph footprint, effect-quality, and launch-capture tokens live in `PresentationConfig.luau`. `DesktopHigh` and `MobileLow` may vary decorative density only. `ColorAssist` adds short semantic labels, and `ReducedMotion` removes transitions without removing mandatory warnings. Phase lighting stays bright enough to preserve collision edges and uses no blur, gradients, or decorative glow.
 
 ## 8. Quality dials
 

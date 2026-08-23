@@ -11,6 +11,7 @@ local AppController = require(appFolder:WaitForChild("AppController"))
 local PreviewState = require(appFolder:WaitForChild("PreviewState"))
 local InputController = require(script.Parent.Controllers.InputController)
 local CraftingController = require(script.Parent.Controllers.CraftingController)
+local PresentationController = require(script.Parent.Controllers.PresentationController)
 
 local camera = workspace.CurrentCamera
 while camera == nil do
@@ -37,6 +38,7 @@ local function mountForViewport()
 end
 
 mountForViewport()
+PresentationController.start()
 local remoteInstance = ReplicatedStorage:WaitForChild("FoodChainInputIntent", 30)
 if remoteInstance == nil or not remoteInstance:IsA("RemoteEvent") then
 	error("INPUT_REMOTE_MISSING")
@@ -82,5 +84,6 @@ script.Destroying:Once(function()
 	characterConnection:Disconnect()
 	InputController.stop()
 	CraftingController.stop()
+	PresentationController.stop()
 	AppController.unmount()
 end)
