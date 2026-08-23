@@ -41,6 +41,7 @@ try {
         $presentation = Get-Todo18UiBody "src/StarterGui/App/PurchasePresentation.luau" @{}
         $suite = Get-Todo18UiBody "tests/integration/PurchaseUiSuite.luau" @{
             'local StarterGui = game:GetService("StarterGui")' = ''
+            'local ModalView = require(StarterGui.App.ModalView)' = 'local ModalView = {}'
             'local PurchasePresentation = require(StarterGui.App.PurchasePresentation)' = 'local PurchasePresentation = Todo18PurchasePresentation'
         }
         $class = if ($Mode -eq "failure") { "failure" } else { "happy" }
@@ -57,7 +58,7 @@ local function serialize(value)
 end
 local passed = 0
 for _, testCase in ipairs(PurchaseUiSuite.tests) do
-    if testCase.class == "$class" then
+    if testCase.class == "$class" and testCase.runtime ~= "studio" then
         local ok, observable = pcall(testCase.run, $Seed)
         if not ok then error("TODO18_UI_TEST_FAILED:" .. testCase.name .. ":" .. tostring(observable)) end
         passed += 1
@@ -79,6 +80,10 @@ print("FOOD_CHAIN_TESTS_OK|todo18-ui|$class|" .. tostring(passed))
         }
         if ($results.Count -eq 0 -or $raw -notmatch "FOOD_CHAIN_TESTS_OK\|todo18-ui\|$class") { throw "TODO18_UI_PARSED_SUCCESS_MISSING" }
     }
+} catch {
+    $exitCode = 1
+    $failure = $_.Exception.Message
+    $raw = if ($raw) { "$raw`n$failure" } else { $failure }
 } finally {
     if (Test-Path -LiteralPath $bundlePath) { Remove-Item -LiteralPath $bundlePath -Force }
 }

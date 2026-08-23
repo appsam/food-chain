@@ -605,10 +605,10 @@ local function renderWorkflow(
 	end
 end
 
-local function renderShop(
+local function renderPurchaseRows(
 	surface: Frame,
 	geometry: Rect,
-	preview: Preview,
+	rows: { PurchasePresentation.Row },
 	t: Translate,
 	compact: boolean,
 	track: Track,
@@ -620,24 +620,10 @@ local function renderShop(
 			COMMERCE_SAFETY_UNAVAILABLE = "purchase.reason.safetyUnavailable",
 			COMMERCE_HEADROOM_LOW = "purchase.reason.headroomLow",
 			GADGET_COOLDOWN_ACTIVE = "purchase.reason.cooldownActive",
+			STOCK_AVAILABLE_NEXT_INTERMISSION = "purchase.nextIntermission",
 			PROMPT_TRANSPORT_UNAVAILABLE = "purchase.reason.promptUnavailable",
 		}
 		return t(keys[reason] or "purchase.reason.promptUnavailable")
-	end
-	local rows = PurchasePresentation.resolve(ExternalIds.Products, preview.purchase)
-	if #rows == 0 then
-		Primitives.label(
-			surface,
-			"modal.shop.disabled",
-			t("status.phaseLocked"),
-			{ x = 20, y = if compact then 94 else 108, width = geometry.width - 40, height = 24 },
-			Tokens.Typography.caption,
-			Tokens.Colors.textMuted,
-			Tokens.Z.modal + 2,
-			nil,
-			false
-		)
-		return
 	end
 	Primitives.label(
 		surface,
@@ -729,6 +715,34 @@ local function renderShop(
 	end
 end
 
+local function renderShop(
+	surface: Frame,
+	geometry: Rect,
+	preview: Preview,
+	t: Translate,
+	compact: boolean,
+	track: Track,
+	showTooltip: Tooltip,
+	callbacks: Callbacks
+)
+	local rows = PurchasePresentation.resolve(ExternalIds.Products, preview.purchase)
+	if #rows == 0 then
+		Primitives.label(
+			surface,
+			"modal.shop.disabled",
+			t("status.phaseLocked"),
+			{ x = 20, y = if compact then 94 else 108, width = geometry.width - 40, height = 24 },
+			Tokens.Typography.caption,
+			Tokens.Colors.textMuted,
+			Tokens.Z.modal + 2,
+			nil,
+			false
+		)
+		return
+	end
+	renderPurchaseRows(surface, geometry, rows, t, compact, track, showTooltip, callbacks)
+end
+
 local function render(
 	parent: Frame,
 	report: Report,
@@ -816,4 +830,7 @@ local function render(
 	end
 end
 
-return table.freeze({ render = render })
+return table.freeze({
+	render = render,
+	renderPurchaseRows = renderPurchaseRows,
+})

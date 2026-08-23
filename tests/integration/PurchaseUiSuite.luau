@@ -2,6 +2,7 @@
 
 local StarterGui = game:GetService("StarterGui")
 
+local ModalView = require(StarterGui.App.ModalView)
 local PurchasePresentation = require(StarterGui.App.PurchasePresentation)
 
 type Product = {
@@ -72,6 +73,44 @@ local function safeState(reason: string?): unknown
 	}
 end
 
+local function withRenderedRows(
+	rows: { unknown },
+	prompt: (string) -> (),
+	verify: (Frame) -> unknown
+): unknown
+	local surface = Instance.new("Frame")
+	local connections: { RBXScriptConnection } = {}
+	local ok, result = pcall(function()
+		ModalView.renderPurchaseRows(
+			surface,
+			{ x = 0, y = 0, width = 640, height = 400 },
+			rows,
+			function(key: string): string
+				return key
+			end,
+			false,
+			function(connection: RBXScriptConnection)
+				table.insert(connections, connection)
+			end,
+			function(_visible: boolean, _copy: string, _rect: unknown) end,
+			{
+				close = function() end,
+				settings = function(_patch: unknown) end,
+				purchasePrompt = prompt,
+			}
+		)
+		return verify(surface)
+	end)
+	for _, connection in ipairs(connections) do
+		connection:Disconnect()
+	end
+	surface:Destroy()
+	if not ok then
+		error(result)
+	end
+	return result
+end
+
 local tests = {
 	{
 		name = "disabled-owner-commerce-config-renders-no-prompt-cards",
@@ -97,7 +136,13 @@ local tests = {
 		name = "reviewed-guaranteed-named-stock-produces-four-stable-prompt-rows",
 		class = "happy",
 		run = function(_seed: number): unknown
-			local rows = presentation.resolve(approvedProducts(), safeState(nil))
+			local intermission = safeState(nil) :: {
+				roundPhase: string,
+				promptSafetyByProductId: { [string]: unknown },
+				receiptsByGadgetId: { [string]: unknown },
+			}
+			intermission.roundPhase = "INTERMISSION"
+			local rows = presentation.resolve(approvedProducts(), intermission)
 			equal(#rows, 4, "approved visible rows")
 			local expected = {
 				"purchase.row.SealCharmStock1",
@@ -145,8 +190,15 @@ local tests = {
 				"mid-round availability"
 			)
 			equal(first.usable, false, "mid-round usable")
+			equal(first.action.enabled, false, "mid-round action disabled")
+			equal(
+				first.action.reason,
+				"STOCK_AVAILABLE_NEXT_INTERMISSION",
+				"mid-round action machine reason"
+			)
 			equal(second.availability, presentation.Availability.NOW, "intermission availability")
 			equal(second.usable, true, "intermission usable")
+			equal(second.action.enabled, true, "intermission action enabled")
 			return { before = first.availability, after = second.availability }
 		end,
 	},
@@ -205,6 +257,105 @@ local tests = {
 				"resume projection"
 			)
 			return { availability = observed }
+		end,
+	},
+	{
+		name = "rendered-purchase-action-invokes-approved-prompt-once-and-guards-disabled-rows",
+		class = "happy",
+		runtime = "studio",
+		run = function(_seed: number): unknown
+			local promptCalls: { string } = {}
+			local function prompt(productId: string)
+				table.insert(promptCalls, productId)
+			end
+			local intermission = safeState(nil) :: {
+				roundPhase: string,
+				promptSafetyByProductId: { [string]: unknown },
+				receiptsByGadgetId: { [string]: unknown },
+			}
+			intermission.roundPhase = "INTERMISSION"
+			local approvedRow = presentation.resolve(approvedProducts(), intermission)[1] :: {
+				id: string,
+				actionId: string,
+				productId: string,
+				action: { enabled: boolean, reason: string },
+			}
+			withRenderedRows({ approvedRow }, prompt, function(surface: Frame): unknown
+				local card = surface:FindFirstChild(approvedRow.id)
+				expect(card ~= nil and card:IsA("Frame"), "approved purchase card")
+				equal(card:GetAttribute("ActionEnabled"), true, "approved card action enabled")
+				equal(card:GetAttribute("ActionReason"), "PROMPT_ALLOWED", "approved card reason")
+				local button = card:FindFirstChild(approvedRow.actionId)
+				expect(
+					button ~= nil and button:IsA("TextButton"),
+					"approved purchase action button"
+				)
+				equal(button:GetAttribute("ControlState"), "enabled", "approved button state")
+				button:Activate()
+				return nil
+			end)
+			equal(#promptCalls, 1, "approved prompt call count")
+			equal(promptCalls[1], "SealCharmStock1", "approved prompt product id")
+
+			local disabledReasons = {
+				"COMMERCE_SAFETY_UNAVAILABLE",
+				"COMMERCE_HEADROOM_LOW",
+				"GADGET_COOLDOWN_ACTIVE",
+				"STOCK_AVAILABLE_NEXT_INTERMISSION",
+			}
+			for _, expectedReason in ipairs(disabledReasons) do
+				local state = if expectedReason == "STOCK_AVAILABLE_NEXT_INTERMISSION"
+					then safeState(nil)
+					else safeState(expectedReason)
+				local row = presentation.resolve(approvedProducts(), state)[1] :: {
+					id: string,
+					actionId: string,
+					action: { enabled: boolean, reason: string },
+				}
+				equal(row.action.enabled, false, `disabled row {expectedReason}`)
+				equal(row.action.reason, expectedReason, `disabled row reason {expectedReason}`)
+				local before = #promptCalls
+				withRenderedRows({ row }, prompt, function(surface: Frame): unknown
+					local card = surface:FindFirstChild(row.id)
+					expect(
+						card ~= nil and card:IsA("Frame"),
+						`disabled purchase card {expectedReason}`
+					)
+					equal(
+						card:GetAttribute("ActionEnabled"),
+						false,
+						`card action disabled {expectedReason}`
+					)
+					equal(
+						card:GetAttribute("ActionReason"),
+						expectedReason,
+						`card reason {expectedReason}`
+					)
+					local button = card:FindFirstChild(row.actionId)
+					expect(
+						button ~= nil and button:IsA("TextButton"),
+						`purchase action button {expectedReason}`
+					)
+					equal(
+						button:GetAttribute("ControlState"),
+						"disabled",
+						`button state {expectedReason}`
+					)
+					equal(
+						button:GetAttribute("ActionReason"),
+						expectedReason,
+						`button reason {expectedReason}`
+					)
+					button:Activate()
+					return nil
+				end)
+				equal(#promptCalls, before, `disabled prompt call count {expectedReason}`)
+			end
+			return {
+				promptCalls = #promptCalls,
+				productId = promptCalls[1],
+				disabledReasons = disabledReasons,
+			}
 		end,
 	},
 }

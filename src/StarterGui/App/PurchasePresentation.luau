@@ -134,6 +134,10 @@ local function resolve(products: { ProductConfig }, state: State?): { Row }
 		local guarantee = GuaranteedStock[productId]
 		if product ~= nil and guarantee ~= nil and validConfig(product) then
 			local stock, availableAt, usable = availability(state, guarantee.gadgetId)
+			local actionState = action(state, productId)
+			if actionState.enabled and not usable then
+				actionState = { enabled = false, reason = "STOCK_AVAILABLE_NEXT_INTERMISSION" }
+			end
 			table.insert(rows, {
 				id = `purchase.row.{productId}`,
 				actionId = `purchase.action.{productId}`,
@@ -145,7 +149,7 @@ local function resolve(products: { ProductConfig }, state: State?): { Row }
 				stock = stock,
 				availability = availableAt,
 				usable = usable,
-				action = action(state, productId),
+				action = actionState,
 			})
 		end
 	end
