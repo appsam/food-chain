@@ -12,6 +12,7 @@ local Gadgets = require(ReplicatedStorage.Shared.Config.Gadgets)
 local GadgetModel = require(ReplicatedStorage.Shared.Gadgets.GadgetModel)
 local InventoryModel = require(ReplicatedStorage.Shared.Inventory.InventoryModel)
 local ProfileStorePort = require(ReplicatedStorage.Shared.Ports.ProfileStore)
+local SecurityBoundary = require(ReplicatedStorage.Shared.Net.SecurityBoundary)
 local CraftingService = require(ServerScriptService.Services.CraftingService)
 local InventoryService = require(ServerScriptService.Services.InventoryService)
 local RoundService = require(script.Parent.RoundService)
@@ -77,6 +78,8 @@ type StartDependencies = {
 	profileStore: ProfileStore,
 	profileBinding: (Player) -> ProfileBinding,
 	failureHarness: ((number, number, string) -> (GadgetModel.Harness, ProfileStore, string))?,
+	requestBoundary: SecurityBoundary.IngressBoundary,
+	readyBoundary: SecurityBoundary.IngressBoundary,
 }
 type PreparedInventory =
 	{ kind: "SealCharm", actor: Player, target: nil, reference: GadgetRawRef }
@@ -117,6 +120,15 @@ local START_REMOTE = "FoodChainGadgetStart"
 local OBJECT_FOLDER = "FoodChainGadgetObjects"
 local PREMIUM = { SealCharm = true, ThiefGlove = true, DecoyOffering = true, PushPlate = true }
 local PLACED = { VineSnare = true, DecoyOffering = true, PushPlate = true }
+
+local function recordAdmission(ok: boolean)
+	local attribute = if ok then "FoodChainSecurityAccepted" else "FoodChainSecurityDenied"
+	local current = ReplicatedStorage:GetAttribute(attribute)
+	ReplicatedStorage:SetAttribute(
+		attribute,
+		(if type(current) == "number" then current else 0) + 1
+	)
+end
 local HAPPY_GADGETS =
 	{ "VineSnare", "TrapDetector", "SmokePouch", "SealCharm", "ThiefGlove", "DecoyOffering" }
 
@@ -1151,6 +1163,8 @@ local function start(dependencies: StartDependencies)
 		},
 		profileBinding = dependencies.profileBinding,
 		failureHarness = dependencies.failureHarness,
+		requestBoundary = SecurityBoundary.newIngressBoundary(),
+		readyBoundary = SecurityBoundary.newIngressBoundary(),
 	}
 	active = runtime
 	for _, player in Players:GetPlayers() do
@@ -1164,9 +1178,20 @@ local function start(dependencies: StartDependencies)
 	)
 	table.insert(
 		runtime.connections,
+		Players.PlayerRemoving:Connect(function(player)
+			local playerKey = tostring(player.UserId)
+			runtime.requestBoundary:resetPlayer(playerKey)
+			runtime.readyBoundary:resetPlayer(playerKey)
+		end)
+	)
+	table.insert(
+		runtime.connections,
 		runtime.readyRemote.OnServerEvent:Connect(function(player)
+			local admission = runtime.readyBoundary:admit(tostring(player.UserId), {}, nil)
+			recordAdmission(admission.ok)
 			if
-				active ~= runtime
+				not admission.ok
+				or active ~= runtime
 				or player.Parent ~= Players
 				or runtime.readyUsers[player.UserId]
 			then
@@ -1189,6 +1214,14 @@ local function start(dependencies: StartDependencies)
 	table.insert(
 		runtime.connections,
 		runtime.remote.OnServerEvent:Connect(function(player, raw)
+			local boundarySequence = decode(raw)
+			local admission =
+				runtime.requestBoundary:admit(tostring(player.UserId), { raw }, boundarySequence)
+			recordAdmission(admission.ok)
+			if not admission.ok then
+				runtime.result:FireClient(player, { ok = false, reason = admission.reason })
+				return
+			end
 			-- Client-side Player attributes are local. The server boundary owns the
 			-- acknowledgement used by both gameplay telemetry and Studio QA.
 			player:SetAttribute("Todo11GadgetReady", true)
@@ -1280,6 +1313,8 @@ local function stop()
 	for _, connection in runtime.connections do
 		connection:Disconnect()
 	end
+	runtime.requestBoundary:resetAll()
+	runtime.readyBoundary:resetAll()
 	for userId in runtime.placedByUser do
 		clearPlaced(runtime, userId)
 	end

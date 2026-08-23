@@ -157,6 +157,13 @@ export type DataService = {
 	) -> Result,
 	exportSnapshot: (self: DataService) -> unknown,
 }
+export type LifecycleConnection = { Disconnect: (self: LifecycleConnection) -> () }
+export type PlayerRemovingSignal = {
+	Connect: (
+		self: PlayerRemovingSignal,
+		callback: (player: { UserId: number }) -> ()
+	) -> LifecycleConnection,
+}
 
 type ServiceInternal = {
 	_backend: Backend,
@@ -848,8 +855,16 @@ function ServiceModel.load(self: DataService, userId: number): Result
 	}
 end
 
-function ServiceModel.save(self: DataService, userId: number, patch: SavePatch?): Result
+local function saveProfile(
+	self: DataService,
+	userId: number,
+	patch: SavePatch?,
+	allowClosed: boolean
+): Result
 	local internal = serviceInternal(self)
+	if internal._closed and not allowClosed then
+		return { ok = false, reason = "SERVICE_CLOSED" }
+	end
 	local current = loadCurrent(self, userId)
 	if current == nil or not internal._loaded[userId] then
 		return { ok = false, reason = "PROFILE_NOT_LOADED" }
@@ -902,12 +917,19 @@ function ServiceModel.save(self: DataService, userId: number, patch: SavePatch?)
 	}
 end
 
+function ServiceModel.save(self: DataService, userId: number, patch: SavePatch?): Result
+	return saveProfile(self, userId, patch, false)
+end
+
 function ServiceModel.commitEconomy(
 	self: DataService,
 	userId: number,
 	request: EconomyRequest
 ): Result
 	local internal = serviceInternal(self)
+	if internal._closed then
+		return { ok = false, reason = "SERVICE_CLOSED" }
+	end
 	if not internal._loaded[userId] then
 		return { ok = false, reason = "PROFILE_NOT_LOADED" }
 	end
@@ -980,13 +1002,20 @@ function ServiceModel.commitEconomy(
 					return nil
 				end
 			end
+			local effectiveEconomySeq = request.economySeq
+			if
+				request.receipt ~= nil
+				and effectiveEconomySeq <= profile.lastCommittedEconomySeq
+			then
+				effectiveEconomySeq = profile.lastCommittedEconomySeq + 1
+			end
 			local isAbort = request.gadgetMutation ~= nil
 				and request.gadgetMutation.kind == "abortOperation"
-			if request.economySeq == profile.lastCommittedEconomySeq and not isAbort then
+			if effectiveEconomySeq == profile.lastCommittedEconomySeq and not isAbort then
 				transformReason = "ECONOMY_SEQ_DUPLICATE"
 				return nil
 			end
-			if request.economySeq < profile.lastCommittedEconomySeq then
+			if effectiveEconomySeq < profile.lastCommittedEconomySeq then
 				transformReason = "ECONOMY_SEQ_NON_MONOTONIC"
 				return nil
 			end
@@ -1039,7 +1068,7 @@ function ServiceModel.commitEconomy(
 				}
 				nextProfile.recentReceiptAudit = deriveAudit(nextProfile.processedReceiptIds)
 			end
-			nextProfile.lastCommittedEconomySeq = request.economySeq
+			nextProfile.lastCommittedEconomySeq = effectiveEconomySeq
 			nextProfile.updatedAt = internal._clock:now()
 			return nextProfile
 		end,
@@ -1089,6 +1118,9 @@ end
 
 function ServiceModel.renew(self: DataService, userId: number): Result
 	local internal = serviceInternal(self)
+	if internal._closed then
+		return { ok = false, reason = "SERVICE_CLOSED" }
+	end
 	if not internal._loaded[userId] then
 		return { ok = false, reason = "PROFILE_NOT_LOADED" }
 	end
@@ -1137,7 +1169,7 @@ end
 
 function ServiceModel.release(self: DataService, userId: number): Result
 	local internal = serviceInternal(self)
-	local saved = self:save(userId, nil)
+	local saved = saveProfile(self, userId, nil, true)
 	if not saved.ok then
 		return saved
 	end
@@ -1188,12 +1220,12 @@ function ServiceModel.flushClose(self: DataService): { Result }
 	if internal._closed then
 		return results
 	end
+	internal._closed = true
 	for userId, loaded in pairs(internal._loaded) do
 		if loaded then
 			table.insert(results, self:release(userId))
 		end
 	end
-	internal._closed = true
 	return results
 end
 
@@ -1247,6 +1279,9 @@ function ServiceModel.loadCommerceSafety(self: DataService, configVersion: strin
 		return { ok = false, reason = "CONFIG_VERSION_INVALID" }
 	end
 	local internal = serviceInternal(self)
+	if internal._closed then
+		return { ok = false, reason = "SERVICE_CLOSED" }
+	end
 	local transformReason: string? = nil
 	local result = internal._backend:updateAsync(
 		commerceSafetyKey(internal._environment),
@@ -1315,6 +1350,21 @@ function ServiceModel.exportSnapshot(self: DataService): unknown
 end
 
 local DataService = {}
+
+function DataService.bindLifecycle(
+	service: DataService,
+	playerRemoving: PlayerRemovingSignal,
+	bindToClose: (callback: () -> ()) -> ()
+): LifecycleConnection
+	local connection = playerRemoving:Connect(function(player: { UserId: number })
+		service:release(player.UserId)
+	end)
+	bindToClose(function()
+		service:flushClose()
+		connection:Disconnect()
+	end)
+	return connection
+end
 
 function DataService.new(options: DataServiceOptions): DataService
 	if options.backend == nil then

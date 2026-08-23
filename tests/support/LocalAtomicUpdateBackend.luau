@@ -13,6 +13,7 @@ export type SharedState = {
 	throttleCount: number,
 	conflictCount: number,
 	interruptions: { Interruption },
+	responseLosses: { Interruption },
 	interleave: Interleave?,
 	clockSeconds: number,
 }
@@ -41,6 +42,7 @@ export type Backend = {
 	throttleNext: (self: Backend, count: number) -> (),
 	conflictNext: (self: Backend, count: number) -> (),
 	interruptNext: (self: Backend, operation: string, reason: string, count: number?) -> (),
+	responseLossNext: (self: Backend, operation: string, count: number?) -> (),
 	interleaveNext: (self: Backend, operation: string, callback: () -> ()) -> (),
 	server: (self: Backend) -> Backend,
 	exportSnapshot: (self: Backend) -> unknown,
@@ -113,6 +115,7 @@ local function newState(now: number): SharedState
 		throttleCount = 0,
 		conflictCount = 0,
 		interruptions = {},
+		responseLosses = {},
 		interleave = nil,
 		clockSeconds = now,
 	}
@@ -182,13 +185,25 @@ function BackendModel.interleaveNext(self: Backend, operation: string, callback:
 	backendInternal(self)._state.interleave = { operation = operation, callback = callback }
 end
 
-local function consumeInterruption(state: SharedState, operation: string): string?
-	for index, interruption in ipairs(state.interruptions) do
+function BackendModel.responseLossNext(self: Backend, operation: string, count: number?)
+	local selectedCount = count or 1
+	if operation == "" or selectedCount < 1 or selectedCount % 1 ~= 0 then
+		error("BACKEND_RESPONSE_LOSS_INVALID")
+	end
+	table.insert(backendInternal(self)._state.responseLosses, {
+		operation = operation,
+		reason = "BACKEND_TIMEOUT",
+		count = selectedCount,
+	})
+end
+
+local function consumeInterruption(interruptions: { Interruption }, operation: string): string?
+	for index, interruption in ipairs(interruptions) do
 		if interruption.operation == operation then
 			interruption.count -= 1
 			local reason = interruption.reason
 			if interruption.count == 0 then
-				table.remove(state.interruptions, index)
+				table.remove(interruptions, index)
 			end
 			return reason
 		end
@@ -243,7 +258,7 @@ function BackendModel.updateAsync(
 			return { ok = false, reason = "BACKEND_CONFLICT" }
 		end
 	end
-	local interrupted = consumeInterruption(state, operationName)
+	local interrupted = consumeInterruption(state.interruptions, operationName)
 	if interrupted ~= nil then
 		return { ok = false, reason = interrupted }
 	end
@@ -252,6 +267,10 @@ function BackendModel.updateAsync(
 		value = deepClone(nextValue),
 	}
 	state.records[key] = nextRecord
+	local responseLost = consumeInterruption(state.responseLosses, operationName)
+	if responseLost ~= nil then
+		return { ok = false, reason = responseLost }
+	end
 	return { ok = true, value = deepClone(nextRecord.value), revision = nextRecord.revision }
 end
 

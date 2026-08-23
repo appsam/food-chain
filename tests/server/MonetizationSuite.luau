@@ -138,6 +138,38 @@ local tests = {
 		end,
 	},
 	{
+		name = "receipt-response-loss-retry-observes-durable-ledger-and-does-not-regrant",
+		class = "failure",
+		run = function(_seed: number): unknown
+			local backend = LocalAtomicUpdateBackend.new({ environment = "response-loss", now = 4 })
+			local data = DataService.new({
+				backend = backend,
+				environment = "response-loss",
+				ownerToken = TOKEN_A,
+			})
+			expect(data:load(1811).ok, "load")
+			backend:responseLossNext("commit")
+			local result = MonetizationService.new({ dataService = data }):processReceipt(
+				receipt("response-loss", 1002, 1811, "ThiefGlove:1:fixture-v1")
+			)
+			equal(result.decision, "PurchaseGranted", "response loss decision")
+			equal(result.reason, "EXACT_RECEIPT_REPLAY", "durable retry decision")
+			local stored = backend:read(data:recordKey(1811)) :: DataService.Profile
+			local ledgerCount = 0
+			for _ in pairs(stored.processedReceiptIds) do
+				ledgerCount += 1
+			end
+			equal(stored.namedStock.ThiefGlove, 1, "response loss exact stock")
+			equal(ledgerCount, 1, "response loss exact ledger")
+			return {
+				decision = result.decision,
+				reason = result.reason,
+				stock = stored.namedStock.ThiefGlove,
+				ledger = ledgerCount,
+			}
+		end,
+	},
+	{
 		name = "exact-receipt-contention-replays-after-stale-precheck-without-safety-latch",
 		class = "happy",
 		run = function(_seed: number): unknown
@@ -203,6 +235,63 @@ local tests = {
 				ledger = ledgerCount,
 				safetyDisabled = 0,
 				retried = raced.retried,
+			}
+		end,
+	},
+	{
+		name = "distinct-receipts-racing-from-stale-profile-views-both-commit-once",
+		class = "happy",
+		run = function(_seed: number): unknown
+			local backend =
+				LocalAtomicUpdateBackend.new({ environment = "receipt-queue", now = 30 })
+			local dataA = DataService.new({
+				backend = backend,
+				environment = "receipt-queue",
+				ownerToken = TOKEN_A,
+			})
+			local dataB = DataService.new({
+				backend = backend:server(),
+				environment = "receipt-queue",
+				ownerToken = TOKEN_A,
+			})
+			expect(dataA:load(1810).ok, "A load")
+			expect(dataB:load(1810).ok, "B load")
+			local serviceA = MonetizationService.new({ dataService = dataA })
+			local serviceB = MonetizationService.new({ dataService = dataB })
+			local reordered: MonetizationService.ReceiptResult? = nil
+			backend:interleaveNext("commit", function()
+				reordered = serviceB:processReceipt(
+					receipt("queue-second", 1001, 1810, "SealCharm:1:fixture-v1")
+				)
+			end)
+			local delayed = serviceA:processReceipt(
+				receipt("queue-first", 1001, 1810, "SealCharm:1:fixture-v1")
+			)
+			expect(reordered ~= nil, "reordered result")
+			equal(
+				(reordered :: MonetizationService.ReceiptResult).decision,
+				"PurchaseGranted",
+				"reordered"
+			)
+			equal(delayed.decision, "PurchaseGranted", "delayed")
+			local duplicate = serviceA:processReceipt(
+				receipt("queue-first", 1001, 1810, "SealCharm:1:fixture-v1")
+			)
+			equal(duplicate.decision, "PurchaseGranted", "duplicate")
+			equal(duplicate.reason, "EXACT_RECEIPT_REPLAY", "duplicate replay")
+			local stored = backend:read(dataA:recordKey(1810)) :: DataService.Profile
+			local ledgerCount = 0
+			for _ in pairs(stored.processedReceiptIds) do
+				ledgerCount += 1
+			end
+			equal(stored.namedStock.SealCharm, 2, "exact stock")
+			equal(ledgerCount, 2, "exact ledger")
+			return {
+				reordered = (reordered :: MonetizationService.ReceiptResult).reason,
+				delayed = delayed.reason,
+				duplicate = duplicate.reason,
+				stock = stored.namedStock.SealCharm,
+				ledger = ledgerCount,
 			}
 		end,
 	},

@@ -16,6 +16,8 @@ type IntentResultHandler = (Player, Result, { unknown }) -> ()
 export type Harness = {
 	handle: (playerKey: string, tuple: { unknown }, now: number?) -> Result,
 	resetPlayer: (playerKey: string) -> (),
+	resetAll: () -> (),
+	diagnostics: () -> SecurityBoundary.Diagnostics,
 }
 
 local activeRemote: RemoteEvent? = nil
@@ -25,18 +27,31 @@ local ownsRemote = false
 local validatedIntentHandler: ValidatedIntentHandler? = nil
 local intentResultHandler: IntentResultHandler? = nil
 
-local function newHarness(getPhase: (string) -> string): Harness
-	local lastSequence: { [string]: number } = {}
-	local bucket = SecurityBoundary.newTokenBucket(
-		SecurityBoundary.LegitimateRatePerSecond,
-		SecurityBoundary.LegitimateBurstCapacity
+local function recordAdmission(result: Result)
+	local attribute = if result.ok then "FoodChainSecurityAccepted" else "FoodChainSecurityDenied"
+	local current = ReplicatedStorage:GetAttribute(attribute)
+	ReplicatedStorage:SetAttribute(
+		attribute,
+		(if type(current) == "number" then current else 0) + 1
 	)
+end
+
+local function newHarness(getPhase: (string) -> string): Harness
+	local boundary = SecurityBoundary.newIngressBoundary()
 	local harness: Harness
 	harness = {
 		handle = function(playerKey: string, tuple: { unknown }, observedNow: number?): Result
-			local admission = bucket:allow(playerKey, observedNow or os.clock())
+			local admission = boundary:admit(playerKey, tuple, tuple[3], observedNow)
 			if not admission.ok then
-				return { ok = false, reason = admission.reason }
+				local reason = admission.reason
+				if reason == "REMOTE_SHAPE_REJECTED" then
+					reason = "INTENT_SHAPE"
+				elseif reason == "REMOTE_SEQUENCE_INVALID" then
+					reason = "INTENT_SEQUENCE"
+				elseif reason == "REMOTE_SEQUENCE_STALE" then
+					reason = "INTENT_SEQUENCE_STALE"
+				end
+				return { ok = false, reason = reason }
 			end
 			local decoded = InputIntentContract.decode(tuple)
 			if not decoded.ok then
@@ -50,16 +65,16 @@ local function newHarness(getPhase: (string) -> string): Harness
 			if intent.command == "Jump" and authoritativePhase ~= "Phase1" then
 				return { ok = false, reason = "JUMP_PHASE_REJECTED" }
 			end
-			local previous = lastSequence[playerKey] or 0
-			if intent.sequence <= previous then
-				return { ok = false, reason = "INTENT_SEQUENCE_STALE" }
-			end
-			lastSequence[playerKey] = intent.sequence
 			return { ok = true, intent = intent }
 		end,
 		resetPlayer = function(playerKey: string)
-			lastSequence[playerKey] = nil
-			bucket:reset(playerKey)
+			boundary:resetPlayer(playerKey)
+		end,
+		resetAll = function()
+			boundary:resetAll()
+		end,
+		diagnostics = function(): SecurityBoundary.Diagnostics
+			return boundary:diagnostics()
 		end,
 	}
 	return harness
@@ -71,6 +86,10 @@ local function phase(): string
 end
 
 local function stop()
+	local harness = activeHarness
+	if harness ~= nil then
+		harness.resetAll()
+	end
 	for _, connection in connections do
 		connection:Disconnect()
 	end
@@ -125,6 +144,7 @@ local function start(): RemoteEvent
 			if mounted ~= nil then
 				local tuple = { ... }
 				local result = mounted.handle(tostring(player.UserId), tuple)
+				recordAdmission(result)
 				local resultHandler = intentResultHandler
 				if resultHandler ~= nil then
 					resultHandler(player, result, tuple)

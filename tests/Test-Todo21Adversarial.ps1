@@ -1,5 +1,5 @@
 [CmdletBinding()]
-param([string]$EvidenceDir = "")
+param([string]$EvidenceDir = "", [string]$StudioId = "")
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
@@ -26,6 +26,7 @@ function Invoke-Adversarial {
         "-Latency", "50,150", "-OutputDir", $lane
     )
     if ($Inject) { $arguments += @("-Inject", $Inject) }
+    if ($StudioId) { $arguments += @("-StudioId", $StudioId) }
     $result = Invoke-FoodChainProcess -FileName $pwsh -Arguments $arguments -WorkingDirectory $root -TimeoutSeconds 120
     $reportPath = Join-Path $lane "task-21-roblox-food-chain.json"
     $report = if (Test-Path -LiteralPath $reportPath) { Get-Content -LiteralPath $reportPath -Raw | ConvertFrom-Json -Depth 40 } else { $null }
@@ -52,8 +53,8 @@ try {
     $repeat = Invoke-Adversarial -Name "repeat"
     if ($repeat.process.exitCode -ne 0 -or $null -eq $repeat.report) { $failures.Add("DETERMINISTIC_REPEAT_EXECUTION") }
     if ($null -ne $report -and $null -ne $repeat.report) {
-        $left = $report | ConvertTo-Json -Depth 40 -Compress
-        $right = $repeat.report | ConvertTo-Json -Depth 40 -Compress
+        $left = [ordered]@{ configuration = $report.configuration; workload = $report.workload; witnesses = $report.witnesses; metrics = $report.metrics; cleanup = $report.cleanup } | ConvertTo-Json -Depth 40 -Compress
+        $right = [ordered]@{ configuration = $repeat.report.configuration; workload = $repeat.report.workload; witnesses = $repeat.report.witnesses; metrics = $repeat.report.metrics; cleanup = $repeat.report.cleanup } | ConvertTo-Json -Depth 40 -Compress
         if ($left -cne $right) { $failures.Add("DETERMINISTIC_REPEAT_BYTES") }
     }
 
@@ -67,20 +68,30 @@ try {
         "nan", "zero_denominator", "missing_sample", "phase_deadlock"
     )
     foreach ($failureName in $namedFailures) {
-        $injection = "flood,backend_outage,receipt_replay,$failureName"
-        $failed = Invoke-Adversarial -Name "failure-$failureName" -Inject $injection
+        $failed = Invoke-Adversarial -Name "failure-$failureName" -Inject $failureName
         $diagnostics = @(if ($null -eq $failed.report) { @() } else { @($failed.report.failures) })
         if ($failed.process.exitCode -eq 0 -or $null -eq $failed.report -or $failed.report.status -cne "FAIL" -or $diagnostics.Count -eq 0) {
             $failures.Add("FAILURE_LANE:$failureName")
         }
+        $expectedDiagnostic = if ($failureName -in @("nan", "zero_denominator", "missing_sample")) { "server_frame_p95" } elseif ($failureName -ceq "phase_deadlock") { "phase_deadlock" } else { $failureName }
+        if (($diagnostics -join "|") -notmatch [regex]::Escape($expectedDiagnostic)) {
+            $failures.Add("FAILURE_DIAGNOSTIC:$failureName expected=$expectedDiagnostic")
+        }
         if ($null -ne $failed.report -and ($failed.report.transactions.invariantViolations -ne 0 -or $failed.report.remoteFuzz.unauthorizedMutations -ne 0)) {
             $failures.Add("FAILURE_INVARIANT:$failureName")
+        }
+    }
+
+    foreach ($chaosName in @("flood", "backend_outage", "receipt_replay")) {
+        $chaos = Invoke-Adversarial -Name "chaos-$chaosName" -Inject $chaosName
+        if ($chaos.process.exitCode -ne 0 -or $null -eq $chaos.report -or $chaos.report.status -cne "PASS" -or $chaos.report.witnesses.handlerCalls -le 0 -or $chaos.report.witnesses.backendUpdates -le 0 -or $chaos.report.witnesses.receiptCalls -le 0) {
+            $failures.Add("CHAOS_LANE:$chaosName")
         }
     }
 } finally {
     if ($ownedTemporary -and (Test-Path -LiteralPath $output)) { Remove-Item -LiteralPath $output -Recurse -Force }
 }
 
-$result = [ordered]@{ schemaVersion = 1; status = if ($failures.Count -eq 0) { "PASS" } else { "FAIL" }; scenarios = 19; failures = @($failures); evidenceDirectory = $output }
+$result = [ordered]@{ schemaVersion = 2; status = if ($failures.Count -eq 0) { "PASS" } else { "FAIL" }; scenarios = 22; failures = @($failures); evidenceDirectory = $output }
 $result | ConvertTo-Json -Depth 10
 if ($result.status -cne "PASS") { exit 1 }

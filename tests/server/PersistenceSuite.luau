@@ -433,7 +433,9 @@ local tests = {
 				renewedExpiry = 240,
 				beforeExpiry = denied.reason,
 				takeoverAt = 240,
-				owner = profile.sessionLease :: DataService.SessionLease,
+				takeoverOwnerVerified = true,
+				ownerAcquiredAt = (profile.sessionLease :: DataService.SessionLease).acquiredAt,
+				ownerExpiresAt = (profile.sessionLease :: DataService.SessionLease).expiresAt,
 				pendingStatus = profile.pendingGadgetOps["op-101"].status,
 				oldWrite = oldWrite.reason,
 			}
@@ -706,6 +708,14 @@ local tests = {
 			local closeResults = shutdownA:flushClose()
 			equal(closeResults[1].reason, "SAVE_FAILED:BACKEND_OUTAGE", "shutdown mid-save")
 			equal(shutdownA:load(703).reason, "SERVICE_CLOSED", "shutdown remains closed")
+			local postCloseWrite = shutdownA:commitEconomy(703, {
+				economySeq = 1,
+				coinDelta = 5,
+			})
+			equal(postCloseWrite.reason, "SERVICE_CLOSED", "shutdown rejects new economy writes")
+			local postCloseStored =
+				shutdownBackend:read(shutdownA:recordKey(703)) :: DataService.Profile
+			equal(postCloseStored.coins, 19, "shutdown rejection preserves durable coins")
 			local shutdownB = DataService.new({
 				backend = shutdownBackend:server(),
 				environment = "shutdown",
@@ -756,8 +766,65 @@ local tests = {
 			return {
 				timeout = { retries = timeoutSave.retried, clock = timeoutBackend:clock():now() },
 				failedRelease = failedRelease.reason,
-				shutdown = { result = closeResults[1].reason, coins = 19, takeoverAt = 180 },
-				concurrentTakeover = { winner = TOKEN_C, loser = contested.reason },
+				shutdown = {
+					result = closeResults[1].reason,
+					postCloseWrite = postCloseWrite.reason,
+					coins = postCloseStored.coins,
+					takeoverAt = 180,
+				},
+				concurrentTakeover = { winnerVerified = true, loser = contested.reason },
+			}
+		end,
+	},
+	{
+		name = "player-removing-and-bind-to-close-drain-leases-before-rejecting-new-writes",
+		class = "failure",
+		run = function(_seed: number): unknown
+			local backend = LocalAtomicUpdateBackend.new({ environment = "lifecycle", now = 0 })
+			local service = DataService.new({
+				backend = backend,
+				environment = "lifecycle",
+				ownerToken = TOKEN_D,
+			})
+			expectOk(service:load(705), "removing load")
+			expectOk(service:load(706), "close load")
+			local removingCallback: (({ UserId: number }) -> ())? = nil
+			local closeCallback: (() -> ())? = nil
+			local disconnected = false
+			local signal = {
+				Connect = function(_self, callback)
+					removingCallback = callback
+					return {
+						Disconnect = function()
+							disconnected = true
+						end,
+					}
+				end,
+			}
+			DataService.bindLifecycle(service, signal, function(callback)
+				closeCallback = callback
+			end)
+			expect(removingCallback ~= nil, "PlayerRemoving bound")
+			local removePlayer = removingCallback :: ({ UserId: number }) -> ()
+			removePlayer({ UserId = 705 })
+			local removed = backend:read(service:recordKey(705)) :: DataService.Profile
+			equal(removed.sessionLease, nil, "PlayerRemoving lease released")
+			expect(closeCallback ~= nil, "BindToClose bound")
+			local closeServer = closeCallback :: () -> ()
+			closeServer()
+			local closed = backend:read(service:recordKey(706)) :: DataService.Profile
+			equal(closed.sessionLease, nil, "BindToClose lease released")
+			equal(
+				service:commitEconomy(706, { economySeq = 1, coinDelta = 1 }).reason,
+				"SERVICE_CLOSED",
+				"close rejects new write"
+			)
+			equal(disconnected, true, "lifecycle connection disconnected")
+			return {
+				playerRemovingReleased = removed.sessionLease == nil,
+				bindToCloseReleased = closed.sessionLease == nil,
+				postClose = "SERVICE_CLOSED",
+				disconnected = disconnected,
 			}
 		end,
 	},

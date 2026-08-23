@@ -11,6 +11,7 @@ local Recipes = require(ReplicatedStorage.Shared.Config.Recipes)
 local CraftingModel = require(ReplicatedStorage.Shared.Crafting.CraftingModel)
 local InventoryModel = require(ReplicatedStorage.Shared.Inventory.InventoryModel)
 local RemoteContract = require(ReplicatedStorage.Shared.Net.RemoteContract)
+local SecurityBoundary = require(ReplicatedStorage.Shared.Net.SecurityBoundary)
 local InventoryService = require(script.Parent.InventoryService)
 local RoundService = require(script.Parent.RoundService)
 local AnalyticsRuntime = require(script.Parent.AnalyticsRuntime)
@@ -32,6 +33,9 @@ type Runtime = {
 	lastTick: number,
 	studioTick: number?,
 	voidDebounce: { [number]: boolean },
+	requestBoundary: SecurityBoundary.IngressBoundary,
+	choiceBoundary: SecurityBoundary.IngressBoundary,
+	cancelBoundary: SecurityBoundary.IngressBoundary,
 }
 
 local CraftingService = {}
@@ -41,6 +45,33 @@ local RESULT_REMOTE = "FoodChainCraftResult"
 local CANCEL_REMOTE = "FoodChainCraftCancel"
 local CHOICE_REMOTE = "FoodChainCraftChoice"
 local FACE_RANGE = 14
+
+local function recordAdmission(ok: boolean)
+	local attribute = if ok then "FoodChainSecurityAccepted" else "FoodChainSecurityDenied"
+	local current = ReplicatedStorage:GetAttribute(attribute)
+	ReplicatedStorage:SetAttribute(
+		attribute,
+		(if type(current) == "number" then current else 0) + 1
+	)
+end
+
+local function requestSequence(raw: unknown): number?
+	if type(raw) ~= "table" then
+		return nil
+	end
+	local value = (raw :: { [string]: unknown }).sequence
+	if
+		type(value) == "number"
+		and value == value
+		and value ~= math.huge
+		and value ~= -math.huge
+		and value % 1 == 0
+		and value >= 1
+	then
+		return value
+	end
+	return nil
+end
 
 local function now(): number
 	return Workspace:GetServerTimeNow()
@@ -250,21 +281,43 @@ local function start()
 		lastTick = 0,
 		studioTick = nil,
 		voidDebounce = {},
+		requestBoundary = SecurityBoundary.newIngressBoundary(),
+		choiceBoundary = SecurityBoundary.newIngressBoundary(),
+		cancelBoundary = SecurityBoundary.newIngressBoundary(),
 	}
 	activeRuntime = runtime
 	table.insert(
 		runtime.connections,
 		choiceRemote.OnServerEvent:Connect(function(player: Player, raw: unknown)
-			if activeRuntime == runtime then
+			if activeRuntime ~= runtime then
+				return
+			end
+			local admission =
+				runtime.choiceBoundary:admit(tostring(player.UserId), { raw }, requestSequence(raw))
+			recordAdmission(admission.ok)
+			if admission.ok then
 				handleChoice(runtime, player, raw)
+			else
+				emit(runtime, player, { ok = false, reason = admission.reason })
 			end
 		end)
 	)
 	table.insert(
 		runtime.connections,
 		requestRemote.OnServerEvent:Connect(function(player: Player, raw: unknown)
-			if activeRuntime == runtime then
+			if activeRuntime ~= runtime then
+				return
+			end
+			local admission = runtime.requestBoundary:admit(
+				tostring(player.UserId),
+				{ raw },
+				requestSequence(raw)
+			)
+			recordAdmission(admission.ok)
+			if admission.ok then
 				handleRequest(runtime, player, raw)
+			else
+				emit(runtime, player, { ok = false, reason = admission.reason })
 			end
 		end)
 	)
@@ -272,6 +325,12 @@ local function start()
 		runtime.connections,
 		cancelRemote.OnServerEvent:Connect(function(player: Player)
 			if activeRuntime == runtime then
+				local admission = runtime.cancelBoundary:admit(tostring(player.UserId), {}, nil)
+				recordAdmission(admission.ok)
+				if not admission.ok then
+					emit(runtime, player, { ok = false, reason = admission.reason })
+					return
+				end
 				emit(
 					runtime,
 					player,
@@ -284,6 +343,10 @@ local function start()
 		runtime.connections,
 		Players.PlayerRemoving:Connect(function(player: Player)
 			if activeRuntime == runtime then
+				local playerKey = tostring(player.UserId)
+				runtime.requestBoundary:resetPlayer(playerKey)
+				runtime.choiceBoundary:resetPlayer(playerKey)
+				runtime.cancelBoundary:resetPlayer(playerKey)
 				runtime.model.disconnect(player.UserId, localTick(runtime))
 			end
 		end)
@@ -354,6 +417,9 @@ local function stop()
 	for _, connection in runtime.connections do
 		connection:Disconnect()
 	end
+	runtime.requestBoundary:resetAll()
+	runtime.choiceBoundary:resetAll()
+	runtime.cancelBoundary:resetAll()
 	if runtime.roundDisconnect ~= nil then
 		runtime.roundDisconnect()
 	end

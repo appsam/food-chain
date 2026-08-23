@@ -29,10 +29,12 @@ if ($Suite -ceq "adversarial") {
         "-NoProfile", "-NonInteractive", "-File", (Join-Path $root "scripts\AdversarialLoad.ps1"),
         "-Players", [string]$Players, "-WarmupSeconds", [string]$WarmupSeconds,
         "-Minutes", [string]$Minutes, "-Latency", $Latency,
-        "-ReportPath", (Join-Path $outputRoot "task-21-roblox-food-chain.json")
+        "-ReportPath", (Join-Path $outputRoot "task-21-roblox-food-chain.json"),
+        "-TimeoutSeconds", [string]$TimeoutSeconds
     )
     if ($Inject) { $arguments += @("-Inject", $Inject) }
-    $adversarial = Invoke-FoodChainProcess -FileName (Get-FoodChainPowerShellPath) -Arguments $arguments -WorkingDirectory $root -TimeoutSeconds $TimeoutSeconds
+    if ($StudioId) { $arguments += @("-StudioId", $StudioId) }
+    $adversarial = Invoke-FoodChainProcess -FileName (Get-FoodChainPowerShellPath) -Arguments $arguments -WorkingDirectory $root -TimeoutSeconds ($TimeoutSeconds + 20)
     [Console]::Out.Write($adversarial.stdout)
     [Console]::Error.Write($adversarial.stderr)
     exit $adversarial.exitCode

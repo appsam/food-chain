@@ -69,6 +69,9 @@
         },
         "Support": {
           "$path": "tests/support"
+        },
+        "Security": {
+          "$path": "tests/security"
         }
       }
     },

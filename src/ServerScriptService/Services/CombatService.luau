@@ -9,6 +9,7 @@ local Workspace = game:GetService("Workspace")
 
 local CombatModel = require(ReplicatedStorage.Shared.Combat.CombatModel)
 local PerformanceSampler = require(ReplicatedStorage.Shared.Combat.PerformanceSampler)
+local SecurityBoundary = require(ReplicatedStorage.Shared.Net.SecurityBoundary)
 local Types = require(ReplicatedStorage.Shared.Types)
 local InputService = require(script.Parent.InputService)
 local RoundService = require(script.Parent.RoundService)
@@ -168,6 +169,9 @@ type Runtime = {
 	studioSemanticBarrier: StudioSemanticBarrier?,
 	semanticReset: (Phase, number, number) -> (),
 	semanticModelUserId: (Player) -> number?,
+	readyBoundary: SecurityBoundary.IngressBoundary,
+	controlBoundary: SecurityBoundary.IngressBoundary,
+	metricsBoundary: SecurityBoundary.IngressBoundary,
 }
 
 local activeRuntime: Runtime? = nil
@@ -178,6 +182,15 @@ local READY_REMOTE_NAME = "FoodChainCombatClientReady"
 local START_REMOTE_NAME = "FoodChainCombatStart"
 local METRICS_REMOTE_NAME = "FoodChainCombatMetrics"
 local CONTROL_REMOTE_NAME = "FoodChainCombatScenarioControl"
+
+local function recordAdmission(ok: boolean)
+	local attribute = if ok then "FoodChainSecurityAccepted" else "FoodChainSecurityDenied"
+	local current = ReplicatedStorage:GetAttribute(attribute)
+	ReplicatedStorage:SetAttribute(
+		attribute,
+		(if type(current) == "number" then current else 0) + 1
+	)
+end
 local STUDIO_USER_ID_BASE = 8_000_000_000_000_000
 local DASH_SWEEP_SIZE = Vector3.new(4, 5, 4)
 local DASH_SWEEP_SKIN = 0.25
@@ -472,6 +485,9 @@ local function stop()
 	for _, connection in runtime.connections do
 		connection:Disconnect()
 	end
+	runtime.readyBoundary:resetAll()
+	runtime.controlBoundary:resetAll()
+	runtime.metricsBoundary:resetAll()
 	for _, remote in runtime.ownedRemotes do
 		remote:Destroy()
 	end
@@ -562,9 +578,21 @@ local function start()
 		semanticModelUserId = function(): number?
 			return nil
 		end,
+		readyBoundary = SecurityBoundary.newIngressBoundary(),
+		controlBoundary = SecurityBoundary.newIngressBoundary(),
+		metricsBoundary = SecurityBoundary.newIngressBoundary(),
 	}
 	runtime.instanceCount, runtime.ownedInstanceCount = countInstances()
 	activeRuntime = runtime
+	table.insert(
+		runtime.connections,
+		Players.PlayerRemoving:Connect(function(player: Player)
+			local playerKey = tostring(player.UserId)
+			runtime.readyBoundary:resetPlayer(playerKey)
+			runtime.controlBoundary:resetPlayer(playerKey)
+			runtime.metricsBoundary:resetPlayer(playerKey)
+		end)
+	)
 	table.insert(
 		runtime.connections,
 		game.DescendantAdded:Connect(function(instance: Instance)
@@ -1460,6 +1488,12 @@ local function start()
 		table.insert(
 			runtime.connections,
 			readyRemote.OnServerEvent:Connect(function(player, reportedUserId)
+				local admission =
+					runtime.readyBoundary:admit(tostring(player.UserId), { reportedUserId }, nil)
+				recordAdmission(admission.ok)
+				if not admission.ok then
+					return
+				end
 				if reportedUserId == player.UserId then
 					local modelUserId = ensurePlayer(player)
 					if modelUserId ~= nil then
@@ -1476,6 +1510,12 @@ local function start()
 		table.insert(
 			runtime.connections,
 			controlRemote.OnServerEvent:Connect(function(player, payload)
+				local admission =
+					runtime.controlBoundary:admit(tostring(player.UserId), { payload }, nil)
+				recordAdmission(admission.ok)
+				if not admission.ok then
+					return
+				end
 				if type(payload) ~= "table" then
 					return
 				end
@@ -1635,6 +1675,15 @@ local function start()
 		table.insert(
 			runtime.connections,
 			metricsRemote.OnServerEvent:Connect(function(player, profile, payload)
+				local admission = runtime.metricsBoundary:admit(
+					tostring(player.UserId),
+					{ profile, payload },
+					nil
+				)
+				recordAdmission(admission.ok)
+				if not admission.ok then
+					return
+				end
 				if type(profile) ~= "string" or type(payload) ~= "table" then
 					return
 				end

@@ -3,6 +3,7 @@
 local ServerScriptService = game:GetService("ServerScriptService")
 local HttpService = game:GetService("HttpService")
 local RunService = game:GetService("RunService")
+local Players = game:GetService("Players")
 
 type WorldBuilder = { rebuild: () -> Instance }
 type InputService = { start: () -> RemoteEvent }
@@ -48,6 +49,30 @@ type GadgetDependencies = {
 	failureHarness: (number, number, string) -> (GadgetHarness, ProfileStore, string),
 }
 type GadgetService = { start: (GadgetDependencies) -> () }
+
+local function startStudioPersistence()
+	if not RunService:IsStudio() then
+		return
+	end
+	local services = ServerScriptService:WaitForChild("Services")
+	local support = ServerScriptService:WaitForChild("Tests"):WaitForChild("Support")
+	local DataService = require(services:WaitForChild("DataService"))
+	local LocalAtomicUpdateBackend = require(support:WaitForChild("LocalAtomicUpdateBackend"))
+	local dataService = DataService.new({
+		backend = LocalAtomicUpdateBackend.new({ environment = "studio-runtime" }),
+		environment = "studio-runtime",
+	})
+	DataService.bindLifecycle(dataService, Players.PlayerRemoving, function(callback: () -> ())
+		game:BindToClose(callback)
+	end)
+	local function loadPlayer(player: Player)
+		dataService:load(player.UserId)
+	end
+	Players.PlayerAdded:Connect(loadPlayer)
+	for _, player in Players:GetPlayers() do
+		loadPlayer(player)
+	end
+end
 
 local startupOrder: { string } = {
 	"Services",
@@ -242,6 +267,8 @@ local function startBoundary(boundary: string): ()
 		service.start()
 	end
 end
+
+startStudioPersistence()
 
 for _, boundary in ipairs(startupOrder) do
 	startBoundary(boundary)

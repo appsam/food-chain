@@ -11,6 +11,7 @@ local Workspace = game:GetService("Workspace")
 local Items = require(ReplicatedStorage.Shared.Config.Items)
 local InventoryModel = require(ReplicatedStorage.Shared.Inventory.InventoryModel)
 local SpawnModel = require(ReplicatedStorage.Shared.Loot.SpawnModel)
+local SecurityBoundary = require(ReplicatedStorage.Shared.Net.SecurityBoundary)
 local Types = require(ReplicatedStorage.Shared.Types)
 local WorldConfig = require(ServerScriptService.World.WorldConfig)
 local RoundService = require(script.Parent.RoundService)
@@ -53,6 +54,9 @@ type Runtime = {
 	roundDisconnect: (() -> ())?,
 	compassConnection: RBXScriptConnection?,
 	studioIntentConnection: RBXScriptConnection?,
+	securityConnection: RBXScriptConnection,
+	compassBoundary: SecurityBoundary.IngressBoundary,
+	studioIntentBoundary: SecurityBoundary.IngressBoundary,
 	ownedRemotes: { RemoteEvent },
 	timeOffset: number,
 }
@@ -69,6 +73,15 @@ local COMPASS_REQUEST_REMOTE_NAME = "FoodChainCompassRequest"
 local COMPASS_PING_REMOTE_NAME = "FoodChainCompassPing"
 local SUPPLY_FOLDER_NAME = "FoodChainIngredientSupply"
 local STUDIO_INTENT_REMOTE_NAME = "FoodChainTodo9InventoryIntent"
+
+local function recordAdmission(ok: boolean)
+	local attribute = if ok then "FoodChainSecurityAccepted" else "FoodChainSecurityDenied"
+	local current = ReplicatedStorage:GetAttribute(attribute)
+	ReplicatedStorage:SetAttribute(
+		attribute,
+		(if type(current) == "number" then current else 0) + 1
+	)
+end
 
 local function studioAccessAllowed(): boolean
 	local rawArgs: unknown = StudioTestService:GetTestArgs()
@@ -392,6 +405,8 @@ local function start()
 			end
 		end,
 	})
+	local compassBoundary = SecurityBoundary.newIngressBoundary()
+	local studioIntentBoundary = SecurityBoundary.newIngressBoundary()
 	local runtime: Runtime = {
 		model = model,
 		folder = folder,
@@ -401,6 +416,12 @@ local function start()
 		roundDisconnect = nil,
 		compassConnection = nil,
 		studioIntentConnection = nil,
+		securityConnection = Players.PlayerRemoving:Connect(function(player: Player)
+			compassBoundary:resetPlayer(tostring(player.UserId))
+			studioIntentBoundary:resetPlayer(tostring(player.UserId))
+		end),
+		compassBoundary = compassBoundary,
+		studioIntentBoundary = studioIntentBoundary,
 		ownedRemotes = ownedRemotes,
 		timeOffset = 0,
 	}
@@ -439,6 +460,11 @@ local function start()
 		if activeRuntime ~= runtime then
 			return
 		end
+		local admission = runtime.compassBoundary:admit(tostring(player.UserId), {}, nil)
+		recordAdmission(admission.ok)
+		if not admission.ok then
+			return
+		end
 		model.setPlayers(collectPlayerPositions())
 		model.requestCompass(player.UserId, runtimeNow(runtime))
 		updateSupplyAttributes(runtime)
@@ -454,6 +480,20 @@ local function start()
 				pickupGeneration: unknown,
 				ingredientId: unknown
 			)
+				local tuple = {
+					operation,
+					traceId,
+					pickupId,
+					pickupVersion,
+					pickupGeneration,
+					ingredientId,
+				}
+				local admission =
+					runtime.studioIntentBoundary:admit(tostring(player.UserId), tuple, nil)
+				recordAdmission(admission.ok)
+				if not admission.ok then
+					return
+				end
 				if
 					type(operation) ~= "string"
 					or type(traceId) ~= "string"
@@ -508,6 +548,9 @@ local function stop()
 	if runtime.studioIntentConnection ~= nil then
 		runtime.studioIntentConnection:Disconnect()
 	end
+	runtime.securityConnection:Disconnect()
+	runtime.compassBoundary:resetAll()
+	runtime.studioIntentBoundary:resetAll()
 	local snapshot = runtime.model.snapshot()
 	runtime.model.applyRound({
 		phase = "WAITING_FOR_6",

@@ -8,6 +8,7 @@ local Workspace = game:GetService("Workspace")
 
 local RoundConfig = require(ReplicatedStorage.Shared.Config.Round)
 local RoundIntentContract = require(ReplicatedStorage.Shared.Net.RoundIntentContract)
+local SecurityBoundary = require(ReplicatedStorage.Shared.Net.SecurityBoundary)
 local Todo13RoundRoute = require(ReplicatedStorage.Shared.Net.Todo13RoundRoute)
 local DeterministicRng = require(ReplicatedStorage.Shared.Random.DeterministicRng)
 local Types = require(ReplicatedStorage.Shared.Types)
@@ -84,6 +85,7 @@ type State = {
 }
 type Runtime = {
 	harness: Harness,
+	securityBoundary: SecurityBoundary.IngressBoundary,
 	connections: { RBXScriptConnection },
 	remotes: { RemoteEvent },
 	ownedRemotes: { RemoteEvent },
@@ -795,11 +797,30 @@ local function mountRuntime(
 		end,
 	})
 	local connections: { RBXScriptConnection } = {}
+	local securityBoundary = SecurityBoundary.newIngressBoundary()
 	table.insert(
 		connections,
 		intentRemote.OnServerEvent:Connect(function(player: Player, ...: unknown)
+			local tuple = { ... }
+			local admission = securityBoundary:admit(
+				tostring(player.UserId),
+				tuple,
+				tuple[2],
+				Workspace:GetServerTimeNow()
+			)
+			local attribute = if admission.ok
+				then "FoodChainSecurityAccepted"
+				else "FoodChainSecurityDenied"
+			local count = ReplicatedStorage:GetAttribute(attribute)
+			ReplicatedStorage:SetAttribute(
+				attribute,
+				(if type(count) == "number" then count else 0) + 1
+			)
+			if not admission.ok then
+				return
+			end
 			local result =
-				harness.handleClientIntent(player.UserId, { ... }, Workspace:GetServerTimeNow())
+				harness.handleClientIntent(player.UserId, tuple, Workspace:GetServerTimeNow())
 			if result.ok and result.requestSnapshot then
 				snapshotRemote:FireClient(player, harness.snapshot())
 			end
@@ -814,6 +835,7 @@ local function mountRuntime(
 	table.insert(
 		connections,
 		Players.PlayerRemoving:Connect(function(player: Player)
+			securityBoundary:resetPlayer(tostring(player.UserId))
 			harness.removePlayer(player.UserId, Workspace:GetServerTimeNow())
 		end)
 	)
@@ -854,6 +876,7 @@ local function mountRuntime(
 	end
 	activeRuntime = {
 		harness = harness,
+		securityBoundary = securityBoundary,
 		connections = connections,
 		remotes = { snapshotRemote, transitionRemote, intentRemote },
 		ownedRemotes = ownedRemotes,
@@ -876,6 +899,7 @@ local function stop()
 			connection:Disconnect()
 		end
 		runtime.harness.stop(Workspace:GetServerTimeNow())
+		runtime.securityBoundary:resetAll()
 		for _, remote in runtime.ownedRemotes do
 			if remote.Parent ~= nil then
 				remote:Destroy()

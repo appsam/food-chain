@@ -38,7 +38,9 @@ try {
 	}
 	$monetization = Get-Body "src/ServerScriptService/Services/MonetizationService.luau" @{
 		'local ServerScriptService = game:GetService("ServerScriptService")' = ''
+		'local Players = game:GetService("Players")' = 'local Players = Todo18Players'
 		'local DataServiceModule = require(ServerScriptService.Services.DataService)' = 'local DataServiceModule = DataService'
+		'local AnalyticsRuntime = require(ServerScriptService.Services.AnalyticsRuntime)' = 'local AnalyticsRuntime = Todo18AnalyticsRuntime'
 	}
 	$suite = Get-Body "tests/server/MonetizationSuite.luau" @{
 		'local ServerScriptService = game:GetService("ServerScriptService")' = ''
@@ -48,6 +50,8 @@ try {
 	}
 	$bundle = @"
 local Todo18HttpService = { GenerateGUID = function() return "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa" end }
+local Todo18Players = { GetPlayerByUserId = function() return nil end }
+local Todo18AnalyticsRuntime = { recordForPlayer = function() end }
 local Economy = (function() $economy end)()
 local LocalAtomicUpdateBackend = (function() $backend end)()
 local DataService = (function() $data end)()
