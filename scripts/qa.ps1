@@ -1,13 +1,17 @@
 [CmdletBinding()]
 param(
-    [ValidateSet("topology", "gadget-transactions", "rewards", "persistence", "receipts", "balance")][string]$Suite = "topology",
+    [ValidateSet("topology", "gadget-transactions", "rewards", "persistence", "receipts", "balance", "adversarial")][string]$Suite = "topology",
     [string]$Inject = "",
     [string]$StudioId = "",
     [ValidateSet("local-atomic")][string]$Adapter = "local-atomic",
     [ValidateSet("virtual")][string]$Clock = "virtual",
     [string]$OutputDir = (Join-Path (Split-Path -Parent $PSScriptRoot) ".omo\evidence\todo-2"),
     [int]$Seed = 7302026,
-    [ValidateRange(30, 300)][int]$TimeoutSeconds = 120
+    [ValidateRange(30, 300)][int]$TimeoutSeconds = 120,
+    [ValidateRange(1, 12)][int]$Players = 12,
+    [ValidateRange(0, 300)][int]$WarmupSeconds = 60,
+    [ValidateRange(1, 60)][int]$Minutes = 30,
+    [string]$Latency = "50,150"
 )
 
 Set-StrictMode -Version Latest
@@ -19,6 +23,20 @@ $outputRoot = Assert-FoodChainDescendant -Root $root -Path $OutputDir -FailureNa
 New-Item -ItemType Directory -Path $outputRoot -Force | Out-Null
 $checks = [System.Collections.Generic.List[object]]::new()
 $fixtureDirectory = Join-Path $root (".tmp\task-2-qa-" + [Guid]::NewGuid().ToString("N"))
+
+if ($Suite -ceq "adversarial") {
+    $arguments = @(
+        "-NoProfile", "-NonInteractive", "-File", (Join-Path $root "scripts\AdversarialLoad.ps1"),
+        "-Players", [string]$Players, "-WarmupSeconds", [string]$WarmupSeconds,
+        "-Minutes", [string]$Minutes, "-Latency", $Latency,
+        "-ReportPath", (Join-Path $outputRoot "task-21-roblox-food-chain.json")
+    )
+    if ($Inject) { $arguments += @("-Inject", $Inject) }
+    $adversarial = Invoke-FoodChainProcess -FileName (Get-FoodChainPowerShellPath) -Arguments $arguments -WorkingDirectory $root -TimeoutSeconds $TimeoutSeconds
+    [Console]::Out.Write($adversarial.stdout)
+    [Console]::Error.Write($adversarial.stderr)
+    exit $adversarial.exitCode
+}
 
 if ($Suite -ceq "balance") {
     $balanceArguments = @(

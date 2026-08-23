@@ -4,6 +4,7 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local Players = game:GetService("Players")
 
 local InputIntentContract = require(ReplicatedStorage.Shared.Net.InputIntentContract)
+local SecurityBoundary = require(ReplicatedStorage.Shared.Net.SecurityBoundary)
 
 local REMOTE_NAME = "FoodChainInputIntent"
 local PHASE_ATTRIBUTE = "FoodChainPhase"
@@ -13,7 +14,7 @@ type Result = { ok: boolean, reason: string?, intent: Intent? }
 type ValidatedIntentHandler = (Player, Intent) -> ()
 type IntentResultHandler = (Player, Result, { unknown }) -> ()
 export type Harness = {
-	handle: (playerKey: string, tuple: { unknown }) -> Result,
+	handle: (playerKey: string, tuple: { unknown }, now: number?) -> Result,
 	resetPlayer: (playerKey: string) -> (),
 }
 
@@ -26,9 +27,17 @@ local intentResultHandler: IntentResultHandler? = nil
 
 local function newHarness(getPhase: (string) -> string): Harness
 	local lastSequence: { [string]: number } = {}
+	local bucket = SecurityBoundary.newTokenBucket(
+		SecurityBoundary.LegitimateRatePerSecond,
+		SecurityBoundary.LegitimateBurstCapacity
+	)
 	local harness: Harness
 	harness = {
-		handle = function(playerKey: string, tuple: { unknown }): Result
+		handle = function(playerKey: string, tuple: { unknown }, observedNow: number?): Result
+			local admission = bucket:allow(playerKey, observedNow or os.clock())
+			if not admission.ok then
+				return { ok = false, reason = admission.reason }
+			end
 			local decoded = InputIntentContract.decode(tuple)
 			if not decoded.ok then
 				return { ok = false, reason = decoded.reason }
@@ -50,6 +59,7 @@ local function newHarness(getPhase: (string) -> string): Harness
 		end,
 		resetPlayer = function(playerKey: string)
 			lastSequence[playerKey] = nil
+			bucket:reset(playerKey)
 		end,
 	}
 	return harness

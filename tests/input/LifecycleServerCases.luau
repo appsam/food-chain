@@ -19,7 +19,7 @@ type Interpreter = {
 }
 type InterpreterModule = { new: ((Emission) -> ()) -> Interpreter }
 type ServiceHarness = {
-	handle: (string, { [number]: unknown }) -> { ok: boolean, reason: string? },
+	handle: (string, { [number]: unknown }, number?) -> { ok: boolean, reason: string? },
 	resetPlayer: (string) -> (),
 }
 type ServiceModule = {
@@ -71,6 +71,38 @@ local function trace(device: string, physical: string): { Emission }
 end
 
 return {
+	{
+		name = "server-token-bucket-admits-legitimate-device-bursts-and-bounds-floods",
+		class = "failure",
+		run = function(_seed: number): unknown
+			local service = loadService()
+			local harness = service.newHarness(function(_playerKey: string): string
+				return "Phase2"
+			end)
+			for sequence = 1, 48 do
+				Support.equal(
+					harness.handle("burst", { "Attack", "Begin", sequence, 0, 0, "Phase2" }, 10).ok,
+					true,
+					`legitimate burst:{sequence}`
+				)
+			end
+			local limited = harness.handle("burst", { "Attack", "Begin", 49, 0, 0, "Phase2" }, 10)
+			Support.equal(limited.ok, false, "flood bounded")
+			Support.equal(limited.reason, "REMOTE_RATE_LIMITED", "stable denial")
+			Support.equal(
+				harness.handle("burst", { "Attack", "Begin", 49, 0, 0, "Phase2" }, 11).ok,
+				true,
+				"tokens refill"
+			)
+			harness.resetPlayer("burst")
+			Support.equal(
+				harness.handle("burst", { "Attack", "Begin", 1, 0, 0, "Phase2" }, 11).ok,
+				true,
+				"disconnect clears sequence and bucket"
+			)
+			return { admittedBurst = 48, ratePerSecond = 24, boundedDenials = 1 }
+		end,
+	},
 	{
 		name = "input-service-start-is-idempotent-and-mounts-one-owned-remote",
 		class = "failure",
