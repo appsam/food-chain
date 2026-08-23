@@ -262,6 +262,97 @@ local function buildLandmarkMotif(model: Model, sector, frame: CFrame)
 	end
 end
 
+local function buildSectorSign(model: Model, sector)
+	local panelPosition = sector.Center
+		- sector.Center.Unit * Config.Geometry.sectorSignApproachInset
+		+ Vector3.new(0, Config.Geometry.sectorSignPanelCenterHeight, 0)
+	local panelFrame = CFrame.lookAt(panelPosition, Vector3.new(0, panelPosition.Y, 0))
+	local panel = presentationPart(
+		model,
+		"SectorSignPanel",
+		Config.Geometry.sectorSignPanelSize,
+		panelFrame,
+		Config.World.Colors.sectorSignPanel,
+		Config.World.Materials.sectorSignPanel,
+		`PRESENTATION-{sector.Code}-SIGN-PANEL`,
+		"SectorIdentitySignPanel",
+		{ "PresentationPrimitive", "SectorIdentitySignPanel" },
+		{
+			SectorId = sector.Id,
+			IdentityCode = sector.Code,
+			CameraFacing = true,
+			ReadableAtDistance = true,
+		}
+	)
+	for postIndex = 1, 2 do
+		local side = if postIndex == 1 then -1 else 1
+		local postHeight = Config.Geometry.sectorSignPostSize.Y
+		presentationPart(
+			model,
+			`SectorSignPost{postIndex}`,
+			Config.Geometry.sectorSignPostSize,
+			panelFrame
+				* CFrame.new(
+					side * Config.Geometry.sectorSignPostSpacing,
+					-(Config.Geometry.sectorSignPanelSize.Y / 2 + postHeight / 2),
+					Config.Geometry.sectorSignPanelSize.Z / 2
+				),
+			Config.World.Colors.sectorSignSupport,
+			Config.World.Materials.sectorSignSupport,
+			`PRESENTATION-{sector.Code}-SIGN-POST-{postIndex}`,
+			"SectorIdentitySignSupport",
+			{ "PresentationPrimitive", "SectorIdentitySignSupport" },
+			{ SectorId = sector.Id, CameraFacing = true }
+		)
+	end
+
+	local surfaceGui = Instance.new("SurfaceGui")
+	surfaceGui.Name = "SectorSignSurface"
+	surfaceGui.Face = Enum.NormalId.Front
+	surfaceGui.CanvasSize = Config.Geometry.sectorSignCanvasSize
+	surfaceGui.AlwaysOnTop = true
+	surfaceGui.LightInfluence = 0
+	surfaceGui:SetAttribute("PresentationOnly", true)
+	surfaceGui:SetAttribute("Identity", sector.Code)
+	surfaceGui.Parent = panel
+
+	local accent = Instance.new("Frame")
+	accent.Name = "AccentBand"
+	accent.Size = UDim2.new(1, 0, 0, 48)
+	accent.BackgroundColor3 = sector.Color
+	accent.BorderSizePixel = 0
+	accent.Parent = surfaceGui
+
+	local signTitle = Instance.new("TextLabel")
+	signTitle.Name = "Title"
+	signTitle.Position = UDim2.fromOffset(52, 92)
+	signTitle.Size = UDim2.new(1, -104, 0, 238)
+	signTitle.BackgroundTransparency = 1
+	signTitle.BorderSizePixel = 0
+	signTitle.Font = Enum.Font.GothamBlack
+	signTitle.Text = sector.Label
+	signTitle.TextColor3 = Config.Palette.text
+	signTitle.TextSize = Config.Geometry.sectorSignTitleTextSize
+	signTitle.TextStrokeColor3 = Config.Palette.nearBlack
+	signTitle.TextStrokeTransparency = 0
+	signTitle.Parent = surfaceGui
+
+	local signWayfinding = Instance.new("TextLabel")
+	signWayfinding.Name = "Wayfinding"
+	signWayfinding.Position = UDim2.fromOffset(52, 360)
+	signWayfinding.Size = UDim2.new(1, -104, 0, 140)
+	signWayfinding.BackgroundTransparency = 1
+	signWayfinding.BorderSizePixel = 0
+	signWayfinding.Font = Enum.Font.GothamBold
+	signWayfinding.Text = sector.Wayfinding
+	signWayfinding.TextColor3 = sector.Color
+	signWayfinding.TextSize = Config.Geometry.sectorSignWayfindingTextSize
+	signWayfinding.TextStrokeColor3 = Config.Palette.nearBlack
+	signWayfinding.TextStrokeTransparency = 0
+	signWayfinding.TextWrapped = true
+	signWayfinding.Parent = surfaceGui
+end
+
 local function buildSectorIdentity(parent: Instance, sector)
 	local model = WorldParts.createModel(parent, sector.Code, {
 		stableId = `PRESENTATION-{sector.Code}`,
@@ -315,6 +406,7 @@ local function buildSectorIdentity(parent: Instance, sector)
 		)
 	end
 	addLabel(base, `{sector.Label}\n{sector.Wayfinding}`, sector.Color, sector.Code, false)
+	buildSectorSign(model, sector)
 	buildLandmarkMotif(model, sector, frame)
 end
 

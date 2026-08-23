@@ -62,6 +62,23 @@ $identityReadable = $config -match 'identityLabelTextSize\s*=\s*(4[0-9]|[5-9][0-
     -and $builder -match 'string\.find\(text, "\\n"'
 Add-BehaviorCheck "sector-identity-camera-readable" $identityReadable "largeLabel=$($config -match 'identityLabelTextSize') maxDistance=$($config -match 'identityLabelMaxDistance') wayfinding=$($builder -match 'sector\.Wayfinding')"
 
+$motifGeometryPreserved = $config -match 'motifScale\s*=\s*1\.[5-9]' `
+    -and $builder -match 'local function buildLandmarkMotif' `
+    -and $builder -match 'buildLandmarkMotif\(model, sector, frame\)'
+Add-BehaviorCheck "sector-motif-geometry-preserved" $motifGeometryPreserved "motifScale=$($config -match 'motifScale\s*=\s*1\.[5-9]') motifBuilder=$($builder -match 'local function buildLandmarkMotif') motifConsumer=$($builder -match 'buildLandmarkMotif\(model, sector, frame\)')"
+
+$physicalSectorSigns = $config -match 'sectorSignPanelSize\s*=\s*Vector3\.new' `
+    -and $config -match 'sectorSignCanvasSize\s*=\s*UDim2\.fromOffset' `
+    -and $builder -match 'local function buildSectorSign' `
+    -and $builder -match 'SectorSignPanel' `
+    -and $builder -match 'SectorIdentitySignPanel' `
+    -and $builder -match 'Instance\.new\("SurfaceGui"\)' `
+    -and $builder -match 'surfaceGui\.Face\s*=\s*Enum\.NormalId\.Front' `
+    -and $builder -match 'signTitle\.Text\s*=\s*sector\.Label' `
+    -and $builder -match 'signWayfinding\.Text\s*=\s*sector\.Wayfinding' `
+    -and $builder -match 'buildSectorSign\(model, sector\)'
+Add-BehaviorCheck "sector-identity-physical-camera-facing-sign-panels" $physicalSectorSigns "panelToken=$($config -match 'sectorSignPanelSize\s*=\s*Vector3\.new') canvasToken=$($config -match 'sectorSignCanvasSize\s*=\s*UDim2\.fromOffset') physicalPanel=$($builder -match 'SectorIdentitySignPanel') surfaceGui=$($builder -match 'Instance\.new\("SurfaceGui"\)') frontFace=$($builder -match 'surfaceGui\.Face\s*=\s*Enum\.NormalId\.Front') title=$($builder -match 'signTitle\.Text\s*=\s*sector\.Label') wayfinding=$($builder -match 'signWayfinding\.Text\s*=\s*sector\.Wayfinding') consumer=$($builder -match 'buildSectorSign\(model, sector\)')"
+
 $forbiddenWorldColorConstructors = [regex]::Matches(($worldConfig + "`n" + $altarBuilder + "`n" + $arenaBuilder), 'Color3\.(fromRGB|new)')
 $semanticWorldTokens = $config -match 'local World = table\.freeze' `
     -and $worldConfig -match 'Presentation\.World' `
