@@ -1,6 +1,6 @@
 [CmdletBinding()]
 param(
-    [ValidateSet("topology", "gadget-transactions", "rewards", "persistence")][string]$Suite = "topology",
+    [ValidateSet("topology", "gadget-transactions", "rewards", "persistence", "receipts")][string]$Suite = "topology",
     [string]$Inject = "",
     [string]$StudioId = "",
     [ValidateSet("local-atomic")][string]$Adapter = "local-atomic",
@@ -109,6 +109,18 @@ try {
         }
         Write-FoodChainJson -Value $failureArtifact -Path (Join-Path $outputRoot "failure-injections.json") -Depth 60
     }
+
+    if ($Suite -ceq "receipts") {
+		$mode = if ($Inject) { "failure" } else { "happy" }
+		$receiptArguments = @("-Mode", $mode, "-Seed", $Seed, "-ReportPath", (Join-Path $outputRoot "receipts-$mode.json"))
+		if ($StudioId) { $receiptArguments += @("-StudioId", $StudioId) }
+		$receipt = Invoke-QAScript -Name "receipt-runtime-$mode" -ScriptPath (Join-Path $root "scripts\run-todo18-studio-qa.ps1") -Arguments $receiptArguments
+		if (-not $receipt) { throw "RECEIPT_QA_RESULT_MISSING" }
+		$parsed = $null
+		try { $parsed = $receipt.stdout | ConvertFrom-Json -Depth 60 } catch {}
+		$valid = $null -ne $parsed -and $parsed.status -ceq "PASS" -and $parsed.testResult.status -ceq "FOOD_CHAIN_TESTS_OK" -and $parsed.cleanup.temporaryBundleRemoved
+		Add-QACheck "receipt-parsed-runtime" $valid "mode=$mode parsed=$($null -ne $parsed) status=$($parsed.status)"
+	}
 
     New-Item -ItemType Directory -Path $fixtureDirectory -Force | Out-Null
     $fixturePath = Join-Path $fixtureDirectory "duplicate.project.json"

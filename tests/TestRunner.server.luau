@@ -181,6 +181,7 @@ local suiteModules = {
 	{ name = "ability_pipeline", parent = "Active", module = "ActiveSuite" },
 	{ name = "rewards", parent = "Server", module = "RewardSuite" },
 	{ name = "persistence", parent = "Server", module = "PersistenceSuite" },
+	{ name = "receipts", parent = "Server", module = "MonetizationSuite" },
 }
 
 local results: { unknown } = {}

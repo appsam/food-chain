@@ -5,6 +5,9 @@ local function disabled(id: string)
 		Id = id,
 		Enabled = false,
 		ExternalProductId = nil,
+		BundleQuantity = nil,
+		DisplayedRobuxPrice = nil,
+		ReviewedConfigVersion = nil,
 		PromptEnabled = false,
 		PurchaseUiEnabled = false,
 	})

@@ -83,6 +83,14 @@ export type ReceiptInput = {
 	purchaseId: string,
 	productId: string,
 	grantHash: string,
+	configVersion: string?,
+}
+export type CommerceSafety = {
+	schemaVersion: number,
+	reviewedConfigVersion: string,
+	disabledProductIds: { [string]: boolean },
+	conflictDigests: { [string]: boolean },
+	latestConflictDigest: string?,
 }
 export type GadgetMutation =
 	{ kind: "reserve", operation: GadgetOperation }
@@ -118,6 +126,8 @@ export type Result = {
 	retried: number?,
 	replay: boolean?,
 	migrated: boolean?,
+	safety: CommerceSafety?,
+	conflictDigest: string?,
 }
 export type DataServiceOptions = {
 	backend: Backend,
@@ -137,6 +147,14 @@ export type DataService = {
 	flushClose: (self: DataService) -> { Result },
 	tick: (self: DataService) -> { Result },
 	commerceHeadroom: (self: DataService, userId: number, incomingReceipts: number?) -> Result,
+	loadCommerceSafety: (self: DataService, configVersion: string) -> Result,
+	canPromptProduct: (
+		self: DataService,
+		userId: number,
+		productId: string,
+		configVersion: string,
+		cooldownActive: boolean
+	) -> Result,
 	exportSnapshot: (self: DataService) -> unknown,
 }
 
@@ -151,6 +169,7 @@ type ServiceInternal = {
 	_nextRenewAt: { [number]: number },
 	_nextAutosaveAt: { [number]: number },
 	_maxReceipts: number,
+	_localDisabledProductIds: { [string]: boolean },
 	_closed: boolean,
 }
 
@@ -170,6 +189,70 @@ local function deepClone(value: unknown): unknown
 		copy[deepClone(key)] = deepClone(child)
 	end
 	return copy
+end
+
+local function commerceSafetyKey(environment: string): string
+	return `commerce-safety:{environment}`
+end
+
+local function conflictDigest(
+	purchaseId: string,
+	recordedProductId: string,
+	incomingProductId: string,
+	recordedGrantHash: string,
+	incomingGrantHash: string
+): string
+	local input = table.concat({
+		purchaseId,
+		recordedProductId,
+		incomingProductId,
+		recordedGrantHash,
+		incomingGrantHash,
+	}, "|")
+	local digest = 5381
+	for index = 1, #input do
+		digest = (digest * 33 + string.byte(input, index)) % 2147483647
+	end
+	return string.format("fc-receipt-%08x", digest)
+end
+
+local function normalizeCommerceSafety(value: unknown): CommerceSafety?
+	if type(value) ~= "table" then
+		return nil
+	end
+	local source = value :: { [string]: unknown }
+	if
+		source.schemaVersion ~= 1
+		or type(source.reviewedConfigVersion) ~= "string"
+		or type(source.disabledProductIds) ~= "table"
+		or type(source.conflictDigests) ~= "table"
+	then
+		return nil
+	end
+	local disabled: { [string]: boolean } = {}
+	for productId, isDisabled in pairs(source.disabledProductIds :: { [unknown]: unknown }) do
+		if type(productId) ~= "string" or isDisabled ~= true then
+			return nil
+		end
+		disabled[productId :: string] = true
+	end
+	local digests: { [string]: boolean } = {}
+	for digest, present in pairs(source.conflictDigests :: { [unknown]: unknown }) do
+		if type(digest) ~= "string" or present ~= true then
+			return nil
+		end
+		digests[digest :: string] = true
+	end
+	if source.latestConflictDigest ~= nil and type(source.latestConflictDigest) ~= "string" then
+		return nil
+	end
+	return {
+		schemaVersion = 1,
+		reviewedConfigVersion = source.reviewedConfigVersion :: string,
+		disabledProductIds = disabled,
+		conflictDigests = digests,
+		latestConflictDigest = source.latestConflictDigest :: string?,
+	}
 end
 
 local function isFinite(value: unknown): boolean
@@ -625,6 +708,55 @@ local function loadCurrent(self: DataService, userId: number): Profile?
 	return serviceInternal(self)._profiles[userId]
 end
 
+local function persistReceiptConflict(
+	self: DataService,
+	purchaseId: string,
+	recorded: ReceiptRecord,
+	incoming: ReceiptInput
+): (boolean, string)
+	local internal = serviceInternal(self)
+	internal._localDisabledProductIds[recorded.productId] = true
+	internal._localDisabledProductIds[incoming.productId] = true
+	local digest = conflictDigest(
+		purchaseId,
+		recorded.productId,
+		incoming.productId,
+		recorded.grantHash,
+		incoming.grantHash
+	)
+	local configVersion = incoming.configVersion or "fixture-v1"
+	local transformInvalid = false
+	local result = internal._backend:updateAsync(
+		commerceSafetyKey(internal._environment),
+		function(raw: unknown?, _revision: number): unknown?
+			local safety: CommerceSafety
+			if raw == nil then
+				safety = {
+					schemaVersion = 1,
+					reviewedConfigVersion = configVersion,
+					disabledProductIds = {},
+					conflictDigests = {},
+					latestConflictDigest = nil,
+				}
+			else
+				local normalized = normalizeCommerceSafety(raw)
+				if normalized == nil then
+					transformInvalid = true
+					return nil
+				end
+				safety = normalized
+			end
+			safety.disabledProductIds[recorded.productId] = true
+			safety.disabledProductIds[incoming.productId] = true
+			safety.conflictDigests[digest] = true
+			safety.latestConflictDigest = digest
+			return safety
+		end,
+		"commerce-safety-conflict"
+	)
+	return result.ok and not transformInvalid, digest
+end
+
 function ServiceModel.keyspace(self: DataService): string
 	return serviceInternal(self)._keyspace
 end
@@ -796,7 +928,14 @@ function ServiceModel.commitEconomy(
 			then
 				return { ok = true, profile = cloneProfile(current), replay = true }
 			end
-			return { ok = false, reason = "RECEIPT_ID_CONFLICT" }
+			local persisted, digest =
+				persistReceiptConflict(self, receipt.purchaseId, existing, receipt)
+			return {
+				ok = false,
+				reason = "RECEIPT_ID_CONFLICT",
+				conflictDigest = digest,
+				revision = if persisted then 1 else 0,
+			}
 		end
 		local receiptCount = 0
 		for _ in pairs(current.processedReceiptIds) do
@@ -895,6 +1034,26 @@ function ServiceModel.commitEconomy(
 		"commit"
 	)
 	if not result.ok then
+		if transformReason == "RECEIPT_ID_CONFLICT" and request.receipt ~= nil then
+			local receipt = request.receipt
+			local raw = internal._backend:read(self:recordKey(userId))
+			if type(raw) == "table" then
+				local receipts = (raw :: { [string]: unknown }).processedReceiptIds
+				if type(receipts) == "table" then
+					local existing = (receipts :: { [string]: ReceiptRecord })[receipt.purchaseId]
+					if existing ~= nil then
+						local persisted, digest =
+							persistReceiptConflict(self, receipt.purchaseId, existing, receipt)
+						return {
+							ok = false,
+							reason = "RECEIPT_ID_CONFLICT",
+							conflictDigest = digest,
+							revision = if persisted then 1 else 0,
+						}
+					end
+				end
+			end
+		end
 		return {
 			ok = false,
 			reason = transformReason or `COMMIT_FAILED:{tostring(result.reason)}`,
@@ -1070,6 +1229,74 @@ function ServiceModel.commerceHeadroom(
 	return { ok = true, profile = cloneProfile(profile), revision = available }
 end
 
+function ServiceModel.loadCommerceSafety(self: DataService, configVersion: string): Result
+	if configVersion == "" then
+		return { ok = false, reason = "CONFIG_VERSION_INVALID" }
+	end
+	local internal = serviceInternal(self)
+	local transformReason: string? = nil
+	local result = internal._backend:updateAsync(
+		commerceSafetyKey(internal._environment),
+		function(raw: unknown?, _revision: number): unknown?
+			if raw == nil then
+				return {
+					schemaVersion = 1,
+					reviewedConfigVersion = configVersion,
+					disabledProductIds = {},
+					conflictDigests = {},
+					latestConflictDigest = nil,
+				}
+			end
+			local safety = normalizeCommerceSafety(raw)
+			if safety == nil then
+				transformReason = "SAFETY_STATE_INVALID"
+				return nil
+			end
+			return safety
+		end,
+		"commerce-safety-read"
+	)
+	if not result.ok or type(result.value) ~= "table" then
+		return { ok = false, reason = transformReason or "SAFETY_STATE_UNAVAILABLE" }
+	end
+	local safety = normalizeCommerceSafety(result.value)
+	if safety == nil then
+		return { ok = false, reason = "SAFETY_STATE_INVALID" }
+	end
+	if safety.reviewedConfigVersion ~= configVersion then
+		return { ok = false, reason = "CONFIG_VERSION_STALE", safety = safety }
+	end
+	return { ok = true, safety = safety }
+end
+
+function ServiceModel.canPromptProduct(
+	self: DataService,
+	userId: number,
+	productId: string,
+	configVersion: string,
+	cooldownActive: boolean
+): Result
+	local safetyResult = self:loadCommerceSafety(configVersion)
+	if not safetyResult.ok or safetyResult.safety == nil then
+		return safetyResult
+	end
+	local internal = serviceInternal(self)
+	if
+		internal._localDisabledProductIds[productId] == true
+		or safetyResult.safety.disabledProductIds[productId] == true
+	then
+		return { ok = false, reason = "PRODUCT_SAFETY_LATCHED", safety = safetyResult.safety }
+	end
+	local headroom = self:commerceHeadroom(userId, 1)
+	if not headroom.ok then
+		return headroom
+	end
+	if cooldownActive then
+		return { ok = false, reason = "GADGET_COOLDOWN_ACTIVE", safety = safetyResult.safety }
+	end
+	return { ok = true, safety = safetyResult.safety }
+end
+
 function ServiceModel.exportSnapshot(self: DataService): unknown
 	return serviceInternal(self)._backend:exportSnapshot()
 end
@@ -1103,6 +1330,7 @@ function DataService.new(options: DataServiceOptions): DataService
 		_nextRenewAt = {},
 		_nextAutosaveAt = {},
 		_maxReceipts = MAX_RECEIPTS,
+		_localDisabledProductIds = {},
 		_closed = false,
 	}, ServiceModel) :: DataService
 end
