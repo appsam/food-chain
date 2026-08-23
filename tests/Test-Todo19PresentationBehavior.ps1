@@ -121,7 +121,8 @@ Add-BehaviorCheck "phone-readable-sector-and-warning-panels" $phoneReadablePrese
 
 $unclutteredAltarTrap = $config -match 'trapWitnessPosition\s*=\s*Vector3\.new\((6[8-9]|7[0-9]),\s*0\.12,\s*(6[8-9]|7[0-9])\)' `
     -and $builder -match 'TrapWarningPanel' `
-    -and $builder -match 'WarningPanelSurface'
+    -and $builder -match 'PhysicalGlyphOwner' `
+    -and $builder -notmatch 'WarningPanelSurface'
 Add-BehaviorCheck "altar-trap-warning-regions-separated" $unclutteredAltarTrap "trapSeparated=$($config -match 'trapWitnessPosition\s*=\s*Vector3\.new\((6[8-9]|7[0-9]),\s*0\.12,\s*(6[8-9]|7[0-9])\)') physicalWarning=$($builder -match 'TrapWarningPanel')"
 
 $launchVisibleAtBoot = $clientMain -match 'local preview\s*=\s*previewForReplicatedPhase\(\)' `

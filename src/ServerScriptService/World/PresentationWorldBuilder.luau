@@ -102,6 +102,8 @@ local function buildPhysicalText(
 						block.CFrame = panel.CFrame * CFrame.new(x, y, 0)
 						block:SetAttribute("PresentationOnly", true)
 						block:SetAttribute("PhysicalGlyph", true)
+						block:SetAttribute("PhysicalGlyphGroup", name)
+						block:SetAttribute("PhysicalGlyphOwner", panel.Name)
 						block.Parent = parent
 					end
 				end
@@ -562,12 +564,23 @@ local function buildAltarCrown(parent: Instance)
 			{ "AltarPresentation", "PresentationPrimitive" },
 			{ FaceIndex = index, SectorId = sector.Id, ReadableAtDistance = true }
 		)
-		addLabel(
+		buildPhysicalText(
+			parent,
 			face,
-			`ALTAR FACE {index} • {sector.Label}`,
-			sector.Color,
-			`AltarFace{index}`,
-			false
+			`AltarFace{index}Title`,
+			`ALTAR {index}`,
+			Config.Geometry.altarFaceTitleGlyphPixel,
+			2.5,
+			Config.Palette.text
+		)
+		buildPhysicalText(
+			parent,
+			face,
+			`AltarFace{index}Sector`,
+			sector.Label,
+			Config.Geometry.altarFaceSectorGlyphPixel,
+			-2.5,
+			sector.Color
 		)
 		rib:SetAttribute("FaceLabel", sector.Label)
 		local faceBeacon = presentationPart(
@@ -671,44 +684,13 @@ local function buildMandatoryWarningPanel(
 		`PRESENTATION-{stablePrefix}-WARNING-PANEL`,
 		"MandatoryWarningPanel",
 		{ "PresentationPrimitive", "MandatoryWarningPanel" },
-		{ ReadableAtDistance = true, SkinInvariant = true, TimingScale = 1 }
+		{
+			ReadableAtDistance = true,
+			SkinInvariant = true,
+			TimingScale = 1,
+			MandatoryCopy = text,
+		}
 	)
-
-	local surface = Instance.new("SurfaceGui")
-	surface.Name = "WarningPanelSurface"
-	surface.Face = Enum.NormalId.Front
-	surface.CanvasSize = Config.Geometry.mandatoryWarningCanvasSize
-	surface.AlwaysOnTop = true
-	surface.LightInfluence = 0
-	surface:SetAttribute("PresentationOnly", true)
-	surface.Parent = panel
-
-	local accent = Instance.new("Frame")
-	accent.Name = "WarningAccent"
-	accent.Size = UDim2.new(1, 0, 0, 36)
-	accent.BackgroundColor3 = color
-	accent.BorderSizePixel = 0
-	accent.Parent = surface
-
-	local warningTitle = Instance.new("TextLabel")
-	warningTitle.Name = "WarningTitle"
-	warningTitle.Position = UDim2.fromOffset(32, 52)
-	warningTitle.Size = UDim2.new(1, -64, 1, -78)
-	warningTitle.BackgroundTransparency = 1
-	warningTitle.BorderSizePixel = 0
-	warningTitle.Font = Enum.Font.GothamBlack
-	warningTitle.Text = text
-	warningTitle.TextColor3 = color
-	warningTitle.TextSize = Config.Geometry.mandatoryWarningTextSize
-	warningTitle.TextStrokeColor3 = Config.Palette.nearBlack
-	warningTitle.TextStrokeTransparency = 0
-	warningTitle.TextWrapped = true
-	warningTitle.Parent = surface
-
-	local backSurface = surface:Clone()
-	backSurface.Name = "WarningPanelSurfaceBack"
-	backSurface.Face = Enum.NormalId.Back
-	backSurface.Parent = panel
 
 	buildPhysicalText(
 		parent,

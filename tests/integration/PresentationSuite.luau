@@ -266,21 +266,20 @@ local tests = {
 				local panel = if sector == nil
 					then nil
 					else sector:FindFirstChild("SectorSignPanel")
-				local title = if panel == nil then nil else panel:FindFirstChild("Title", true)
+				local titleGlyphs = 0
+				if sector ~= nil then
+					for _, descendant in sector:GetDescendants() do
+						if descendant:GetAttribute("PhysicalGlyphGroup") == "SectorTitle" then
+							titleGlyphs += 1
+						end
+					end
+				end
 				expect(
 					panel ~= nil and panel:IsA("BasePart"),
 					`SECTOR_SIGN_PANEL_MISSING:{sectorCode}`
 				)
-				expect(
-					title ~= nil and title:IsA("TextLabel"),
-					`SECTOR_SIGN_TITLE_MISSING:{sectorCode}`
-				)
-				if title ~= nil and title:IsA("TextLabel") then
-					expect(title.TextSize >= 92, `DESKTOP_SIGN_TITLE_REGRESSION:{sectorCode}`)
-					expect(
-						title.TextStrokeTransparency == 0,
-						`DESKTOP_SIGN_CONTRAST_REGRESSION:{sectorCode}`
-					)
+				expect(titleGlyphs >= 20, `SECTOR_SIGN_TITLE_MISSING:{sectorCode}`)
+				if titleGlyphs >= 20 then
 					visibleSigns += 1
 				end
 			end
@@ -319,10 +318,17 @@ local tests = {
 				local panel = if sector == nil
 					then nil
 					else sector:FindFirstChild("SectorSignPanel")
-				local title = if panel == nil then nil else panel:FindFirstChild("Title", true)
-				local wayfinding = if panel == nil
-					then nil
-					else panel:FindFirstChild("Wayfinding", true)
+				local titleGlyphs = 0
+				local routeGlyphs = 0
+				if sector ~= nil then
+					for _, descendant in sector:GetDescendants() do
+						if descendant:GetAttribute("PhysicalGlyphGroup") == "SectorTitle" then
+							titleGlyphs += 1
+						elseif descendant:GetAttribute("PhysicalGlyphGroup") == "SectorRoute" then
+							routeGlyphs += 1
+						end
+					end
+				end
 				expect(
 					panel ~= nil
 						and panel:IsA("BasePart")
@@ -330,21 +336,18 @@ local tests = {
 						and panel.Size.Y >= 30,
 					`PHONE_SIGN_PANEL_TOO_SMALL:{sectorCode}`
 				)
-				expect(
-					title ~= nil and title:IsA("TextLabel") and title.TextSize >= 112,
-					`PHONE_SIGN_TITLE_TOO_SMALL:{sectorCode}`
-				)
-				expect(
-					wayfinding ~= nil and wayfinding:IsA("TextLabel") and wayfinding.TextSize >= 48,
-					`PHONE_SIGN_WAYFINDING_TOO_SMALL:{sectorCode}`
-				)
+				expect(titleGlyphs >= 20, `PHONE_SIGN_TITLE_TOO_SMALL:{sectorCode}`)
+				expect(routeGlyphs >= 20, `PHONE_SIGN_WAYFINDING_TOO_SMALL:{sectorCode}`)
 			end
 
 			local trap = world:FindFirstChild("TrapWarning", true)
 			local warningPanel = world:FindFirstChild("TrapWarningPanel", true)
-			local warningTitle = if warningPanel == nil
-				then nil
-				else warningPanel:FindFirstChild("WarningTitle", true)
+			local warningGlyphs = 0
+			for _, descendant in world:GetDescendants() do
+				if descendant:GetAttribute("PhysicalGlyphOwner") == "TrapWarningPanel" then
+					warningGlyphs += 1
+				end
+			end
 			expect(
 				trap ~= nil and trap:IsA("BasePart") and trap.Position.Magnitude >= 86,
 				"ALTAR_TRAP_WARNING_REGION_OVERLAP"
@@ -353,12 +356,7 @@ local tests = {
 				warningPanel ~= nil and warningPanel:IsA("BasePart"),
 				"MANDATORY_WARNING_PANEL_MISSING"
 			)
-			expect(
-				warningTitle ~= nil
-					and warningTitle:IsA("TextLabel")
-					and warningTitle.TextSize >= 72,
-				"PHONE_WARNING_TEXT_TOO_SMALL"
-			)
+			expect(warningGlyphs >= 20, "PHONE_WARNING_TEXT_TOO_SMALL")
 
 			local viewport = Vector2.new(896, 394)
 			local parent = Instance.new("Folder")
@@ -418,15 +416,14 @@ local tests = {
 					then "TrapWarningPanel"
 					else "ArenaBoundaryWarningPanel"
 				local warningPanel = root():FindFirstChild(warningPanelName, true)
-				local warningTitle = if warningPanel == nil
-					then nil
-					else warningPanel:FindFirstChild("WarningTitle", true)
+				local warningGlyphs = 0
+				for _, descendant in root():GetDescendants() do
+					if descendant:GetAttribute("PhysicalGlyphOwner") == warningPanelName then
+						warningGlyphs += 1
+					end
+				end
 				expect(
-					warningPanel ~= nil
-						and warningPanel:IsA("BasePart")
-						and warningTitle ~= nil
-						and warningTitle:IsA("TextLabel")
-						and warningTitle.Visible,
+					warningPanel ~= nil and warningPanel:IsA("BasePart") and warningGlyphs >= 20,
 					"MANDATORY_WARNING_LABEL_HIDDEN"
 				)
 				expect(
