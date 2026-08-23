@@ -25,6 +25,7 @@ $manifestText = Read-Text "assets/manifest.json"
 $presentationText = Read-Text "src/ReplicatedStorage/Shared/Presentation/PresentationConfig.luau"
 $controllerText = Read-Text "src/StarterPlayer/StarterPlayerScripts/Controllers/PresentationController.luau"
 $builderText = Read-Text "src/ServerScriptService/World/PresentationWorldBuilder.luau"
+$launchText = Read-Text "assets/launch-art.json"
 $worldPresentationText = $presentationText + "`n" + $builderText
 
 $manifestValid = $false
@@ -37,8 +38,8 @@ if ($manifestText) {
         $manifestCount = @($manifest.assets).Count
         $manifestValid = $manifest.schemaVersion -eq 1 -and $manifestCount -ge 12
         $opaquePaths = @($manifest.assets | Where-Object { [string]$_.path -like "generated://*" } | ForEach-Object { $_.key })
-        $localArtifactEntries = @($manifest.assets | Where-Object { $_.kind -in @("launch-art-direction", "local-safe-audio-cue") })
-        $localArtifactsValid = $localArtifactEntries.Count -ge 8 -and @($localArtifactEntries | Where-Object {
+        $localArtifactEntries = @($manifest.assets | Where-Object { $_.kind -in @("live-procedural-launch-surface", "local-safe-audio-cue") })
+        $localArtifactsValid = $localArtifactEntries.Count -ge 6 -and @($localArtifactEntries | Where-Object {
             $candidate = Join-Path $root ([string]$_.path).Split('#')[0]
             -not (Test-Path -LiteralPath $candidate -PathType Leaf)
         }).Count -eq 0
@@ -46,6 +47,20 @@ if ($manifestText) {
 }
 Add-ContractCheck "asset-manifest" $manifestValid "path=$manifestPath assets=$manifestCount"
 Add-ContractCheck "reviewable-local-presentation-artifacts" ($opaquePaths.Count -eq 0 -and $localArtifactsValid) "opaque=$($opaquePaths -join ',') localArtifactsValid=$localArtifactsValid"
+
+$launchSurfaceValid = $false
+try {
+    $launch = $launchText | ConvertFrom-Json
+    $requiredCopy = @($launch.'live-surface'.requiredCopy)
+    $launchSurfaceValid = $launch.schemaVersion -eq 2 `
+        -and $launch.'live-surface'.renderMode -ceq "live-procedural-billboard" `
+        -and $requiredCopy -contains "FOOD CHAIN" `
+        -and $requiredCopy -contains "COLLECT • CRAFT • CONTEST" `
+        -and $builderText -match 'buildLaunchSurface' `
+        -and $builderText -match 'Config\.Launch\.title' `
+        -and $builderText -match 'Config\.Launch\.tagline'
+} catch { $launchSurfaceValid = $false }
+Add-ContractCheck "rendered-live-launch-surface" $launchSurfaceValid "renderMode=live-procedural-billboard requiredCopy=FOOD_CHAIN/COLLECT_CRAFT_CONTEST"
 
 $sectorIds = @("TIDE_SHELF", "SUN_QUARRY", "MOSS_BASIN", "EMBER_RUINS")
 $missingSectors = @($sectorIds | Where-Object { $worldPresentationText -notmatch [regex]::Escape($_) })

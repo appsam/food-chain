@@ -9,6 +9,10 @@ $root = Get-FoodChainRoot
 $config = Get-Content -LiteralPath (Join-Path $root "src/ReplicatedStorage/Shared/Presentation/PresentationConfig.luau") -Raw
 $builder = Get-Content -LiteralPath (Join-Path $root "src/ServerScriptService/World/PresentationWorldBuilder.luau") -Raw
 $controller = Get-Content -LiteralPath (Join-Path $root "src/StarterPlayer/StarterPlayerScripts/Controllers/PresentationController.luau") -Raw
+$worldConfig = Get-Content -LiteralPath (Join-Path $root "src/ServerScriptService/World/WorldConfig.luau") -Raw
+$altarBuilder = Get-Content -LiteralPath (Join-Path $root "src/ServerScriptService/World/AltarWorldBuilder.luau") -Raw
+$arenaBuilder = Get-Content -LiteralPath (Join-Path $root "src/ServerScriptService/World/ArenaWorldBuilder.luau") -Raw
+$hud = Get-Content -LiteralPath (Join-Path $root "src/StarterGui/App/HudView.luau") -Raw
 $checks = [System.Collections.Generic.List[object]]::new()
 $failures = [System.Collections.Generic.List[string]]::new()
 function Add-BehaviorCheck([string]$Name, [bool]$Passed, [string]$Observable) {
@@ -50,6 +54,33 @@ $missingFallback = @($fallbackMarkers | Where-Object { $controller -notmatch [re
 Add-BehaviorCheck "empty-audio-haptic-fallback" ($missingFallback.Count -eq 0) "missing=$($missingFallback -join ',')"
 
 Add-BehaviorCheck "sector-label-offset-consumed" ($builder -match "Config\.Geometry\.labelOffset") "labelOffsetConsumed=$($builder -match 'Config\.Geometry\.labelOffset')"
+
+$identityReadable = $config -match 'identityLabelTextSize\s*=\s*(4[0-9]|[5-9][0-9])' `
+    -and $config -match 'identityLabelMaxDistance\s*=\s*(8[0-9]{2}|[9][0-9]{2}|[1-9][0-9]{3,})' `
+    -and $config -match 'motifScale\s*=\s*1\.[5-9]' `
+    -and $builder -match 'sector\.Wayfinding' `
+    -and $builder -match 'string\.find\(text, "\\n"'
+Add-BehaviorCheck "sector-identity-camera-readable" $identityReadable "largeLabel=$($config -match 'identityLabelTextSize') maxDistance=$($config -match 'identityLabelMaxDistance') wayfinding=$($builder -match 'sector\.Wayfinding')"
+
+$forbiddenWorldColorConstructors = [regex]::Matches(($worldConfig + "`n" + $altarBuilder + "`n" + $arenaBuilder), 'Color3\.(fromRGB|new)')
+$semanticWorldTokens = $config -match 'local World = table\.freeze' `
+    -and $worldConfig -match 'Presentation\.World' `
+    -and $altarBuilder -match 'Presentation\.Colors\.altarPlatform' `
+    -and $arenaBuilder -match 'Presentation\.Geometry\.arenaBoundarySize'
+Add-BehaviorCheck "semantic-world-presentation-tokens" ($forbiddenWorldColorConstructors.Count -eq 0 -and $semanticWorldTokens) "directColorConstructors=$($forbiddenWorldColorConstructors.Count) semanticConsumers=$semanticWorldTokens"
+
+$launchLive = $config -match 'renderMode\s*=\s*"live-procedural-billboard"' `
+    -and $builder -match 'LaunchPresentationSurface' `
+    -and $builder -match 'Config\.Launch\.title' `
+    -and $builder -match 'Config\.Launch\.tagline'
+Add-BehaviorCheck "live-launch-card-copy" $launchLive "liveSurface=$($builder -match 'LaunchPresentationSurface') requiredCopy=$($builder -match 'Config\.Launch\.tagline')"
+
+$mobileCopyBacking = $hud -match 'local function workflowCopy' `
+    -and [regex]::Matches($hud, 'workflowCopy\(').Count -ge 3 `
+    -and $hud -match '`\{id\}\.backing`' `
+    -and $hud -match 'Tokens\.Colors\.surfaceQuiet' `
+    -and $hud -match 'Tokens\.Colors\.text'
+Add-BehaviorCheck "mobile-utility-copy-contrast-backing" $mobileCopyBacking "backing=$($hud -match 'workflowCopy') highContrastText=$($hud -match 'Tokens\.Colors\.text')"
 
 $readabilityMarkers = @(
     'Label = "RAW INGREDIENT"',

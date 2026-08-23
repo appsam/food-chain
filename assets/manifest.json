@@ -22,8 +22,6 @@
     { "key": "audio.trap-armed", "kind": "local-safe-audio-cue", "path": "assets/audio-cues.json#trap-armed", "source": "project-original-local-cue-metadata", "license": "ProjectOriginal-1.0", "assetId": null },
     { "key": "audio.hit-confirmed", "kind": "local-safe-audio-cue", "path": "assets/audio-cues.json#hit-confirmed", "source": "project-original-local-cue-metadata", "license": "ProjectOriginal-1.0", "assetId": null },
     { "key": "audio.score-awarded", "kind": "local-safe-audio-cue", "path": "assets/audio-cues.json#score-awarded", "source": "project-original-local-cue-metadata", "license": "ProjectOriginal-1.0", "assetId": null },
-    { "key": "launch.icon", "kind": "launch-art-direction", "path": "assets/launch-art.json#icon", "source": "project-original-art-direction", "license": "ProjectOriginal-1.0", "assetId": null },
-    { "key": "launch.thumbnail", "kind": "launch-art-direction", "path": "assets/launch-art.json#thumbnail", "source": "project-original-art-direction", "license": "ProjectOriginal-1.0", "assetId": null },
-    { "key": "launch.key-art", "kind": "launch-art-direction", "path": "assets/launch-art.json#key-art", "source": "project-original-art-direction", "license": "ProjectOriginal-1.0", "assetId": null }
+    { "key": "launch.live-surface", "kind": "live-procedural-launch-surface", "path": "src/ServerScriptService/World/PresentationWorldBuilder.luau#LaunchSurface", "metadata": "assets/launch-art.json#live-surface", "source": "project-original-roblox-ui-primitives", "license": "ProjectOriginal-1.0", "assetId": null }
   ]
 }

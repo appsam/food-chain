@@ -48,14 +48,20 @@ local function addLabel(
 	identity: string,
 	colorAssistOnly: boolean
 )
+	local prominent = string.find(text, "\n", 1, true) ~= nil
 	local billboard = Instance.new("BillboardGui")
 	billboard.Name = if colorAssistOnly then "AssistLabel" else "IdentityLabel"
-	billboard.Size = Config.Geometry.labelSize
+	billboard.Size = if prominent
+		then Config.Geometry.identityLabelSize
+		else Config.Geometry.labelSize
 	billboard.StudsOffset = if colorAssistOnly
 		then Config.Geometry.labelStudsOffset
+		elseif prominent then Config.Geometry.identityLabelOffset
 		else Config.Geometry.labelOffset
 	billboard.AlwaysOnTop = true
-	billboard.MaxDistance = Config.Geometry.labelMaxDistance
+	billboard.MaxDistance = if prominent
+		then Config.Geometry.identityLabelMaxDistance
+		else Config.Geometry.labelMaxDistance
 	billboard.Enabled = not colorAssistOnly
 	billboard:SetAttribute("PresentationOnly", true)
 	billboard:SetAttribute("Identity", identity)
@@ -69,11 +75,14 @@ local function addLabel(
 	label.BackgroundColor3 = Config.Palette.nearBlack
 	label.BorderSizePixel = 0
 	label.Font = Enum.Font.GothamBold
-	label.TextSize = Config.Geometry.labelTextSize
+	label.TextSize = if prominent
+		then Config.Geometry.identityLabelTextSize
+		else Config.Geometry.labelTextSize
 	label.TextColor3 = color
 	label.TextStrokeColor3 = Config.Palette.nearBlack
 	label.TextStrokeTransparency = Config.Feedback.labelStrokeTransparency
 	label.Text = text
+	label.TextWrapped = prominent
 	label.Parent = billboard
 
 	local outline = Instance.new("UIStroke")
@@ -111,11 +120,14 @@ local function buildLandmarkMotif(model: Model, sector, frame: CFrame)
 		material: Enum.Material,
 		shape: Enum.PartType?
 	)
+		local scale = Config.Geometry.motifScale
+		local scaledFrame = CFrame.new(localFrame.Position * scale)
+			* (localFrame - localFrame.Position)
 		local part = presentationPart(
 			motif,
 			name,
-			size,
-			frame * localFrame,
+			size * scale,
+			frame * scaledFrame,
 			color,
 			material,
 			`PRESENTATION-{sector.Code}-MOTIF-{string.upper(name)}`,
@@ -302,7 +314,7 @@ local function buildSectorIdentity(parent: Instance, sector)
 			{ SectorId = sector.Id, BladeIndex = bladeIndex }
 		)
 	end
-	addLabel(base, sector.Label, sector.Color, sector.Code, false)
+	addLabel(base, `{sector.Label}\n{sector.Wayfinding}`, sector.Color, sector.Code, false)
 	buildLandmarkMotif(model, sector, frame)
 end
 
@@ -621,6 +633,130 @@ local function buildTelegraphWitnesses(parent: Instance)
 	end
 end
 
+local function launchLabel(
+	parent: Instance,
+	name: string,
+	text: string,
+	position: UDim2,
+	size: UDim2,
+	textSize: number,
+	color: Color3,
+	zIndex: number
+)
+	local label = Instance.new("TextLabel")
+	label.Name = name
+	label.Position = position
+	label.Size = size
+	label.BackgroundTransparency = 1
+	label.BorderSizePixel = 0
+	label.Font = Enum.Font.GothamBold
+	label.Text = text
+	label.TextColor3 = color
+	label.TextSize = textSize
+	label.TextStrokeColor3 = Config.Palette.nearBlack
+	label.TextStrokeTransparency = 0
+	label.TextXAlignment = Enum.TextXAlignment.Center
+	label.TextYAlignment = Enum.TextYAlignment.Center
+	label.ZIndex = zIndex
+	label.Parent = parent
+end
+
+local function buildLaunchSurface(parent: Instance)
+	local anchor = presentationPart(
+		parent,
+		"LaunchSurface",
+		Config.Launch.anchorSize,
+		CFrame.new(Config.Launch.position),
+		Config.Palette.nearBlack,
+		Enum.Material.Slate,
+		Config.Launch.stableId,
+		"LaunchPresentationSurface",
+		{ "LaunchPresentationSurface", "PresentationPrimitive" },
+		{
+			RenderMode = Config.Launch.renderMode,
+			ManifestKey = Config.Launch.manifestKey,
+			ReadableAtDistance = true,
+		}
+	)
+
+	local billboard = Instance.new("BillboardGui")
+	billboard.Name = "LaunchBillboard"
+	billboard.Size = Config.Launch.canvasSize
+	billboard.AlwaysOnTop = true
+	billboard.MaxDistance = Config.Launch.maxDistance
+	billboard.LightInfluence = 0
+	billboard:SetAttribute("PresentationOnly", true)
+	billboard:SetAttribute("ManifestKey", Config.Launch.manifestKey)
+	billboard.Parent = anchor
+
+	local card = Instance.new("Frame")
+	card.Name = "LaunchCard"
+	card.Size = UDim2.fromScale(1, 1)
+	card.BackgroundColor3 = Config.Palette.nearBlack
+	card.BackgroundTransparency = 0.04
+	card.BorderSizePixel = 0
+	card.ZIndex = 1
+	card.Parent = billboard
+
+	local outline = Instance.new("UIStroke")
+	outline.Color = Config.Palette.text
+	outline.Thickness = 6
+	outline.Transparency = 0.08
+	outline.Parent = card
+
+	for index, sector in ipairs(Config.Sectors) do
+		local bar = Instance.new("Frame")
+		bar.Name = `SectorBar{index}`
+		bar.Position = UDim2.fromScale((index - 1) * 0.25, 0)
+		bar.Size = UDim2.new(0.25, 0, 0, 26)
+		bar.BackgroundColor3 = sector.Color
+		bar.BorderSizePixel = 0
+		bar.ZIndex = 2
+		bar.Parent = card
+	end
+
+	launchLabel(
+		card,
+		"Eyebrow",
+		"FOUR BIOMES • ONE ALTAR • ONE ARENA",
+		UDim2.fromOffset(48, 70),
+		UDim2.new(1, -96, 0, 44),
+		26,
+		Config.Palette.amber,
+		3
+	)
+	launchLabel(
+		card,
+		"Title",
+		Config.Launch.title,
+		UDim2.fromOffset(48, 120),
+		UDim2.new(1, -96, 0, 180),
+		96,
+		Config.Palette.text,
+		3
+	)
+	launchLabel(
+		card,
+		"Tagline",
+		Config.Launch.tagline,
+		UDim2.fromOffset(48, 314),
+		UDim2.new(1, -96, 0, 80),
+		42,
+		Config.Palette.cyan,
+		3
+	)
+	launchLabel(
+		card,
+		"Route",
+		"TIDE  •  SUN  •  MOSS  •  EMBER",
+		UDim2.fromOffset(48, 418),
+		UDim2.new(1, -96, 0, 56),
+		28,
+		Config.Palette.text,
+		3
+	)
+end
+
 function PresentationWorldBuilder.build(root: Instance)
 	local presentation = WorldParts.createModel(root, "Presentation", {
 		stableId = "PRESENTATION-ROOT",
@@ -646,6 +782,7 @@ function PresentationWorldBuilder.build(root: Instance)
 	buildSilhouettes(silhouettes)
 	buildAltarCrown(presentation)
 	buildTelegraphWitnesses(presentation)
+	buildLaunchSurface(presentation)
 	return presentation
 end
 

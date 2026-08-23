@@ -193,6 +193,31 @@ local function buildTopStatus(parent: Instance, report: Report, preview: Preview
 	)
 end
 
+local function workflowCopy(parent: Instance, id: string, copy: string, item: Rect)
+	local backing = Primitives.frame(
+		parent,
+		`{id}.backing`,
+		item,
+		Tokens.Colors.surfaceQuiet,
+		Tokens.Transparency.surface,
+		Tokens.Z.hud,
+		Tokens.Radii.small
+	)
+	Primitives.stroke(backing, Tokens.Colors.borderStrong, Tokens.Controls.borderStroke, 0.12)
+	local label = Primitives.label(
+		parent,
+		id,
+		copy,
+		item,
+		Tokens.Typography.caption,
+		Tokens.Colors.text,
+		Tokens.Z.hud + 1,
+		nil,
+		true
+	)
+	label.Font = Enum.Font.GothamBold
+end
+
 local function build(
 	parent: Instance,
 	report: Report,
@@ -215,30 +240,20 @@ local function build(
 	local gadgetStock = preview.gadgetStock or 0
 	local utilityCooldown = preview.utilityCooldown or "status.phaseLocked"
 	local gadgetCopyRect = report.regions.gadgetCopy
-	Primitives.label(
+	workflowCopy(
 		parent,
 		"hud.workflow.gadget",
 		`{t("hud.gadget")}: {t(preview.gadgetKey or "gadget.seal")} · {gadgetStock} · {t(
 			preview.gadgetCooldown or "status.cooldownReady"
 		)}`,
-		gadgetCopyRect,
-		Tokens.Typography.caption,
-		Tokens.Colors.textMuted,
-		Tokens.Z.hud,
-		nil,
-		true
+		gadgetCopyRect
 	)
 	local utilityCopyRect = report.regions.utilityCopy
-	Primitives.label(
+	workflowCopy(
 		parent,
 		"hud.workflow.utility",
 		`{t("hud.utility")}: {t(preview.utilityKey or "utility.free")} · {t(utilityCooldown)}`,
-		utilityCopyRect,
-		Tokens.Typography.caption,
-		Tokens.Colors.textMuted,
-		Tokens.Z.hud,
-		nil,
-		true
+		utilityCopyRect
 	)
 
 	local ingredientLabel = Primitives.label(

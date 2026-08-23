@@ -1,5 +1,10 @@
 --!strict
 
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+
+local Presentation = require(ReplicatedStorage.Shared.Presentation.PresentationConfig)
+local WorldTokens = Presentation.World
+
 local Contract = table.freeze({
 	worldVersion = "food-chain-world-v1",
 	collectionSize = 520,
@@ -25,9 +30,9 @@ local Sectors = table.freeze({
 		Center = Vector3.new(0, 0, -150),
 		AngleDegrees = -90,
 		RotationDegrees = 0,
-		Color = Color3.fromRGB(47, 108, 137),
-		Accent = Color3.fromRGB(112, 220, 232),
-		Material = Enum.Material.Slate,
+		Color = WorldTokens.SectorStyles.NORTH.color,
+		Accent = WorldTokens.SectorStyles.NORTH.accent,
+		Material = WorldTokens.SectorStyles.NORTH.material,
 	}),
 	table.freeze({
 		Id = "EAST",
@@ -36,9 +41,9 @@ local Sectors = table.freeze({
 		Center = Vector3.new(150, 0, 0),
 		AngleDegrees = 0,
 		RotationDegrees = 90,
-		Color = Color3.fromRGB(174, 133, 62),
-		Accent = Color3.fromRGB(255, 211, 92),
-		Material = Enum.Material.Sand,
+		Color = WorldTokens.SectorStyles.EAST.color,
+		Accent = WorldTokens.SectorStyles.EAST.accent,
+		Material = WorldTokens.SectorStyles.EAST.material,
 	}),
 	table.freeze({
 		Id = "SOUTH",
@@ -47,9 +52,9 @@ local Sectors = table.freeze({
 		Center = Vector3.new(0, 0, 150),
 		AngleDegrees = 90,
 		RotationDegrees = 180,
-		Color = Color3.fromRGB(60, 122, 73),
-		Accent = Color3.fromRGB(139, 224, 119),
-		Material = Enum.Material.Grass,
+		Color = WorldTokens.SectorStyles.SOUTH.color,
+		Accent = WorldTokens.SectorStyles.SOUTH.accent,
+		Material = WorldTokens.SectorStyles.SOUTH.material,
 	}),
 	table.freeze({
 		Id = "WEST",
@@ -58,9 +63,9 @@ local Sectors = table.freeze({
 		Center = Vector3.new(-150, 0, 0),
 		AngleDegrees = 180,
 		RotationDegrees = 270,
-		Color = Color3.fromRGB(139, 67, 65),
-		Accent = Color3.fromRGB(255, 132, 102),
-		Material = Enum.Material.Brick,
+		Color = WorldTokens.SectorStyles.WEST.color,
+		Accent = WorldTokens.SectorStyles.WEST.accent,
+		Material = WorldTokens.SectorStyles.WEST.material,
 	}),
 })
 
@@ -100,8 +105,10 @@ return table.freeze({
 	Collection = table.freeze({
 		Center = Vector3.zero,
 		Size = Contract.collectionSize,
-		FloorColor = Color3.fromRGB(35, 42, 50),
-		BoundaryColor = Color3.fromRGB(24, 29, 35),
+		FloorColor = WorldTokens.Colors.collectionFloor,
+		BoundaryColor = WorldTokens.Colors.collectionBoundary,
+		FloorMaterial = WorldTokens.Materials.collectionFloor,
+		BoundaryMaterial = WorldTokens.Materials.collectionBoundary,
 		SectorSize = Vector3.new(200, 0.5, 200),
 		ApproachRadius = 90,
 		SafeAnchorRadius = 150,
@@ -127,13 +134,17 @@ return table.freeze({
 		LateSafeRadius = Contract.lateSafeRadius,
 		ProjectionRadius = Contract.projectionRadius,
 		DirectionCount = Contract.spawnDirectionCount,
-		FloorColor = Color3.fromRGB(48, 54, 66),
-		CorridorColor = Color3.fromRGB(76, 185, 196),
-		BoundaryColor = Color3.fromRGB(232, 92, 101),
+		FloorColor = WorldTokens.Colors.arenaFloor,
+		CorridorColor = WorldTokens.Colors.arenaCorridor,
+		BoundaryColor = WorldTokens.Colors.arenaBoundary,
+		FloorMaterial = WorldTokens.Materials.arenaFloor,
+		CorridorMaterial = WorldTokens.Materials.arenaCorridor,
+		BoundaryMaterial = WorldTokens.Materials.arenaBoundary,
 	}),
 	Support = table.freeze({
 		LobbyCenter = Vector3.new(0, 0, 350),
 		StagingCenter = Vector3.new(680, 0, -170),
 		KillPlaneCenter = Vector3.new(220, -55, 0),
 	}),
+	Presentation = WorldTokens,
 })

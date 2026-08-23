@@ -4,6 +4,7 @@ local Config = require(script.Parent.WorldConfig)
 local WorldParts = require(script.Parent.WorldParts)
 
 local AltarWorldBuilder = {}
+local Presentation = Config.Presentation
 
 local function direction(angleDegrees: number): Vector3
 	local angle = math.rad(angleDegrees)
@@ -29,19 +30,23 @@ end
 
 local function routePositions(sourceDegrees: number, targetDegrees: number): { Vector3 }
 	local positions = {
-		direction(sourceDegrees) * Config.Collection.ApproachRadius + Vector3.new(0, 1.2, 0),
-		direction(sourceDegrees) * Config.Altar.RouteRingRadius + Vector3.new(0, 1.2, 0),
+		direction(sourceDegrees) * Config.Collection.ApproachRadius
+			+ Vector3.new(0, Presentation.Geometry.routeWaypointHeight, 0),
+		direction(sourceDegrees) * Config.Altar.RouteRingRadius
+			+ Vector3.new(0, Presentation.Geometry.routeWaypointHeight, 0),
 	}
 	local angles = routeArcAngles(sourceDegrees, targetDegrees)
 	for index = 2, #angles do
 		table.insert(
 			positions,
-			direction(angles[index]) * Config.Altar.RouteRingRadius + Vector3.new(0, 1.2, 0)
+			direction(angles[index]) * Config.Altar.RouteRingRadius
+				+ Vector3.new(0, Presentation.Geometry.routeWaypointHeight, 0)
 		)
 	end
 	table.insert(
 		positions,
-		direction(targetDegrees) * Config.Altar.FaceRadius + Vector3.new(0, 1.2, 0)
+		direction(targetDegrees) * Config.Altar.FaceRadius
+			+ Vector3.new(0, Presentation.Geometry.routeWaypointHeight, 0)
 	)
 	return positions
 end
@@ -64,10 +69,10 @@ local function buildRoutes(parent: Instance)
 			for index, position in ipairs(positions) do
 				WorldParts.createPart(route, {
 					name = `Waypoint{string.format("%02d", index)}`,
-					size = Vector3.one,
+					size = Presentation.Geometry.routeWaypointSize,
 					cframe = CFrame.new(position),
-					color = Color3.new(1, 1, 1),
-					material = Enum.Material.SmoothPlastic,
+					color = Presentation.Colors.routeWaypoint,
+					material = Presentation.Materials.routeWaypoint,
 					transparency = 1,
 					canCollide = false,
 					canTouch = false,
@@ -94,10 +99,14 @@ function AltarWorldBuilder.build(parent: Instance)
 	})
 	WorldParts.createPart(altar, {
 		name = "AltarPlatform",
-		size = Vector3.new(1, Config.Altar.PlatformDiameter, Config.Altar.PlatformDiameter),
+		size = Vector3.new(
+			Presentation.Geometry.altarPlatformThickness,
+			Config.Altar.PlatformDiameter,
+			Config.Altar.PlatformDiameter
+		),
 		cframe = cylinderCFrame(Vector3.new(0, 0.5, 0)),
-		color = Color3.fromRGB(102, 108, 122),
-		material = Enum.Material.Marble,
+		color = Presentation.Colors.altarPlatform,
+		material = Presentation.Materials.altarPlatform,
 		canCollide = false,
 		metadata = {
 			stableId = "ALTAR-PLATFORM",
@@ -107,10 +116,10 @@ function AltarWorldBuilder.build(parent: Instance)
 	})
 	WorldParts.createPart(altar, {
 		name = "AltarBeacon",
-		size = Vector3.new(18, 24, 24),
-		cframe = cylinderCFrame(Vector3.new(0, 9, 0)),
-		color = Color3.fromRGB(245, 232, 168),
-		material = Enum.Material.Neon,
+		size = Presentation.Geometry.altarBeaconSize,
+		cframe = cylinderCFrame(Vector3.new(0, Presentation.Geometry.altarBeaconHeight, 0)),
+		color = Presentation.Colors.altarBeacon,
+		material = Presentation.Materials.altarBeacon,
 		metadata = {
 			stableId = "ALTAR-BEACON",
 			spatialKind = "AltarBeacon",
@@ -121,13 +130,13 @@ function AltarWorldBuilder.build(parent: Instance)
 
 	for _, face in ipairs(Config.Faces) do
 		local position = direction(face.AngleDegrees) * Config.Altar.FaceRadius
-			+ Vector3.new(0, 2.6, 0)
+			+ Vector3.new(0, Presentation.Geometry.altarFaceHeight, 0)
 		WorldParts.createPart(altar, {
 			name = face.Id,
-			size = Vector3.new(12, 4, 4),
+			size = Presentation.Geometry.altarFaceSize,
 			cframe = CFrame.lookAt(position, Vector3.new(0, position.Y, 0)),
-			color = Color3.fromRGB(250, 238, 177),
-			material = Enum.Material.Neon,
+			color = Presentation.Colors.altarFace,
+			material = Presentation.Materials.altarFace,
 			canCollide = false,
 			canTouch = false,
 			canQuery = false,
@@ -142,13 +151,14 @@ function AltarWorldBuilder.build(parent: Instance)
 
 	for index = 1, Config.Altar.TrapPadCount do
 		local angleDegrees = 15 + (index - 1) * 30
-		local position = direction(angleDegrees) * Config.Altar.TrapRadius + Vector3.new(0, 0.45, 0)
+		local position = direction(angleDegrees) * Config.Altar.TrapRadius
+			+ Vector3.new(0, Presentation.Geometry.trapPadHeight, 0)
 		WorldParts.createPart(altar, {
 			name = `TrapPad{string.format("%02d", index)}`,
-			size = Vector3.new(8, 0.4, 8),
+			size = Presentation.Geometry.trapPadSize,
 			cframe = CFrame.new(position) * CFrame.Angles(0, math.rad(-angleDegrees), 0),
-			color = Color3.fromRGB(183, 101, 201),
-			material = Enum.Material.Neon,
+			color = Presentation.Colors.trapPad,
+			material = Presentation.Materials.trapPad,
 			transparency = 0.18,
 			metadata = {
 				stableId = `TRAP-PAD-{string.format("%02d", index)}`,
@@ -160,13 +170,17 @@ function AltarWorldBuilder.build(parent: Instance)
 	end
 
 	for _, sector in ipairs(Config.Sectors) do
-		local lanePosition = direction(sector.AngleDegrees) * 64 + Vector3.new(0, 1.05, 0)
+		local lanePosition = direction(sector.AngleDegrees) * Presentation.Geometry.walkwayRadius
+			+ Vector3.new(0, Presentation.Geometry.walkwayHeight, 0)
 		WorldParts.createPart(altar, {
 			name = `MandatoryWalkway{sector.Id}`,
-			size = Vector3.new(10, 0.12, 44),
-			cframe = CFrame.lookAt(lanePosition, direction(sector.AngleDegrees) * 90),
+			size = Presentation.Geometry.walkwaySize,
+			cframe = CFrame.lookAt(
+				lanePosition,
+				direction(sector.AngleDegrees) * Presentation.Geometry.walkwayLookRadius
+			),
 			color = sector.Accent,
-			material = Enum.Material.Neon,
+			material = Presentation.Materials.mandatoryWalkway,
 			transparency = 0.25,
 			canCollide = false,
 			canTouch = false,

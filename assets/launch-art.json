@@ -1,34 +1,24 @@
 {
-  "schemaVersion": 1,
+  "schemaVersion": 2,
   "authority": "PresentationOnly",
   "uploadedRobloxAssetIds": false,
-  "source": "project-original Studio world capture direction",
-  "palette": {
-    "nearBlack": "#0D1218",
-    "text": "#F6F9FC",
-    "cyan": "#3EC9E0",
-    "green": "#53CD8B",
-    "amber": "#F5BC42",
-    "coral": "#EF646B"
-  },
-  "artifacts": {
-    "icon": {
-      "canvas": "512x512",
-      "camera": "three-quarter close view of the four-face altar",
-      "composition": "altar fills 70 percent; four colored face panels readable; amber trap footprint in foreground",
-      "requiredText": "FOOD CHAIN"
-    },
-    "thumbnail": {
-      "canvas": "1920x1080",
-      "camera": "player-height view from central altar toward two sector landmarks",
-      "composition": "sector labels occupy upper thirds; silhouettes occupy foreground; HUD-safe center remains open",
-      "requiredText": "COLLECT • CRAFT • CONTEST"
-    },
-    "key-art": {
-      "canvas": "3840x2160",
-      "camera": "wide elevated view showing altar, four landmark families, and the complete coral arena edge",
-      "composition": "large grouped forms at useful distance with no marketplace models or uploaded textures",
-      "requiredText": "FOOD CHAIN"
-    }
+  "source": "project-original procedural Roblox UI",
+  "live-surface": {
+    "renderMode": "live-procedural-billboard",
+    "stableId": "PRESENTATION-LAUNCH-SURFACE",
+    "sourcePath": "src/ServerScriptService/World/PresentationWorldBuilder.luau#LaunchSurface",
+    "canvas": "960x540",
+    "cameraFacing": true,
+    "requiredCopy": [
+      "FOOD CHAIN",
+      "COLLECT • CRAFT • CONTEST"
+    ],
+    "composition": [
+      "four semantic sector bars",
+      "high-contrast near-black launch card",
+      "Tide, Sun, Moss, and Ember route legend"
+    ],
+    "externalImages": [],
+    "thirdPartyAssetIds": []
   }
 }
