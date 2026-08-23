@@ -80,6 +80,121 @@ local tests = {
 		end,
 	},
 	{
+		name = "world-landmarks-have-specific-distance-readable-scene-markers",
+		class = "happy",
+		run = function(_seed: number): unknown
+			local world = root()
+			local presentation = world:FindFirstChild("Presentation")
+			expect(presentation ~= nil, "PRESENTATION_GROUP_MISSING")
+			local sectorGroup = if presentation == nil
+				then nil
+				else presentation:FindFirstChild("SectorIdentities")
+			expect(sectorGroup ~= nil, "SECTOR_IDENTITY_GROUP_MISSING")
+
+			local expectedMotifs = {
+				TIDE_SHELF = { code = "WAVE_CREST", minimumParts = 7 },
+				SUN_QUARRY = { code = "RADIANT_QUARRY", minimumParts = 9 },
+				MOSS_BASIN = { code = "CANOPY_BASIN", minimumParts = 7 },
+				EMBER_RUINS = { code = "BROKEN_ARCH", minimumParts = 7 },
+			}
+			local motifParts = 0
+			for sectorName, expected in expectedMotifs do
+				local sector = if sectorGroup == nil
+					then nil
+					else sectorGroup:FindFirstChild(sectorName)
+				expect(sector ~= nil, `SECTOR_MODEL_MISSING:{sectorName}`)
+				local motif = if sector == nil then nil else sector:FindFirstChild("LandmarkMotif")
+				expect(motif ~= nil and motif:IsA("Model"), `LANDMARK_MOTIF_MISSING:{sectorName}`)
+				if motif ~= nil then
+					expect(
+						motif:GetAttribute("MotifCode") == expected.code,
+						`LANDMARK_MOTIF_CODE_INVALID:{sectorName}`
+					)
+					expect(
+						motif:GetAttribute("ReadableAtDistance") == true,
+						`LANDMARK_DISTANCE_MARKER_MISSING:{sectorName}`
+					)
+					local sectorParts = 0
+					for _, descendant in ipairs(motif:GetDescendants()) do
+						if descendant:IsA("BasePart") then
+							sectorParts += 1
+							expect(
+								not descendant.CanCollide,
+								`LANDMARK_COLLISION_FORBIDDEN:{sectorName}`
+							)
+							expect(not descendant.CanTouch, `LANDMARK_TOUCH_FORBIDDEN:{sectorName}`)
+							expect(not descendant.CanQuery, `LANDMARK_QUERY_FORBIDDEN:{sectorName}`)
+						end
+					end
+					expect(
+						sectorParts >= expected.minimumParts,
+						`LANDMARK_GEOMETRY_TOO_SPARSE:{sectorName}`
+					)
+					motifParts += sectorParts
+				end
+			end
+
+			for _, markerName in ipairs({
+				"AltarCrown",
+				"TrapWarning",
+				"ArenaBoundary",
+			}) do
+				local marker = if presentation == nil
+					then nil
+					else presentation:FindFirstChild(markerName, true)
+				expect(marker ~= nil, `DISTANCE_MARKER_MISSING:{markerName}`)
+				expect(
+					marker ~= nil and marker:GetAttribute("ReadableAtDistance") == true,
+					`DISTANCE_READABILITY_UNPINNED:{markerName}`
+				)
+			end
+			expect(
+				presentation ~= nil and presentation:FindFirstChild("AltarCrownCross") ~= nil,
+				"ALTAR_CROWN_CROSS_MISSING"
+			)
+			for index = 1, 4 do
+				for _, prefix in ipairs({ "AltarRib", "AltarFace", "AltarFaceBeacon" }) do
+					local altarPart = if presentation == nil
+						then nil
+						else presentation:FindFirstChild(`{prefix}{index}`)
+					expect(altarPart ~= nil, `ALTAR_LANDMARK_PART_MISSING:{prefix}{index}`)
+					expect(
+						altarPart ~= nil and altarPart:GetAttribute("ReadableAtDistance") == true,
+						`ALTAR_LANDMARK_DISTANCE_UNPINNED:{prefix}{index}`
+					)
+				end
+			end
+			expect(
+				#CollectionService:GetTagged("TrapWarningMarker") == 4,
+				"TRAP_PYLON_COUNT_INVALID"
+			)
+			expect(
+				#CollectionService:GetTagged("ArenaBoundaryMarker") == 2,
+				"ARENA_BOUNDARY_PYLON_COUNT_INVALID"
+			)
+
+			local silhouettes = if presentation == nil
+				then nil
+				else presentation:FindFirstChild("Silhouettes")
+			expect(silhouettes ~= nil, "SILHOUETTE_GROUP_MISSING")
+			local readableSilhouettes = 0
+			if silhouettes ~= nil then
+				for _, child in ipairs(silhouettes:GetChildren()) do
+					if child:IsA("Model") and child:GetAttribute("ReadableAtDistance") == true then
+						local accent = child:FindFirstChild("CategoryAccent")
+						expect(
+							accent ~= nil and accent:IsA("BasePart"),
+							`SILHOUETTE_ACCENT_MISSING:{child.Name}`
+						)
+						readableSilhouettes += 1
+					end
+				end
+			end
+			expect(readableSilhouettes == 3, "DISTANCE_READABLE_SILHOUETTE_COUNT_INVALID")
+			return { motifs = 4, motifParts = motifParts, silhouettes = readableSilhouettes }
+		end,
+	},
+	{
 		name = "mandatory-telegraphs-survive-quality-accessibility-and-skin-modes",
 		class = "failure",
 		run = function(_seed: number): unknown

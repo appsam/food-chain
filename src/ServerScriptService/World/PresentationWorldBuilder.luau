@@ -83,6 +83,173 @@ local function addLabel(
 	outline.Parent = label
 end
 
+local function buildLandmarkMotif(model: Model, sector, frame: CFrame)
+	local motifCodes: { [string]: string } = {
+		TIDE_SHELF = "WAVE_CREST",
+		SUN_QUARRY = "RADIANT_QUARRY",
+		MOSS_BASIN = "CANOPY_BASIN",
+		EMBER_RUINS = "BROKEN_ARCH",
+	}
+	local motifCode = motifCodes[sector.Code]
+	local motif = WorldParts.createModel(model, "LandmarkMotif", {
+		stableId = `PRESENTATION-{sector.Code}-MOTIF`,
+		spatialKind = "LandmarkMotif",
+		tags = { "LandmarkMotif", sector.Code },
+		attributes = {
+			PresentationOnly = true,
+			SectorId = sector.Id,
+			MotifCode = motifCode,
+			ReadableAtDistance = true,
+		},
+	})
+
+	local function motifPart(
+		name: string,
+		size: Vector3,
+		localFrame: CFrame,
+		color: Color3,
+		material: Enum.Material,
+		shape: Enum.PartType?
+	)
+		local part = presentationPart(
+			motif,
+			name,
+			size,
+			frame * localFrame,
+			color,
+			material,
+			`PRESENTATION-{sector.Code}-MOTIF-{string.upper(name)}`,
+			"LandmarkMotifPiece",
+			{ "PresentationPrimitive", "LandmarkMotifPiece" },
+			{ SectorId = sector.Id, MotifCode = motifCode, ReadableAtDistance = true }
+		)
+		if shape ~= nil then
+			part.Shape = shape
+		end
+	end
+
+	if sector.Code == "TIDE_SHELF" then
+		for index = 1, 3 do
+			motifPart(
+				`Wave{index}`,
+				Vector3.new(28 - index * 3, 4, 5),
+				CFrame.new(0, 7 + index * 6, 4 - index * 5)
+					* CFrame.Angles(0, 0, math.rad(if index % 2 == 0 then -9 else 9)),
+				sector.Color,
+				Enum.Material.Neon,
+				nil
+			)
+			motifPart(
+				`Foam{index}`,
+				Vector3.new(5, 5, 5),
+				CFrame.new(11 - index * 7, 12 + index * 6, 1 - index * 5),
+				Config.Palette.text,
+				Enum.Material.SmoothPlastic,
+				Enum.PartType.Ball
+			)
+		end
+		motifPart(
+			"TideBeacon",
+			Vector3.new(5, 18, 5),
+			CFrame.new(0, 13, 10),
+			Config.Palette.nearBlack,
+			Enum.Material.Slate,
+			nil
+		)
+	elseif sector.Code == "SUN_QUARRY" then
+		motifPart(
+			"SunCore",
+			Vector3.new(18, 18, 18),
+			CFrame.new(0, 25, 0),
+			sector.Color,
+			Enum.Material.Neon,
+			Enum.PartType.Ball
+		)
+		for index = 1, 8 do
+			local angle = math.rad((index - 1) * 45)
+			motifPart(
+				`SunRay{index}`,
+				Vector3.new(4, 15, 4),
+				CFrame.new(math.sin(angle) * 15, 25 + math.cos(angle) * 15, 0)
+					* CFrame.Angles(0, 0, -angle),
+				Config.Palette.text,
+				Enum.Material.Sandstone,
+				nil
+			)
+		end
+	elseif sector.Code == "MOSS_BASIN" then
+		motifPart(
+			"Basin",
+			Vector3.new(7, 30, 30),
+			CFrame.new(0, 8, 0) * CFrame.Angles(0, 0, math.rad(90)),
+			Config.Palette.nearBlack,
+			Enum.Material.Slate,
+			Enum.PartType.Cylinder
+		)
+		for index = 1, 4 do
+			local angle = math.rad((index - 1) * 90)
+			motifPart(
+				`BasinStone{index}`,
+				Vector3.new(9, 8 + (index % 2) * 5, 9),
+				CFrame.new(math.cos(angle) * 14, 10, math.sin(angle) * 11)
+					* CFrame.Angles(0, -angle, math.rad(6 * (index % 2))),
+				sector.Color,
+				Enum.Material.Slate,
+				nil
+			)
+		end
+		motifPart(
+			"CanopyTrunk",
+			Vector3.new(6, 24, 6),
+			CFrame.new(0, 21, 0),
+			Config.Palette.stoneBright,
+			Enum.Material.Slate,
+			nil
+		)
+		for index = 1, 2 do
+			motifPart(
+				`Canopy{index}`,
+				Vector3.new(22 - index * 3, 14, 18),
+				CFrame.new(if index == 1 then -6 else 7, 34 + index * 3, 0),
+				sector.Color,
+				Enum.Material.SmoothPlastic,
+				Enum.PartType.Ball
+			)
+		end
+	elseif sector.Code == "EMBER_RUINS" then
+		for index = 1, 2 do
+			local side = if index == 1 then -1 else 1
+			motifPart(
+				`RuinPillar{index}`,
+				Vector3.new(9, if index == 1 then 34 else 27, 9),
+				CFrame.new(side * 13, if index == 1 then 19 else 15.5, 0)
+					* CFrame.Angles(0, 0, math.rad(side * 4)),
+				Config.Palette.stoneBright,
+				Enum.Material.Slate,
+				nil
+			)
+			motifPart(
+				`BrokenLintel{index}`,
+				Vector3.new(17, 7, 9),
+				CFrame.new(side * 7, 35 - index * 3, 0) * CFrame.Angles(0, 0, math.rad(side * 11)),
+				sector.Color,
+				Enum.Material.Slate,
+				nil
+			)
+		end
+		for index = 1, 3 do
+			motifPart(
+				`Ember{index}`,
+				Vector3.new(4 + index, 8 + index * 2, 4 + index),
+				CFrame.new((index - 2) * 8, 8 + index * 3, 7),
+				sector.Color,
+				Enum.Material.Neon,
+				Enum.PartType.Ball
+			)
+		end
+	end
+end
+
 local function buildSectorIdentity(parent: Instance, sector)
 	local model = WorldParts.createModel(parent, sector.Code, {
 		stableId = `PRESENTATION-{sector.Code}`,
@@ -92,6 +259,7 @@ local function buildSectorIdentity(parent: Instance, sector)
 			PresentationOnly = true,
 			SectorId = sector.Id,
 			IdentityCode = sector.Code,
+			ReadableAtDistance = true,
 		},
 	})
 	local frame = CFrame.new(sector.Center + Config.Geometry.identityOffset)
@@ -135,6 +303,7 @@ local function buildSectorIdentity(parent: Instance, sector)
 		)
 	end
 	addLabel(base, sector.Label, sector.Color, sector.Code, false)
+	buildLandmarkMotif(model, sector, frame)
 end
 
 local function buildSilhouettes(parent: Instance)
@@ -145,7 +314,11 @@ local function buildSilhouettes(parent: Instance)
 			stableId = `PRESENTATION-{string.upper(definition.kind)}`,
 			spatialKind = definition.kind,
 			tags = { definition.kind, "GameplaySilhouette" },
-			attributes = { PresentationOnly = true, SilhouetteIndex = index },
+			attributes = {
+				PresentationOnly = true,
+				SilhouetteIndex = index,
+				ReadableAtDistance = true,
+			},
 		})
 		presentationPart(
 			model,
@@ -186,6 +359,27 @@ local function buildSilhouettes(parent: Instance)
 			{ "PresentationPrimitive" },
 			nil
 		)
+		local accent = presentationPart(
+			model,
+			"CategoryAccent",
+			if index == 1
+				then Vector3.new(4, 16, 4)
+				elseif index == 2 then Vector3.new(28, 3, 5)
+				else Vector3.new(5, 5, 18),
+			CFrame.new(center + Vector3.new(0, definition.body.Y + definition.top.Y + 4, 0))
+				* CFrame.Angles(0, math.rad(definition.topYaw), 0),
+			definition.color,
+			Enum.Material.Neon,
+			`SILHOUETTE-{index}-ACCENT`,
+			definition.kind,
+			{ "PresentationPrimitive", "SilhouetteAccent" },
+			{ ReadableAtDistance = true, CategoryIndex = index }
+		)
+		if index == 1 then
+			accent.Shape = Enum.PartType.Ball
+		elseif index == 3 then
+			accent.Shape = Enum.PartType.Cylinder
+		end
 	end
 end
 
@@ -207,7 +401,7 @@ local function buildAltarCrown(parent: Instance)
 			`PRESENTATION-ALTAR-RIB-{index}`,
 			"AltarPresentation",
 			{ "AltarPresentation", "PresentationPrimitive" },
-			{ FaceIndex = index }
+			{ FaceIndex = index, ReadableAtDistance = true }
 		)
 		local sector = Config.Sectors[index]
 		local facePosition = position + Vector3.new(0, 4, 0)
@@ -221,7 +415,7 @@ local function buildAltarCrown(parent: Instance)
 			`PRESENTATION-ALTAR-FACE-{index}`,
 			"AltarFace",
 			{ "AltarPresentation", "PresentationPrimitive" },
-			{ FaceIndex = index, SectorId = sector.Id }
+			{ FaceIndex = index, SectorId = sector.Id, ReadableAtDistance = true }
 		)
 		addLabel(
 			face,
@@ -231,6 +425,19 @@ local function buildAltarCrown(parent: Instance)
 			false
 		)
 		rib:SetAttribute("FaceLabel", sector.Label)
+		local faceBeacon = presentationPart(
+			parent,
+			`AltarFaceBeacon{index}`,
+			Vector3.new(6, 6, 6),
+			CFrame.new(facePosition + Vector3.new(0, 12, 0)),
+			sector.Color,
+			Enum.Material.Neon,
+			`PRESENTATION-ALTAR-FACE-BEACON-{index}`,
+			"AltarFace",
+			{ "AltarPresentation", "PresentationPrimitive" },
+			{ FaceIndex = index, SectorId = sector.Id, ReadableAtDistance = true }
+		)
+		faceBeacon.Shape = Enum.PartType.Ball
 	end
 	presentationPart(
 		parent,
@@ -242,7 +449,23 @@ local function buildAltarCrown(parent: Instance)
 		"PRESENTATION-ALTAR-CROWN",
 		"AltarPresentation",
 		{ "AltarPresentation", "PresentationPrimitive" },
-		{ DetailLevel = 2 }
+		{ DetailLevel = 2, ReadableAtDistance = true }
+	)
+	presentationPart(
+		parent,
+		"AltarCrownCross",
+		Vector3.new(
+			Config.Geometry.altarCrown.Z,
+			Config.Geometry.altarCrown.Y,
+			Config.Geometry.altarCrown.X
+		),
+		CFrame.new(0, Config.Geometry.altarRib.Y, 0),
+		Config.Palette.amber,
+		Enum.Material.Neon,
+		"PRESENTATION-ALTAR-CROWN-CROSS",
+		"AltarPresentation",
+		{ "AltarPresentation", "PresentationPrimitive" },
+		{ DetailLevel = 2, ReadableAtDistance = true }
 	)
 end
 
@@ -298,6 +521,7 @@ local function buildTelegraphWitnesses(parent: Instance)
 			TimingScale = Config.Telegraphs.TrapWarning.timingScale,
 			ShapeVersion = "v1",
 			SkinInvariant = true,
+			ReadableAtDistance = true,
 		}
 	)
 	addLabel(
@@ -321,6 +545,22 @@ local function buildTelegraphWitnesses(parent: Instance)
 		Config.Telegraphs.TrapWarning.color,
 		"TRAP"
 	)
+	for index = 1, 4 do
+		local x = if index <= 2 then -1 else 1
+		local z = if index % 2 == 1 then -1 else 1
+		presentationPart(
+			parent,
+			`TrapPylon{index}`,
+			Vector3.new(3, 12, 3),
+			CFrame.new(Config.Geometry.trapWitnessPosition + Vector3.new(x * 15, 6, z * 15)),
+			Config.Telegraphs.TrapWarning.color,
+			Enum.Material.Neon,
+			`PRESENTATION-TRAP-PYLON-{index}`,
+			"MandatoryTelegraphMarker",
+			{ "PresentationPrimitive", "TrapWarningMarker" },
+			{ ReadableAtDistance = true, ShapeVersion = "v1", SkinInvariant = true }
+		)
+	end
 	local arenaBoundary = presentationPart(
 		parent,
 		"ArenaBoundary",
@@ -336,6 +576,7 @@ local function buildTelegraphWitnesses(parent: Instance)
 			TimingScale = Config.Telegraphs.ArenaBoundary.timingScale,
 			ShapeVersion = "v1",
 			SkinInvariant = true,
+			ReadableAtDistance = true,
 		}
 	)
 	addLabel(
@@ -363,6 +604,21 @@ local function buildTelegraphWitnesses(parent: Instance)
 		Config.Telegraphs.ArenaBoundary.color,
 		"ARENA-BOUNDARY"
 	)
+	for index = 1, 2 do
+		local side = if index == 1 then -1 else 1
+		presentationPart(
+			parent,
+			`ArenaBoundaryPylon{index}`,
+			Vector3.new(5, 24, 7),
+			CFrame.new(Config.Geometry.arenaWitnessPosition + Vector3.new(side * 24, 5, 0)),
+			Config.Telegraphs.ArenaBoundary.color,
+			Enum.Material.Neon,
+			`PRESENTATION-ARENA-BOUNDARY-PYLON-{index}`,
+			"MandatoryTelegraphMarker",
+			{ "PresentationPrimitive", "ArenaBoundaryMarker" },
+			{ ReadableAtDistance = true, ShapeVersion = "v1", SkinInvariant = true }
+		)
+	end
 end
 
 function PresentationWorldBuilder.build(root: Instance)
