@@ -68,11 +68,11 @@ if ($Mode -ceq "happy") {
         if ($configText -notmatch "$modeName\s*=\s*table\.freeze\(\{[^}]*mandatoryWarnings\s*=\s*true") { throw "TODO19_MANDATORY_WARNING_MODE_GAP:$modeName" }
     }
     if ($builderText -notmatch "SkinInvariant\s*=\s*true" -or $builderText -notmatch "TimingScale\s*=\s*Config\.Telegraphs") { throw "TODO19_OVERLAP_WARNING_INVARIANT_MISSING" }
-    if ($controllerText -notmatch "generation \+= 1" -or $controllerText -notmatch "phaseConnection:Disconnect") { throw "TODO19_CANCEL_RESUME_CLEANUP_MISSING" }
+    if ($controllerText -notmatch "generation \+= 1" -or $controllerText -notmatch "connection:Disconnect\(\)" -or $controllerText -notmatch "table\.clear\(connections\)") { throw "TODO19_CANCEL_RESUME_CLEANUP_MISSING" }
     $observables.Add([ordered]@{ name = "malformed-asset-manifest"; status = "REJECTED"; reason = "license-empty" })
     $observables.Add([ordered]@{ name = "unknown-visual-token"; status = "REJECTED"; token = "UnknownVisualToken" })
     $observables.Add([ordered]@{ name = "lowest-quality-overlap"; status = "PASS"; mandatoryWarnings = $true; shapesUnchanged = $true; timingUnchanged = $true })
-    $observables.Add([ordered]@{ name = "cancel-resume"; status = "PASS"; generationGuard = $true; phaseConnectionCleanup = $true })
+    $observables.Add([ordered]@{ name = "cancel-resume"; status = "PASS"; generationGuard = $true; connectionListCleanup = $true })
 }
 
 $report = [ordered]@{
