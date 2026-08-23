@@ -375,57 +375,6 @@ local function buildSectorSign(model: Model, sector)
 		)
 	end
 
-	local surfaceGui = Instance.new("SurfaceGui")
-	surfaceGui.Name = "SectorSignSurface"
-	surfaceGui.Face = Enum.NormalId.Front
-	surfaceGui.CanvasSize = Config.Geometry.sectorSignCanvasSize
-	surfaceGui.AlwaysOnTop = true
-	surfaceGui.LightInfluence = 0
-	surfaceGui:SetAttribute("PresentationOnly", true)
-	surfaceGui:SetAttribute("Identity", sector.Code)
-	surfaceGui.Parent = panel
-
-	local accent = Instance.new("Frame")
-	accent.Name = "AccentBand"
-	accent.Size = UDim2.new(1, 0, 0, 48)
-	accent.BackgroundColor3 = sector.Color
-	accent.BorderSizePixel = 0
-	accent.Parent = surfaceGui
-
-	local signTitle = Instance.new("TextLabel")
-	signTitle.Name = "Title"
-	signTitle.Position = UDim2.fromOffset(52, 92)
-	signTitle.Size = UDim2.new(1, -104, 0, 238)
-	signTitle.BackgroundTransparency = 1
-	signTitle.BorderSizePixel = 0
-	signTitle.Font = Enum.Font.GothamBlack
-	signTitle.Text = sector.Label
-	signTitle.TextColor3 = Config.Palette.text
-	signTitle.TextSize = Config.Geometry.sectorSignTitleTextSize
-	signTitle.TextStrokeColor3 = Config.Palette.nearBlack
-	signTitle.TextStrokeTransparency = 0
-	signTitle.Parent = surfaceGui
-
-	local signWayfinding = Instance.new("TextLabel")
-	signWayfinding.Name = "Wayfinding"
-	signWayfinding.Position = UDim2.fromOffset(52, 360)
-	signWayfinding.Size = UDim2.new(1, -104, 0, 140)
-	signWayfinding.BackgroundTransparency = 1
-	signWayfinding.BorderSizePixel = 0
-	signWayfinding.Font = Enum.Font.GothamBold
-	signWayfinding.Text = sector.Wayfinding
-	signWayfinding.TextColor3 = sector.Color
-	signWayfinding.TextSize = Config.Geometry.sectorSignWayfindingTextSize
-	signWayfinding.TextStrokeColor3 = Config.Palette.nearBlack
-	signWayfinding.TextStrokeTransparency = 0
-	signWayfinding.TextWrapped = true
-	signWayfinding.Parent = surfaceGui
-
-	local backSurface = surfaceGui:Clone()
-	backSurface.Name = "SectorSignSurfaceBack"
-	backSurface.Face = Enum.NormalId.Back
-	backSurface.Parent = panel
-
 	buildPhysicalText(
 		model,
 		panel,
@@ -460,7 +409,7 @@ local function buildSectorIdentity(parent: Instance, sector)
 	})
 	local frame = CFrame.new(sector.Center + Config.Geometry.identityOffset)
 		* CFrame.Angles(0, math.rad(sector.Rotation), 0)
-	local base = presentationPart(
+	presentationPart(
 		model,
 		"IdentityBase",
 		Config.Geometry.identityBase,
@@ -498,7 +447,6 @@ local function buildSectorIdentity(parent: Instance, sector)
 			{ SectorId = sector.Id, BladeIndex = bladeIndex }
 		)
 	end
-	addLabel(base, `{sector.Label}\n{sector.Wayfinding}`, sector.Color, sector.Code, false)
 	buildSectorSign(model, sector)
 	buildLandmarkMotif(model, sector, frame)
 end
