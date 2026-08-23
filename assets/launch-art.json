@@ -4,9 +4,9 @@
   "uploadedRobloxAssetIds": false,
   "source": "project-original procedural Roblox UI",
   "live-surface": {
-    "renderMode": "live-procedural-billboard",
+    "renderMode": "live-procedural-screen-card",
     "stableId": "PRESENTATION-LAUNCH-SURFACE",
-    "sourcePath": "src/ServerScriptService/World/PresentationWorldBuilder.luau#LaunchSurface",
+    "sourcePath": "src/StarterGui/App/HudView.luau#LaunchCard",
     "canvas": "960x540",
     "cameraFacing": true,
     "requiredCopy": [

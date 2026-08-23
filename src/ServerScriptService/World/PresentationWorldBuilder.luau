@@ -678,6 +678,8 @@ local function buildLaunchSurface(parent: Instance)
 			ReadableAtDistance = true,
 		}
 	)
+	anchor.Transparency = 1
+	anchor:SetAttribute("BaseTransparency", 1)
 
 	local billboard = Instance.new("BillboardGui")
 	billboard.Name = "LaunchBillboard"

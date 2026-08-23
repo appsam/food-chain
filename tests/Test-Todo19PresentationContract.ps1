@@ -25,6 +25,7 @@ $manifestText = Read-Text "assets/manifest.json"
 $presentationText = Read-Text "src/ReplicatedStorage/Shared/Presentation/PresentationConfig.luau"
 $controllerText = Read-Text "src/StarterPlayer/StarterPlayerScripts/Controllers/PresentationController.luau"
 $builderText = Read-Text "src/ServerScriptService/World/PresentationWorldBuilder.luau"
+$hudText = Read-Text "src/StarterGui/App/HudView.luau"
 $launchText = Read-Text "assets/launch-art.json"
 $worldPresentationText = $presentationText + "`n" + $builderText
 
@@ -53,14 +54,14 @@ try {
     $launch = $launchText | ConvertFrom-Json
     $requiredCopy = @($launch.'live-surface'.requiredCopy)
     $launchSurfaceValid = $launch.schemaVersion -eq 2 `
-        -and $launch.'live-surface'.renderMode -ceq "live-procedural-billboard" `
+        -and $launch.'live-surface'.renderMode -ceq "live-procedural-screen-card" `
         -and $requiredCopy -contains "FOOD CHAIN" `
         -and $requiredCopy -contains "COLLECT • CRAFT • CONTEST" `
-        -and $builderText -match 'buildLaunchSurface' `
-        -and $builderText -match 'Config\.Launch\.title' `
-        -and $builderText -match 'Config\.Launch\.tagline'
+        -and $hudText -match 'buildLaunchCard' `
+        -and $hudText -match 'Presentation\.Launch\.title' `
+        -and $hudText -match 'Presentation\.Launch\.tagline'
 } catch { $launchSurfaceValid = $false }
-Add-ContractCheck "rendered-live-launch-surface" $launchSurfaceValid "renderMode=live-procedural-billboard requiredCopy=FOOD_CHAIN/COLLECT_CRAFT_CONTEST"
+Add-ContractCheck "rendered-live-launch-surface" $launchSurfaceValid "renderMode=live-procedural-screen-card requiredCopy=FOOD_CHAIN/COLLECT_CRAFT_CONTEST"
 
 $sectorIds = @("TIDE_SHELF", "SUN_QUARRY", "MOSS_BASIN", "EMBER_RUINS")
 $missingSectors = @($sectorIds | Where-Object { $worldPresentationText -notmatch [regex]::Escape($_) })

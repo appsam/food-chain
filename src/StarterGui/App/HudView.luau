@@ -1,12 +1,20 @@
 --!strict
 
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+
 local Primitives = require(script.Parent.UiPrimitives)
 local Tokens = require(script.Parent.DesignTokens)
 local Types = require(script.Parent.AppTypes)
+local Presentation = require(ReplicatedStorage.Shared.Presentation.PresentationConfig)
 
 type Rect = Types.Rect
 type Preview = Types.Preview
-type Report = { controls: { [string]: Rect }, regions: { [string]: Rect }, mode: string }
+type Report = {
+	safeRect: Rect,
+	controls: { [string]: Rect },
+	regions: { [string]: Rect },
+	mode: string,
+}
 type Track = Types.TrackConnection
 type Tooltip = Types.ShowTooltip
 type Translate = Types.Translate
@@ -218,6 +226,79 @@ local function workflowCopy(parent: Instance, id: string, copy: string, item: Re
 	label.Font = Enum.Font.GothamBold
 end
 
+local function buildLaunchCard(parent: Instance, report: Report)
+	local compact = report.mode == "compact-landscape"
+	local width = math.min(if compact then 560 else 720, report.safeRect.width - 48)
+	local height = if compact then 220 else 260
+	local cardRect = {
+		x = report.safeRect.x + (report.safeRect.width - width) / 2,
+		y = report.safeRect.y + (report.safeRect.height - height) / 2,
+		width = width,
+		height = height,
+	}
+	local card = Primitives.frame(
+		parent,
+		"launch.live-card",
+		cardRect,
+		Tokens.Colors.surfaceQuiet,
+		0.02,
+		Tokens.Z.hud + 4,
+		Tokens.Radii.large
+	)
+	Primitives.stroke(card, Tokens.Colors.borderStrong, 2, 0.04)
+
+	local barWidth = width / #Presentation.Sectors
+	for index, sector in ipairs(Presentation.Sectors) do
+		Primitives.frame(
+			card,
+			`launch.sector-bar.{index}`,
+			{ x = (index - 1) * barWidth, y = 0, width = barWidth, height = 12 },
+			sector.Color,
+			0,
+			Tokens.Z.hud + 5,
+			0
+		)
+	end
+
+	local title = Primitives.label(
+		card,
+		"launch.title",
+		Presentation.Launch.title,
+		{ x = 32, y = 32, width = width - 64, height = if compact then 68 else 84 },
+		if compact then 44 else 56,
+		Tokens.Colors.text,
+		Tokens.Z.hud + 5,
+		Enum.TextXAlignment.Center,
+		false
+	)
+	title.Font = Enum.Font.GothamBold
+	local tagline = Primitives.label(
+		card,
+		"launch.tagline",
+		Presentation.Launch.tagline,
+		{ x = 32, y = if compact then 108 else 128, width = width - 64, height = 48 },
+		if compact then Tokens.Typography.title else 24,
+		Tokens.Colors.accent,
+		Tokens.Z.hud + 5,
+		Enum.TextXAlignment.Center,
+		false
+	)
+	tagline.Font = Enum.Font.GothamBold
+	Primitives.label(
+		card,
+		"launch.route",
+		"TIDE  •  SUN  •  MOSS  •  EMBER",
+		{ x = 32, y = if compact then 170 else 196, width = width - 64, height = 32 },
+		Tokens.Typography.label,
+		Tokens.Colors.text,
+		Tokens.Z.hud + 5,
+		Enum.TextXAlignment.Center,
+		false
+	)
+	card:SetAttribute("ManifestKey", Presentation.Launch.manifestKey)
+	card:SetAttribute("RenderMode", Presentation.Launch.renderMode)
+end
+
 local function build(
 	parent: Instance,
 	report: Report,
@@ -228,6 +309,9 @@ local function build(
 	callbacks: Callbacks
 )
 	buildTopStatus(parent, report, preview, t)
+	if preview.globalPhase == "WAITING_FOR_6" then
+		buildLaunchCard(parent, report)
+	end
 	local profileBlocked = preview.participation == "PROFILE_LOADING"
 		or preview.participation == "PROFILE_UNAVAILABLE"
 	local inCombat = preview.combatLife == "ALIVE" or preview.combatLife == "SPAWN_PROTECTED"

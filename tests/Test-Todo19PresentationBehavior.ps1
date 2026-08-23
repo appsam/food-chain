@@ -69,11 +69,11 @@ $semanticWorldTokens = $config -match 'local World = table\.freeze' `
     -and $arenaBuilder -match 'Presentation\.Geometry\.arenaBoundarySize'
 Add-BehaviorCheck "semantic-world-presentation-tokens" ($forbiddenWorldColorConstructors.Count -eq 0 -and $semanticWorldTokens) "directColorConstructors=$($forbiddenWorldColorConstructors.Count) semanticConsumers=$semanticWorldTokens"
 
-$launchLive = $config -match 'renderMode\s*=\s*"live-procedural-billboard"' `
-    -and $builder -match 'LaunchPresentationSurface' `
-    -and $builder -match 'Config\.Launch\.title' `
-    -and $builder -match 'Config\.Launch\.tagline'
-Add-BehaviorCheck "live-launch-card-copy" $launchLive "liveSurface=$($builder -match 'LaunchPresentationSurface') requiredCopy=$($builder -match 'Config\.Launch\.tagline')"
+$launchLive = $config -match 'renderMode\s*=\s*"live-procedural-screen-card"' `
+    -and $hud -match 'buildLaunchCard' `
+    -and $hud -match 'Presentation\.Launch\.title' `
+    -and $hud -match 'Presentation\.Launch\.tagline'
+Add-BehaviorCheck "live-launch-card-copy" $launchLive "liveSurface=$($hud -match 'buildLaunchCard') requiredCopy=$($hud -match 'Presentation\.Launch\.tagline')"
 
 $mobileCopyBacking = $hud -match 'local function workflowCopy' `
     -and [regex]::Matches($hud, 'workflowCopy\(').Count -ge 3 `

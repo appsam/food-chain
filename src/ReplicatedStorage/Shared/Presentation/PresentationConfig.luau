@@ -376,7 +376,7 @@ return table.freeze({
 		}),
 	}),
 	Launch = table.freeze({
-		renderMode = "live-procedural-billboard",
+		renderMode = "live-procedural-screen-card",
 		stableId = "PRESENTATION-LAUNCH-SURFACE",
 		manifestKey = "launch.live-surface",
 		metadata = "assets/launch-art.json#live-surface",
