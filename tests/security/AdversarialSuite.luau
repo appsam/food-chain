@@ -633,8 +633,19 @@ local function runLoad(_seed: number): unknown
 			end
 		end
 
-		if injection == "lua_memory_growth" and tick == warmup + 1 then
-			table.insert(retained, string.rep("l", 18 * 1024 * 1024))
+		if injection == "lua_memory_growth" and tick == warmup + measured then
+			local luaChunks = 0
+			repeat
+				luaChunks += 1
+				table.insert(retained, string.rep("l", 128 * 1024) .. tostring(luaChunks))
+				local luaNow = Stats:GetMemoryUsageMbForTag(Enum.DeveloperMemoryTag.LuaHeap)
+				if luaNow - baselineLua > 17 then
+					break
+				end
+			until luaChunks == 256
+			local luaNow, totalNow = memory()
+			expect(luaNow - baselineLua > 17, "ADVERSARIAL_LUA_MEMORY_INJECTION_INSUFFICIENT")
+			expect(totalNow - baselineTotal <= 64, "ADVERSARIAL_LUA_MEMORY_TOTAL_COLLATERAL")
 		end
 		if injection == "total_memory_growth" and tick == warmup + 1 then
 			local nativeModel = Instance.new("Model")
