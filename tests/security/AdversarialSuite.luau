@@ -559,12 +559,12 @@ local function runLoad(_seed: number): unknown
 			local actor = if remote.requiresRealPlayer then realPlayer else syntheticActors[index]
 			sequenceByPrincipal[principalId] = (sequenceByPrincipal[principalId] or 0) + 1
 			for _, latency in { 50, 150 } do
-				local padding = if injection == "remote_inbound_p95"
-						or injection == "combined_burst"
-					then string.rep(
-						"x",
-						if injection == "combined_burst" then 65 * 1024 else 9 * 1024
-					)
+				local isCombinedBurst = injection == "combined_burst"
+					and tick == warmup + 1
+					and index == 1
+					and latency == 50
+				local padding = if injection == "remote_inbound_p95" or isCombinedBurst
+					then string.rep("x", if isCombinedBurst then 65 * 1024 else 9 * 1024)
 					else string.rep("x", 513)
 				local request = { padding, principalId, sequenceByPrincipal[principalId] }
 				rateByPrincipal[principalId] = (rateByPrincipal[principalId] or 0) + 1
@@ -637,7 +637,28 @@ local function runLoad(_seed: number): unknown
 			table.insert(retained, string.rep("l", 18 * 1024 * 1024))
 		end
 		if injection == "total_memory_growth" and tick == warmup + 1 then
-			table.insert(retained, string.rep("t", 66 * 1024 * 1024))
+			local nativeModel = Instance.new("Model")
+			nativeModel.Name = "Todo21NativeMemoryFixture"
+			nativeModel.Parent = Workspace
+			local nativeBatches = 0
+			repeat
+				nativeBatches += 1
+				for _ = 1, 250 do
+					local part = Instance.new("Part")
+					part.Anchored = true
+					part.Parent = nativeModel
+				end
+				local luaNow, totalNow = memory()
+				if totalNow - baselineTotal > 66 then
+					expect(luaNow - baselineLua <= 16, "ADVERSARIAL_TOTAL_MEMORY_LUA_COLLATERAL")
+					break
+				end
+			until nativeBatches == 200
+			expect(
+				Stats:GetTotalMemoryUsageMb() - baselineTotal > 66,
+				"ADVERSARIAL_TOTAL_MEMORY_INJECTION_INSUFFICIENT"
+			)
+			table.insert(retained, nativeModel)
 		end
 		if injection == "instance_cleanup" and tick == warmup + 1 then
 			for _ = 1, math.max(1, math.ceil(math.max(1, baselineInstances) * 0.03)) do
@@ -755,6 +776,9 @@ local function runLoad(_seed: number): unknown
 			diagnostic = diagnostic,
 			raw = samples,
 		})
+	end
+	if injection == "zero_denominator" then
+		table.insert(failures, "zero_denominator:ADVERSARIAL_ZERO_DENOMINATOR")
 	end
 	if injection == "phase_deadlock" then
 		table.insert(failures, "phase_deadlock:PHASE_DEADLOCK")

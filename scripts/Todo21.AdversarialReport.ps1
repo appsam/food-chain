@@ -45,8 +45,17 @@ function Assert-Todo21StudioReport {
     }
     $metrics = @($Report.metrics)
     if ($metrics.Count -ne 12) { throw "ADVERSARIAL_METRIC_SET_INCOMPLETE:$($metrics.Count)" }
+    $reportFailures = @($Report.failures | ForEach-Object { [string]$_ })
+    $phaseDeadlock = $reportFailures -contains "phase_deadlock:PHASE_DEADLOCK"
     foreach ($metric in $metrics) {
         if (@($metric.raw).Count -ne 1800 -or [int]$metric.samples -ne 1800 -or [int]$metric.minimumSamples -lt 1000) {
+            $diagnosticProperty = $metric.PSObject.Properties["diagnostic"]
+            $metricDiagnostic = if ($metric -is [Collections.IDictionary]) {
+                [string]$metric["diagnostic"]
+            } elseif ($null -eq $diagnosticProperty) { "" } else { [string]$diagnosticProperty.Value }
+            $namedZeroDenominator = @($metric.raw).Count -eq 0 -and $metricDiagnostic -ceq "$($metric.name):ZERO_DENOMINATOR"
+            $namedMissingSample = $metricDiagnostic -like "$($metric.name):MISSING_SAMPLE expected=1800 actual=*"
+            if ($phaseDeadlock -or $namedZeroDenominator -or $namedMissingSample) { continue }
             throw "ADVERSARIAL_SAMPLE_COUNT_INVALID:$($metric.name)"
         }
     }

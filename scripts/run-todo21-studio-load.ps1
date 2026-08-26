@@ -257,28 +257,43 @@ try {
     $parsedMetrics = [System.Collections.Generic.List[object]]::new()
     $failures = [System.Collections.Generic.List[string]]::new()
     $rawSeries = [ordered]@{}
+    $phaseDeadlock = @($studioReport.failures) -contains "phase_deadlock:PHASE_DEADLOCK"
     foreach ($metric in @($studioReport.metrics)) {
         $samples = @($metric.raw)
         $rawSeries[$metric.name] = $samples
         $computed = $null
         $diagnostic = $null
-        if ($metric.value -is [string] -or $null -eq $metric.value) {
+        $diagnosticProperty = $metric.PSObject.Properties["diagnostic"]
+        $semanticDiagnostic = if ($metric -is [Collections.IDictionary]) {
+            [string]$metric["diagnostic"]
+        } elseif ($null -eq $diagnosticProperty) { "" } else { [string]$diagnosticProperty.Value }
+        $valueProperty = $metric.PSObject.Properties["value"]
+        $metricValue = if ($metric -is [Collections.IDictionary]) {
+            $metric["value"]
+        } elseif ($null -eq $valueProperty) { $null } else { $valueProperty.Value }
+        if ($samples.Count -lt 1000 -or $samples.Count -ne 1800) {
+            if ($phaseDeadlock) {
+                $diagnostic = $null
+            } elseif ($semanticDiagnostic -ceq "$($metric.name):ZERO_DENOMINATOR" -or $semanticDiagnostic -like "$($metric.name):MISSING_SAMPLE expected=1800 actual=*") {
+                $diagnostic = $semanticDiagnostic
+            } else {
+                $diagnostic = "$($metric.name):SAMPLE_COUNT expected=1800 actual=$($samples.Count)"
+            }
+        } elseif ($metricValue -is [string] -or $null -eq $metricValue) {
             $diagnostic = "$($metric.name):NON_FINITE_OR_MISSING"
-        } elseif ($samples.Count -lt 1000 -or $samples.Count -ne 1800) {
-            $diagnostic = "$($metric.name):SAMPLE_COUNT expected=1800 actual=$($samples.Count)"
         } else {
             $numericSamples = [double[]]@($samples)
             if ($metric.statistic -ceq "max") { $computed = [double]($numericSamples | Measure-Object -Maximum).Maximum }
             elseif ($metric.statistic -ceq "p99") { $computed = Get-Percentile -Samples $numericSamples -Fraction 0.99 }
             else { $computed = Get-Percentile -Samples $numericSamples -Fraction 0.95 }
             if ($Inject -ceq "raw_parsed_mismatch" -and $metric.name -ceq "server_frame_p95") { $computed += 1 }
-            if ([Math]::Abs($computed - [double]$metric.value) -gt 0.000001) { $diagnostic = "$($metric.name):RAW_PARSED_MISMATCH" }
+            if ([Math]::Abs($computed - [double]$metricValue) -gt 0.000001) { $diagnostic = "$($metric.name):RAW_PARSED_MISMATCH" }
             elseif ($computed -gt [double]$metric.threshold) { $diagnostic = "$($metric.name):THRESHOLD value=$computed threshold=$($metric.threshold)" }
         }
         if ($diagnostic) { $failures.Add($diagnostic) }
         $parsedMetrics.Add([ordered]@{
             name = $metric.name; statistic = $metric.statistic; unit = $metric.unit
-            threshold = $metric.threshold; value = $metric.value; recomputed = $computed
+            threshold = $metric.threshold; value = $metricValue; recomputed = $computed
             samples = $samples.Count; passed = -not $diagnostic; diagnostic = $diagnostic
         })
     }

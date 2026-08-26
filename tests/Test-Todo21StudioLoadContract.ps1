@@ -33,7 +33,7 @@ foreach ($remoteName in @(
     "FoodChainCraftCancel", "FoodChainGadgetClientReady", "FoodChainGadgetRequest",
     "FoodChainCombatClientReady", "FoodChainCombatScenarioControl", "FoodChainCombatMetrics"
 )) { $remoteCalls[$remoteName] = 1 }
-$metricFixture = 1..12 | ForEach-Object { [ordered]@{ name = "metric-$_"; raw = [double[]](1..1800); samples = 1800; minimumSamples = 1000 } }
+$metricFixture = 1..12 | ForEach-Object { [ordered]@{ name = "metric-$_"; raw = [double[]](1..1800); samples = 1800; minimumSamples = 1000; diagnostic = $null } }
 $rateKeys = [ordered]@{}
 $sequenceKeys = [ordered]@{}
 foreach ($principalId in 2100001..2100012) { $rateKeys[[string]$principalId] = 1; $sequenceKeys[[string]$principalId] = 1 }
@@ -44,6 +44,7 @@ $reportFixture = [ordered]@{
     productionCallbacks = [ordered]@{ callbackCount = 12; allCallbacksObserved = $true; remoteCalls = $remoteCalls }
     syntheticPrincipals = [ordered]@{ ids = @(2100001..2100012); distinctIds = 12; rateKeys = $rateKeys; sequenceKeys = $sequenceKeys; transactionKeys = @(2100001..2100012) }
     metrics = $metricFixture
+    failures = @()
 }
 $validReportAccepted = $true
 try { Assert-Todo21StudioReport -Report $reportFixture } catch { $validReportAccepted = $false }
@@ -54,6 +55,24 @@ $reportFixture.configuration.launchedClients = 1
 $reportFixture.productionCallbacks.remoteCalls.FoodChainCombatMetrics = 0
 $missingCallbackRejected = $false
 try { Assert-Todo21StudioReport -Report $reportFixture } catch { $missingCallbackRejected = $_.Exception.Message -ceq "ADVERSARIAL_PRODUCTION_CALLBACK_MISSING:FoodChainCombatMetrics" }
+$reportFixture.productionCallbacks.remoteCalls.FoodChainCombatMetrics = 1
+$reportFixture.failures = @("metric-1:ZERO_DENOMINATOR")
+$reportFixture.metrics[0].raw = @()
+$reportFixture.metrics[0].samples = 0
+$reportFixture.metrics[0].diagnostic = "metric-1:ZERO_DENOMINATOR"
+$namedZeroDenominatorAccepted = $true
+try { Assert-Todo21StudioReport -Report $reportFixture } catch { $namedZeroDenominatorAccepted = $false }
+$reportFixture.metrics[0].diagnostic = $null
+$unnamedZeroDenominatorRejected = $false
+try { Assert-Todo21StudioReport -Report $reportFixture } catch { $unnamedZeroDenominatorRejected = $_.Exception.Message -ceq "ADVERSARIAL_SAMPLE_COUNT_INVALID:metric-1" }
+$reportFixture.failures = @("phase_deadlock:PHASE_DEADLOCK")
+foreach ($metric in $reportFixture.metrics) {
+    $metric.raw = [double[]](1..500)
+    $metric.samples = 500
+    $metric.diagnostic = "$($metric.name):MISSING_SAMPLE expected=1800 actual=500"
+}
+$namedDeadlockAccepted = $true
+try { Assert-Todo21StudioReport -Report $reportFixture } catch { $namedDeadlockAccepted = $false }
 
 Add-Check "pin-task1-open-studio" ($open -match 'bootstrap-smoke\.rbxlx' -and $open -match 'task-1') "Task1 path/lane remains present"
 Add-Check "red-old-arithmetic-oracle" ($oldLoad -match 'Get-DeterministicValue' -and $oldLoad -notmatch 'StudioTestService|Invoke-RobloxMcp') "prior committed CLI generated nominal samples and had zero Studio invocation"
@@ -63,7 +82,7 @@ Add-Check "red-unsupported-twelve-client-runner" ($unsupportedClientsRejected -a
 Add-Check "green-studio-execution" ($runner -match 'ExecuteMultiplayerTestAsync\(1' -and $runner -match 'Invoke-RobloxMcp\.ps1') "runner executes the synthetic-principal server suite with one supported Studio client"
 Add-Check "green-synthetic-principal-behavior" ($validReportAccepted -and $suite -match 'syntheticPrincipals' -and $suite -match 'distinctIds = #principals') "executable schema and suite bind exactly 12 distinct synthetic principal IDs without 12 real clients"
 Add-Check "green-production-witness-gates" ($runner -match 'ADVERSARIAL_PRODUCTION_WITNESS_MISSING' -and $runner -match 'ADVERSARIAL_PRODUCTION_CALLBACK_MISSING' -and $suite -match 'DataService\.new' -and $suite -match 'processReceipt') "handler/backend/receipt and every production callback witness are mandatory"
-Add-Check "green-report-schema-behavior" ($validReportAccepted -and $missingCallbackRejected) "executable report validator accepts complete raw schema and rejects one missing production callback with the exact diagnostic"
+Add-Check "green-report-schema-behavior" ($validReportAccepted -and $missingCallbackRejected -and $namedZeroDenominatorAccepted -and $unnamedZeroDenominatorRejected -and $namedDeadlockAccepted) "valid=$validReportAccepted missingCallback=$missingCallbackRejected namedZero=$namedZeroDenominatorAccepted unnamedZeroRejected=$unnamedZeroDenominatorRejected namedDeadlock=$namedDeadlockAccepted"
 Add-Check "green-all-production-callbacks" (([regex]::Matches($suite, 'invokeRemoteIngressForStudioTests')).Count -ge 12 -and $suite -match 'callbackCount = #remotes') "all 12 remote requests execute the six services shared production callback implementations"
 Add-Check "green-runtime-frame-memory" ($suite -match 'os\.clock\(\) - tickStarted' -and $suite -match 'GetMemoryUsageMbForTag' -and $suite -match 'GetTotalMemoryUsageMb' -and $suite -notmatch 'acceptedThisTick \* 0\.04') "frame and memory observations come from runtime instrumentation"
 Add-Check "green-runtime-network-scheduler" ($suite -match 'requestBytes, responseBytes = bytes\(request\), bytes\(witness\)' -and $suite -match 'completed = tick \* 1000 \+ latency \+ callMs' -and $suite -notmatch '100 \+ frameMs|300 \+ frameMs') "wire bytes and completion timestamps drive network, acknowledgement, and convergence samples"
