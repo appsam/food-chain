@@ -4,6 +4,7 @@ local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local ScriptContext = game:GetService("ScriptContext")
 local StudioTestService = game:GetService("StudioTestService")
+local Task22ReadinessContract = require(script.Parent:WaitForChild("Task22ReadinessContract"))
 
 local INNER_TIMEOUT_SECONDS = 60
 local TASK22_SCENARIO_TIMEOUT_SECONDS = 525
@@ -53,11 +54,7 @@ readyEvent:SetAttribute("Fixture", fixture)
 readyEvent:SetAttribute("ExpectedPlayers", expectedPlayers)
 readyEvent.Parent = ReplicatedStorage
 
-local readyUserIds: { [number]: boolean } = {}
-local readyCount = 0
-local duplicateReady = 0
-local extraReady = 0
-local malformedReady = 0
+local readiness = Task22ReadinessContract.new(expectedPlayers)
 local projectErrors = 0
 local endTestCount = 0
 local terminal = false
@@ -83,27 +80,9 @@ end)
 
 local function observeReady(playerUserId: number, reportedUserId: any)
 	if terminal then
-		extraReady += 1
 		return
 	end
-	if type(reportedUserId) ~= "number" or reportedUserId ~= playerUserId then
-		if isTask22 then
-			malformedReady += 1
-		else
-			extraReady += 1
-		end
-		return
-	end
-	if readyUserIds[playerUserId] then
-		duplicateReady += 1
-		return
-	end
-	if readyCount >= expectedPlayers then
-		extraReady += 1
-		return
-	end
-	readyUserIds[playerUserId] = true
-	readyCount += 1
+	readiness.observe(playerUserId, reportedUserId)
 end
 
 readyEvent.OnServerEvent:Connect(function(player: Player, reportedUserId: any)
@@ -123,6 +102,34 @@ if isTask22 and fixture == "late-extra-ready" then
 	end)
 end
 
+if isTask22 and fixture == "readiness-contract" then
+	local contractResults = Task22ReadinessContract.runContractCases()
+	local failedCases = 0
+	for _, result in contractResults do
+		if not result.passed then
+			failedCases += 1
+		end
+	end
+	finishOnce({
+		status = if failedCases == 0
+			then "FOOD_CHAIN_TASK22_READINESS_CONTRACT_OK"
+			else "FOOD_CHAIN_TASK22_READINESS_CONTRACT_FAIL",
+		case = baseCase,
+		fixture = fixture,
+		failedCases = failedCases,
+		results = contractResults,
+	})
+	return
+end
+
+local function readinessFailure(): string?
+	local reason = readiness.violation()
+	if reason == "malformed-ready" and not isTask22 then
+		return "extra-ready"
+	end
+	return reason
+end
+
 local startedAt = os.clock()
 while not terminal do
 	local serverPlayers = #Players:GetPlayers()
@@ -134,19 +141,11 @@ while not terminal do
 			expectedPlayers = expectedPlayers,
 			serverPlayers = serverPlayers,
 		})
-	elseif duplicateReady > 0 then
+	elseif readinessFailure() ~= nil then
 		finishOnce({
 			status = "FOOD_CHAIN_BOOTSTRAP_FAIL",
 			case = baseCase,
-			reason = "duplicate-ready",
-		})
-	elseif extraReady > 0 then
-		finishOnce({ status = "FOOD_CHAIN_BOOTSTRAP_FAIL", case = baseCase, reason = "extra-ready" })
-	elseif malformedReady > 0 then
-		finishOnce({
-			status = "FOOD_CHAIN_BOOTSTRAP_FAIL",
-			case = baseCase,
-			reason = "malformed-ready",
+			reason = readinessFailure(),
 		})
 	elseif projectErrors > 0 then
 		finishOnce({
@@ -157,7 +156,7 @@ while not terminal do
 	elseif
 		fixture ~= "extra-player"
 		and serverPlayers == expectedPlayers
-		and readyCount == expectedPlayers
+		and readiness.readyCount() == expectedPlayers
 	then
 		if isBootstrap then
 			finishOnce({
@@ -165,8 +164,8 @@ while not terminal do
 				case = baseCase,
 				expectedPlayers = expectedPlayers,
 				serverPlayers = serverPlayers,
-				readyClients = readyCount,
-				uniqueUserIds = readyCount,
+				readyClients = readiness.readyCount(),
+				uniqueUserIds = readiness.readyCount(),
 				projectErrors = projectErrors,
 			})
 		else
@@ -185,31 +184,16 @@ while not terminal do
 					})
 					break
 				end
-				if duplicateReady > 0 then
+				local liveReadinessFailure = readinessFailure()
+				if liveReadinessFailure ~= nil then
 					finishOnce({
 						status = "FOOD_CHAIN_STUDIO_CASE_FAIL",
 						case = baseCase,
-						reason = "duplicate-ready",
+						reason = liveReadinessFailure,
 					})
 					break
 				end
-				if extraReady > 0 then
-					finishOnce({
-						status = "FOOD_CHAIN_STUDIO_CASE_FAIL",
-						case = baseCase,
-						reason = "extra-ready",
-					})
-					break
-				end
-				if malformedReady > 0 then
-					finishOnce({
-						status = "FOOD_CHAIN_STUDIO_CASE_FAIL",
-						case = baseCase,
-						reason = "malformed-ready",
-					})
-					break
-				end
-				if readyCount ~= expectedPlayers then
+				if readiness.readyCount() ~= expectedPlayers then
 					finishOnce({
 						status = "FOOD_CHAIN_STUDIO_CASE_FAIL",
 						case = baseCase,
@@ -278,8 +262,8 @@ while not terminal do
 						case = baseCase,
 						expectedPlayers = expectedPlayers,
 						serverPlayers = #Players:GetPlayers(),
-						readyClients = readyCount,
-						uniqueUserIds = readyCount,
+						readyClients = readiness.readyCount(),
+						uniqueUserIds = readiness.readyCount(),
 						projectErrors = projectErrors,
 						readinessSeconds = scenarioStartedAt - startedAt,
 						warmupSeconds = firstActivePhase.startedAtSeconds,

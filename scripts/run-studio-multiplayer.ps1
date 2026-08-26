@@ -5,6 +5,7 @@ param(
     [Parameter(Mandatory, ParameterSetName = "Studio")][ValidateNotNullOrEmpty()][string]$Lane,
     [Parameter(ParameterSetName = "Studio")][int[]]$Players = @(6, 8),
     [Parameter(ParameterSetName = "Studio")][switch]$IncludeAdversarial,
+    [Parameter(ParameterSetName = "Studio")][switch]$ReadinessContractOnly,
     [Parameter(Mandatory, ParameterSetName = "ContractProbe")][ValidateNotNullOrEmpty()][string]$ContractProbePath
 )
 
@@ -318,24 +319,6 @@ function Test-Task22CaseContract {
     return [ordered]@{ passed = $true; reason = "ok" }
 }
 
-function Get-ReadinessViolation {
-    param(
-        [Parameter(Mandatory)][int]$ExpectedPlayers,
-        [Parameter(Mandatory)]$Events
-    )
-    $seen = [System.Collections.Generic.HashSet[long]]::new()
-    foreach ($event in @($Events)) {
-        $playerUserId = Get-ContractProperty $event "playerUserId"
-        $reportedUserId = Get-ContractProperty $event "reportedUserId"
-        if ($null -eq $playerUserId -or $null -eq $reportedUserId -or $reportedUserId -isnot [long] -and $reportedUserId -isnot [int]) { return "malformed-ready" }
-        if ([long]$reportedUserId -ne [long]$playerUserId) { return "malformed-ready" }
-        if ($seen.Contains([long]$playerUserId)) { return "duplicate-ready" }
-        if ($seen.Count -ge $ExpectedPlayers) { return "extra-ready" }
-        [void]$seen.Add([long]$playerUserId)
-    }
-    return $null
-}
-
 if ($PSCmdlet.ParameterSetName -ceq "ContractProbe") {
     $probe = Get-Content -LiteralPath $ContractProbePath -Raw | ConvertFrom-Json -Depth 50
     $cases = [System.Collections.Generic.List[object]]::new()
@@ -349,18 +332,12 @@ if ($PSCmdlet.ParameterSetName -ceq "ContractProbe") {
         $passed = $evaluation.passed -eq [bool]$probeCase.expectedPass -and (($evaluation.passed) -or $evaluation.reason -ceq [string]$probeCase.expectedReason)
         $cases.Add([ordered]@{ name = $probeCase.name; passed = $passed; observable = "task22:$($evaluation.reason)" })
     }
-    $readinessScenarios = [System.Collections.Generic.List[object]]::new()
-    foreach ($scenario in @($probe.readinessScenarios)) {
-        $reason = Get-ReadinessViolation -ExpectedPlayers ([int]$scenario.expectedPlayers) -Events $scenario.events
-        $readinessScenarios.Add([ordered]@{ name = $scenario.name; passed = $reason -ceq $scenario.expectedReason; observable = "readiness:$reason" })
-    }
-    $failed = @(@($cases) + @($readinessScenarios) | Where-Object { -not $_.passed })
+    $failed = @($cases | Where-Object { -not $_.passed })
     $contractResult = [ordered]@{
         schemaVersion = 1
         status = if ($failed.Count -eq 0) { "PASS" } else { "FAIL" }
         studioCompletion = "NOT_CLAIMED"
         cases = @($cases)
-        readinessScenarios = @($readinessScenarios)
     }
     $contractResult | ConvertTo-Json -Depth 30
     if ($failed.Count -gt 0) { exit 1 }
@@ -449,6 +426,7 @@ try {
 $root = Get-FoodChainRoot
 $fullRound = $Lane -ceq "task-22"
 if ($Lane -notin @("task-1", "task-22")) { throw "STUDIO_QA_WRONG_LANE: expected=task-1|task-22 actual=$Lane" }
+if ($ReadinessContractOnly -and -not $fullRound) { throw "STUDIO_QA_READINESS_CONTRACT_REQUIRES_TASK22" }
 $evidence = Join-Path $root $(if ($fullRound) { ".omo\evidence\todo22-final\positive\raw" } else { ".omo\start-work\artifacts\todo-1" })
 $expectedPlace = [IO.Path]::GetFullPath((Join-Path $root $(if ($fullRound) { "build\food-chain.rbxlx" } else { "build\bootstrap-smoke.rbxlx" })))
 $requestedPlace = [IO.Path]::GetFullPath($Place)
@@ -560,6 +538,27 @@ if (-not $selected) {
 }
 
 $caseResults = [System.Collections.Generic.List[object]]::new()
+if ($ReadinessContractOnly) {
+    $entry = Invoke-StudioCase -StudioId $selected.id -ExpectedPlayers 1 -CaseName "task22-contract-1" -Fixture "readiness-contract" -CommandTimeout 75
+    $runtimeResults = @($entry.result.results)
+    $runtimePass = $entry.result.status -ceq "FOOD_CHAIN_TASK22_READINESS_CONTRACT_OK" -and
+        [int]$entry.result.failedCases -eq 0 -and $runtimeResults.Count -eq 3 -and
+        @($runtimeResults | Where-Object { -not $_.passed }).Count -eq 0 -and
+        $entry.endTestCount -eq 1 -and $entry.cleanupSeconds -le 15 -and $entry.editModeActive -and $entry.childProcessCount -eq 0
+    $runtimeQa = [ordered]@{
+        schemaVersion = 1
+        status = if ($runtimePass) { "PASS" } else { "FAIL" }
+        studioCompletion = "NOT_CLAIMED"
+        commitSha = $Commit
+        lane = $Lane
+        readinessContract = $entry
+        capturedAt = [DateTimeOffset]::Now.ToString("o")
+    }
+    Write-FoodChainJson -Value $runtimeQa -Path (Join-Path $evidence "studio-task22-readiness-contract.json")
+    $runtimeQa | ConvertTo-Json -Depth 30
+    if (-not $runtimePass) { throw "STUDIO_QA_TASK22_READINESS_CONTRACT_FAILED" }
+    return
+}
 foreach ($playerCount in $Players) {
     if ($playerCount -notin @(6, 8)) { throw "STUDIO_QA_UNSUPPORTED_PLAYER_COUNT: $playerCount" }
     $caseName = if ($fullRound) { if ($playerCount -eq 6) { "task22-round-6" } else { "task22-stress-8" } } else { "bootstrap-$playerCount" }

@@ -29,6 +29,9 @@
       "StudioMultiplayerHarness": {
         "$path": "tests/bootstrap/StudioMultiplayerHarness.server.luau"
       },
+      "Task22ReadinessContract": {
+        "$path": "tests/bootstrap/Task22ReadinessContract.luau"
+      },
       "TestRunner": {
         "$path": "tests/TestRunner.server.luau"
       },

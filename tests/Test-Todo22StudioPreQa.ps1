@@ -11,6 +11,7 @@ $root = Get-FoodChainRoot
 $checks = [System.Collections.Generic.List[object]]::new()
 $probePath = $null
 $resolvedReport = $null
+$runtimeOutput = $null
 
 function Add-Check {
     param([string]$Name, [bool]$Passed, [string]$Observable)
@@ -224,11 +225,6 @@ try {
                 childProcessCount = 0
             }
         )
-        readinessScenarios = @(
-            [ordered]@{ name = "late-duplicate-ready"; expectedReason = "duplicate-ready"; expectedPlayers = 2; events = @(@{ playerUserId = 1; reportedUserId = 1 }, @{ playerUserId = 2; reportedUserId = 2 }, @{ playerUserId = 1; reportedUserId = 1 }) },
-            [ordered]@{ name = "late-extra-ready"; expectedReason = "extra-ready"; expectedPlayers = 2; events = @(@{ playerUserId = 1; reportedUserId = 1 }, @{ playerUserId = 2; reportedUserId = 2 }, @{ playerUserId = 3; reportedUserId = 3 }) },
-            [ordered]@{ name = "late-malformed-ready"; expectedReason = "malformed-ready"; expectedPlayers = 2; events = @(@{ playerUserId = 1; reportedUserId = 1 }, @{ playerUserId = 2; reportedUserId = 2 }, @{ playerUserId = 1; reportedUserId = "not-a-user-id" }) }
-        )
     }
     $probePath = Join-Path ([IO.Path]::GetDirectoryName($resolvedReport)) "todo22-contract-probe-input.json"
     Write-FoodChainJson -Value $probe -Path $probePath -Depth 30
@@ -240,11 +236,22 @@ try {
         foreach ($case in @($runnerResult.cases)) {
             Add-Check $case.name ([bool]$case.passed) ([string]$case.observable)
         }
-        foreach ($scenario in @($runnerResult.readinessScenarios)) {
-            Add-Check $scenario.name ([bool]$scenario.passed) ([string]$scenario.observable)
-        }
     } catch {
         Add-Check "task22-runner-contract-probe-available" $false $_.Exception.Message
+    }
+    try {
+        $commit = (& git -C $root rev-parse HEAD).Trim()
+        $place = Join-Path $root "build\food-chain.rbxlx"
+        if (-not (Test-Path -LiteralPath $place -PathType Leaf)) { throw "TASK22_RUNTIME_PLACE_MISSING: $place" }
+        $runtimeOutput = & (Join-Path $root "scripts\run-studio-multiplayer.ps1") -Place $place -Commit $commit -Lane "task-22" -ReadinessContractOnly 2>&1
+        $runtimeExit = $LASTEXITCODE
+        $runtimeResult = $runtimeOutput | Out-String | ConvertFrom-Json -Depth 50
+        $runtimePassed = $runtimeExit -eq 0 -and $runtimeResult.status -ceq "PASS" -and
+            $runtimeResult.readinessContract.result.status -ceq "FOOD_CHAIN_TASK22_READINESS_CONTRACT_OK" -and
+            @($runtimeResult.readinessContract.result.results | Where-Object { -not $_.passed }).Count -eq 0
+        Add-Check "task22-production-readiness-runtime" $runtimePassed "shared Luau seam executed by StudioMultiplayerHarness through readiness-contract fixture"
+    } catch {
+        Add-Check "task22-production-readiness-runtime" $false "BLOCKED_RUNTIME_PREREQUISITES: $($_.Exception.Message)"
     }
 } finally {
     $cleanup = [ordered]@{ probeInputRemoved = $false; probePath = $probePath }
@@ -259,6 +266,7 @@ try {
         schemaVersion = 1
         status = if ($failed.Count -eq 0) { "PASS" } else { "FAIL" }
         studioCompletion = "NOT_CLAIMED"
+        readinessRuntime = if (@($checks | Where-Object { $_.name -ceq "task22-production-readiness-runtime" -and -not $_.passed }).Count -eq 0) { "PASS" } else { "BLOCKED_MCP_UNAVAILABLE" }
         checks = @($checks)
         cleanup = $cleanup
         capturedAt = [DateTimeOffset]::Now.ToString("o")
