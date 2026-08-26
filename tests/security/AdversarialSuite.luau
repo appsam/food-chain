@@ -525,6 +525,23 @@ local function runLoad(_seed: number): unknown
 		expect(boundedFloodDenials > 0, "ADVERSARIAL_FLOOD_DENIAL_MISSING")
 	end
 
+	local sampledOutboundBursts: { [number]: number } = {}
+	if injection == "remote_outbound_p95" then
+		for index, principalId in principals do
+			local remote = remotes[index]
+			local actor = if remote.requiresRealPlayer then realPlayer else syntheticActors[index]
+			local sampledBytes = 0
+			for sample = 1, 180 do
+				local witness = remote.invoke(actor, { "outbound-sample", principalId, sample }, 0)
+				sampledBytes += bytes(witness)
+				counters.handlerCalls += witness.handlerInvocations
+				remoteCalls[remote.name] = (remoteCalls[remote.name] or 0)
+					+ witness.handlerInvocations
+			end
+			sampledOutboundBursts[principalId] = sampledBytes
+		end
+	end
+
 	for tick = 1, warmup + measured do
 		if injection == "phase_deadlock" and tick > warmup + 500 then
 			break
@@ -558,15 +575,6 @@ local function runLoad(_seed: number): unknown
 				local acknowledged = completed + latency - tick * 1000
 				completionMs = math.max(completionMs, completed)
 				local requestBytes, responseBytes = bytes(request), bytes(witness)
-				if injection == "remote_outbound_p95" then
-					for _ = 1, 200 do
-						local repeated = remote.invoke(actor, request, tick)
-						responseBytes += bytes(repeated)
-						counters.handlerCalls += repeated.handlerInvocations
-						remoteCalls[remote.name] = (remoteCalls[remote.name] or 0)
-							+ repeated.handlerInvocations
-					end
-				end
 				inbound += requestBytes
 				outbound += responseBytes
 				bursts[principalId] = (bursts[principalId] or 0) + requestBytes + responseBytes
@@ -587,6 +595,11 @@ local function runLoad(_seed: number): unknown
 						table.insert(convergence, acknowledged)
 					end
 				end
+			end
+			if injection == "remote_outbound_p95" and tick > warmup and tick <= warmup + 100 then
+				local sampledBytes = sampledOutboundBursts[principalId] or 0
+				outbound += sampledBytes
+				bursts[principalId] = (bursts[principalId] or 0) + sampledBytes
 			end
 		end
 
@@ -649,7 +662,7 @@ local function runLoad(_seed: number): unknown
 			expect(spin > 0, "ADVERSARIAL_FRAME_INJECTION_CLOCK_STALLED")
 		end
 		if injection == "fixed_step_backlog" and tick == warmup + 1 then
-			completionMs += 4 * (1000 / 60)
+			completionMs = math.max(completionMs, tick * 1000 + 1000 + 4 * (1000 / 60))
 		end
 
 		if tick == warmup then
