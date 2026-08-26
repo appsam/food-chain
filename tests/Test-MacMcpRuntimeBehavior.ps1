@@ -29,10 +29,21 @@ while IFS= read -r line; do
         *'"method":"notifications/initialized"'*)
             ;;
         *'"method":"tools/list"'*)
-            printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{"tools":[]}}'
+            if [[ "${ROBLOX_MCP_STUB_RUN_CODE:-0}" == "1" ]]; then
+                printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"execute_luau","inputSchema":{"type":"object","properties":{"command":{"type":"string"},"datamodel_type":{"type":"string"},"studio_id":{"type":"string"}},"required":["command","datamodel_type","studio_id"]}}]}}'
+            else
+                printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{"tools":[]}}'
+            fi
             ;;
         *'"name":"list_roblox_studios"'*)
-            printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{"content":[{"type":"text","text":"{\"studios\":[]}"}],"isError":false}}'
+            if [[ "${ROBLOX_MCP_STUB_TOOL_ERROR:-0}" == "1" ]]; then
+                printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{"content":[{"type":"text","text":"stub tool failure"}],"isError":true}}'
+            else
+                printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{"content":[{"type":"text","text":"{\"studios\":[]}"}],"isError":false}}'
+            fi
+            ;;
+        *'"name":"execute_luau"'*)
+            printf '%s\n' '{"jsonrpc":"2.0","id":3,"result":{"content":[{"type":"text","text":"FOOD_CHAIN_MCP_OK"}],"isError":false}}'
             ;;
         *)
             printf '%s\n' '{"jsonrpc":"2.0","id":999,"error":{"code":-32601,"message":"unexpected request"}}'
@@ -46,6 +57,8 @@ done
 
     $originalMcpPath = [Environment]::GetEnvironmentVariable("ROBLOX_MCP_PATH", "Process")
     $originalStubLog = [Environment]::GetEnvironmentVariable("ROBLOX_MCP_STUB_LOG", "Process")
+    $originalStubToolError = [Environment]::GetEnvironmentVariable("ROBLOX_MCP_STUB_TOOL_ERROR", "Process")
+    $originalStubRunCode = [Environment]::GetEnvironmentVariable("ROBLOX_MCP_STUB_RUN_CODE", "Process")
     try {
         $env:ROBLOX_MCP_PATH = $stub
         $env:ROBLOX_MCP_STUB_LOG = $requestLog
@@ -66,6 +79,32 @@ done
             throw "MAC_MCP_LIST_STUDIOS_CONTROL_CALL_COUNT_INVALID"
         }
 
+        $env:ROBLOX_MCP_STUB_TOOL_ERROR = "1"
+        $errorOutput = (& $pwsh -NoProfile -File $wrapper -Operation ListStudios -TimeoutSeconds 5 2>&1 | Out-String)
+        if ($LASTEXITCODE -eq 0) { throw "MAC_MCP_TOOL_ERROR_EXIT_ZERO: $errorOutput" }
+        if (-not $errorOutput.Contains("ROBLOX_MCP_TOOL_ERROR:ListStudios", [StringComparison]::Ordinal)) {
+            throw "MAC_MCP_TOOL_ERROR_NOT_NAMED: $errorOutput"
+        }
+        $env:ROBLOX_MCP_STUB_TOOL_ERROR = $null
+
+        [IO.File]::WriteAllText($requestLog, "", [Text.UTF8Encoding]::new($false))
+        $env:ROBLOX_MCP_STUB_RUN_CODE = "1"
+        $runOutput = (& $pwsh -NoProfile -File $wrapper -Operation RunCode -StudioId "current-studio" `
+            -Code 'return "FOOD_CHAIN_MCP_OK"' -TimeoutSeconds 5 | Out-String)
+        if ($LASTEXITCODE -ne 0) { throw "MAC_MCP_RUN_CODE_EXIT: $LASTEXITCODE output=$runOutput" }
+        $runEnvelope = $runOutput | ConvertFrom-Json -Depth 50
+        if ($runEnvelope.payload.text -cne "FOOD_CHAIN_MCP_OK") {
+            throw "MAC_MCP_RUN_CODE_SENTINEL_MISSING: $runOutput"
+        }
+        $runRequests = @(Get-Content -LiteralPath $requestLog)
+        if (@($runRequests | Where-Object { $_ -like '*"name":"execute_luau"*' -and $_ -like '*"studio_id":"current-studio"*' }).Count -ne 1) {
+            throw "MAC_MCP_RUN_CODE_STUDIO_ID_NOT_ROUTED"
+        }
+        if (@($runRequests | Where-Object { $_ -like '*"name":"set_active_studio"*' }).Count -ne 0) {
+            throw "MAC_MCP_OBSOLETE_SET_ACTIVE_CALLED"
+        }
+        $env:ROBLOX_MCP_STUB_RUN_CODE = $null
+
         [IO.File]::WriteAllText($requestLog, "", [Text.UTF8Encoding]::new($false))
         $toolOutput = (& $pwsh -NoProfile -File $wrapper -Operation ListTools -TimeoutSeconds 5 2>&1 | Out-String)
         if ($LASTEXITCODE -eq 0) { throw "MAC_MCP_EMPTY_LISTTOOLS_UNEXPECTED_PASS: $toolOutput" }
@@ -75,6 +114,8 @@ done
     } finally {
         [Environment]::SetEnvironmentVariable("ROBLOX_MCP_PATH", $originalMcpPath, "Process")
         [Environment]::SetEnvironmentVariable("ROBLOX_MCP_STUB_LOG", $originalStubLog, "Process")
+        [Environment]::SetEnvironmentVariable("ROBLOX_MCP_STUB_TOOL_ERROR", $originalStubToolError, "Process")
+        [Environment]::SetEnvironmentVariable("ROBLOX_MCP_STUB_RUN_CODE", $originalStubRunCode, "Process")
     }
 
     [ordered]@{

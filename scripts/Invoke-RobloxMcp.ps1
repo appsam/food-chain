@@ -132,21 +132,6 @@ function Invoke-McpOperation {
     }
 
     if (-not $StudioId) { throw "ROBLOX_MCP_STUDIO_ID_REQUIRED: operation=$Operation" }
-    $setTool = Get-Tool -Tools $Tools -Name "set_active_studio"
-    $studioProperty = Get-ToolProperty -Tool $setTool -Candidates @("studio_id", "studioId", "id")
-    $setArguments = [ordered]@{}
-    $setArguments[$studioProperty] = $StudioId
-    $setRequestId = $NextRequestId.Value
-    $NextRequestId.Value++
-    $setResult = Send-McpRequest -Process $Process -Id $setRequestId -Method "tools/call" -Params ([ordered]@{
-        name = $setTool.name
-        arguments = $setArguments
-    }) -TimeoutSeconds $TimeoutSeconds
-    $setPayload = Convert-McpToolPayload -ToolResult $setResult
-    $exactVendorConfirmation = $setPayload.text -ceq "Studio selected"
-    if ($setPayload.isError -and -not $exactVendorConfirmation) {
-        throw "ROBLOX_MCP_SET_ACTIVE_FAILED: $($setResult | ConvertTo-Json -Compress -Depth 10)"
-    }
 
     if ($Operation -ceq "ScreenCapture") {
         if (-not $CaptureId) { throw "ROBLOX_MCP_CAPTURE_ID_REQUIRED" }
@@ -154,11 +139,13 @@ function Invoke-McpOperation {
             throw "ROBLOX_MCP_CAPTURE_CAMERA_INVALID: camera and look-at positions require three numbers"
         }
         $captureTool = Get-Tool -Tools $Tools -Name "screen_capture"
+        $studioProperty = Get-ToolProperty -Tool $captureTool -Candidates @("studio_id", "studioId", "id")
         $captureArguments = [ordered]@{
             capture_id = $CaptureId
             camera_position = @($CameraPosition)
             look_at_position = @($LookAtPosition)
         }
+        $captureArguments[$studioProperty] = $StudioId
         $captureRequestId = $NextRequestId.Value
         $NextRequestId.Value++
         $captureResult = Send-McpRequest -Process $Process -Id $captureRequestId -Method "tools/call" -Params ([ordered]@{
@@ -172,8 +159,10 @@ function Invoke-McpOperation {
 
     $runTool = Get-PreferredTool -Tools $Tools -Names @("execute_luau", "run_code")
     $codeProperty = Get-ToolProperty -Tool $runTool -Candidates @("command", "code", "script")
+    $studioProperty = Get-ToolProperty -Tool $runTool -Candidates @("studio_id", "studioId", "id")
     $codeArguments = [ordered]@{}
     $codeArguments[$codeProperty] = $Code
+    $codeArguments[$studioProperty] = $StudioId
     $runProperties = @($runTool.inputSchema.properties.PSObject.Properties.Name)
     if ("datamodel_type" -in $runProperties) {
         $codeArguments["datamodel_type"] = "Edit"
@@ -304,6 +293,9 @@ try {
                     -StudioId $requestedStudioId -Code $requestedCode -NextRequestId ([ref]$nextRequestId) `
                     -CaptureId $requestedCaptureId -CameraPosition $requestedCameraPosition `
                     -LookAtPosition $requestedLookAtPosition -TimeoutSeconds $requestedTimeout
+                if ($payload -is [Collections.IDictionary] -and $payload.Contains("isError") -and [bool]$payload.isError) {
+                    throw "ROBLOX_MCP_TOOL_ERROR:${requestedOperation}:$($payload.text)"
+                }
                 $envelope = New-McpEnvelope -Operation $requestedOperation -Payload $payload `
                     -InitializeResult $initialize -Launcher $launcher -ProxyProcessId $process.Id `
                     -SessionRequestId $sessionRequestId
@@ -326,6 +318,9 @@ try {
             -StudioId $StudioId -Code $Code -NextRequestId ([ref]$nextRequestId) `
             -CaptureId $CaptureId -CameraPosition $CameraPosition -LookAtPosition $LookAtPosition `
             -TimeoutSeconds $TimeoutSeconds
+        if ($payload -is [Collections.IDictionary] -and $payload.Contains("isError") -and [bool]$payload.isError) {
+            throw "ROBLOX_MCP_TOOL_ERROR:${Operation}:$($payload.text)"
+        }
         New-McpEnvelope -Operation $Operation -Payload $payload -InitializeResult $initialize `
             -Launcher $launcher -ProxyProcessId $process.Id | ConvertTo-Json -Depth 50
     }
