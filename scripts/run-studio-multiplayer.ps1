@@ -249,7 +249,8 @@ function Invoke-StudioCase {
         [Parameter(Mandatory)][int]$ExpectedPlayers,
         [int]$LaunchedPlayers = 0,
         [Parameter(Mandatory)][string]$CaseName,
-        [string]$Fixture
+        [string]$Fixture,
+        [int]$CommandTimeout = 75
     )
     if ($LaunchedPlayers -eq 0) { $LaunchedPlayers = $ExpectedPlayers }
     if ($ExpectedPlayers -le 0 -or $LaunchedPlayers -le 0) {
@@ -265,7 +266,7 @@ local result = StudioTestService:ExecuteMultiplayerTestAsync($LaunchedPlayers, "
 return HttpService:JSONEncode(result)
 "@
     try {
-        $envelope = Invoke-McpJson -Operation "RunCode" -StudioId $StudioId -Code $code -TimeoutSeconds 75
+        $envelope = Invoke-McpJson -Operation "RunCode" -StudioId $StudioId -Code $code -TimeoutSeconds $CommandTimeout
     } catch {
         $watch.Stop()
         $leaveCode = @'
@@ -321,14 +322,26 @@ return HttpService:JSONEncode({
 
 try {
 $root = Get-FoodChainRoot
-$evidence = Join-Path $root ".omo\start-work\artifacts\todo-1"
-$expectedPlace = [IO.Path]::GetFullPath((Join-Path $root "build\bootstrap-smoke.rbxlx"))
+$fullRound = $Lane -ceq "task-22"
+if ($Lane -notin @("task-1", "task-22")) { throw "STUDIO_QA_WRONG_LANE: expected=task-1|task-22 actual=$Lane" }
+$evidence = Join-Path $root $(if ($fullRound) { ".omo\evidence\todo22-final\positive\raw" } else { ".omo\start-work\artifacts\todo-1" })
+$expectedPlace = [IO.Path]::GetFullPath((Join-Path $root $(if ($fullRound) { "build\food-chain.rbxlx" } else { "build\bootstrap-smoke.rbxlx" })))
 $requestedPlace = [IO.Path]::GetFullPath($Place)
 if ($requestedPlace -cne $expectedPlace) { throw "STUDIO_QA_WRONG_PLACE: expected=$expectedPlace actual=$requestedPlace" }
 & (Join-Path $PSScriptRoot "open-studio.ps1") -Place $requestedPlace -Commit $Commit -Lane $Lane -ValidateOnly | Out-Null
 if ($LASTEXITCODE -ne 0) { throw "STUDIO_QA_OPEN_VALIDATION_FAILED: exit=$LASTEXITCODE" }
 
-$binding = Get-Content -LiteralPath (Join-Path $root "build\bootstrap-smoke.binding.json") -Raw | ConvertFrom-Json
+$binding = if ($fullRound) {
+    $bindingText = Get-Content -LiteralPath (Join-Path $root ".tmp\BootstrapBuildBinding.luau") -Raw
+    [ordered]@{
+        commitSha = [regex]::Match($bindingText, 'commitSha\s*=\s*"([0-9a-f]{40})"').Groups[1].Value
+        lane = [regex]::Match($bindingText, 'lane\s*=\s*"([^"]*)"').Groups[1].Value
+        projectName = [regex]::Match($bindingText, 'projectName\s*=\s*"([^"]*)"').Groups[1].Value
+        placeSha256 = Get-FoodChainSha256 -Path $expectedPlace
+    }
+} else {
+    Get-Content -LiteralPath (Join-Path $root "build\bootstrap-smoke.binding.json") -Raw | ConvertFrom-Json
+}
 $script:baselineProcessIds = @(Get-Process -ErrorAction SilentlyContinue |
     Where-Object { $_.ProcessName -in $script:studioQaRuntime.processNames } |
     ForEach-Object { $_.Id })
@@ -402,7 +415,7 @@ foreach ($candidate in $candidates) {
             $parsed.commitSha -ceq $Commit -and
             $parsed.lane -ceq $Lane -and
             $parsed.gameName -ceq [IO.Path]::GetFileName($expectedPlace) -and
-            $parsed.projectName -ceq "FoodChainBootstrap"
+            $parsed.projectName -ceq $(if ($fullRound) { "FoodChain" } else { "FoodChainBootstrap" })
         if ($bindingMatches -and $parsed.ownerAuthenticated -ne $true) {
             $loggedOutBoundStudio = $true
         }
@@ -418,15 +431,16 @@ foreach ($candidate in $candidates) {
 Write-FoodChainJson -Value ([ordered]@{ candidates = $candidates; probes = @($probeResults) }) -Path (Join-Path $evidence "mcp-sentinel-probes.json")
 if ($loggedOutBoundStudio) { Assert-FoodChainOwnerAuthenticated -OwnerAuthenticated $false | Out-Null }
 if (-not $selected) {
-    throw "STUDIO_QA_BOUND_STUDIO_NOT_FOUND: no MCP instance matched commit=$Commit lane=$Lane place=$([IO.Path]::GetFileName($expectedPlace)) project=FoodChainBootstrap"
+    throw "STUDIO_QA_BOUND_STUDIO_NOT_FOUND: no MCP instance matched commit=$Commit lane=$Lane place=$([IO.Path]::GetFileName($expectedPlace)) project=$(if ($fullRound) { 'FoodChain' } else { 'FoodChainBootstrap' })"
 }
 
 $caseResults = [System.Collections.Generic.List[object]]::new()
 foreach ($playerCount in $Players) {
     if ($playerCount -notin @(6, 8)) { throw "STUDIO_QA_UNSUPPORTED_PLAYER_COUNT: $playerCount" }
-    $entry = Invoke-StudioCase -StudioId $selected.id -ExpectedPlayers $playerCount -CaseName "bootstrap-$playerCount"
+    $caseName = if ($fullRound) { if ($playerCount -eq 6) { "task22-round-6" } else { "task22-stress-8" } } else { "bootstrap-$playerCount" }
+    $entry = Invoke-StudioCase -StudioId $selected.id -ExpectedPlayers $playerCount -CaseName $caseName -CommandTimeout $(if ($fullRound) { 600 } else { 75 })
     $caseResults.Add($entry)
-    Write-FoodChainJson -Value $entry -Path (Join-Path $evidence "studio-bootstrap-$playerCount.json")
+    Write-FoodChainJson -Value $entry -Path (Join-Path $evidence "studio-$($entry.case).json")
 }
 
 $adversarialResults = [System.Collections.Generic.List[object]]::new()
@@ -461,16 +475,27 @@ if ($IncludeAdversarial) {
 
 $positivePass = $caseResults.Count -eq 2
 foreach ($entry in $caseResults) {
-    $n = [int]($entry.case -replace '^bootstrap-', '')
+    $n = [int]($entry.case -replace '^.*-', '')
     $properties = @($entry.result.PSObject.Properties.Name | Sort-Object)
-    $expectedProperties = @("case", "expectedPlayers", "projectErrors", "readyClients", "serverPlayers", "status", "uniqueUserIds" | Sort-Object)
+    $expectedProperties = if ($fullRound) {
+        @("case", "cleanupStatus", "expectedPlayers", "lifecycleSeconds", "projectErrors", "readyClients", "scenarioStatus", "serverPlayers", "status", "uniqueUserIds", "warmupSeconds" | Sort-Object)
+    } else {
+        @("case", "expectedPlayers", "projectErrors", "readyClients", "serverPlayers", "status", "uniqueUserIds" | Sort-Object)
+    }
     $positivePass = $positivePass -and @(Compare-Object $properties $expectedProperties).Count -eq 0 -and
-        $entry.result.status -ceq "FOOD_CHAIN_BOOTSTRAP_OK" -and $entry.result.case -ceq $entry.case -and
+        $entry.result.status -ceq $(if ($fullRound) { "FOOD_CHAIN_STUDIO_CASE_OK" } else { "FOOD_CHAIN_BOOTSTRAP_OK" }) -and $entry.result.case -ceq $entry.case -and
         $entry.result.expectedPlayers -eq $n -and $entry.result.serverPlayers -eq $n -and
         $entry.result.readyClients -eq $n -and $entry.result.uniqueUserIds -eq $n -and
         $entry.result.projectErrors -eq 0 -and $entry.endTestCount -eq 1 -and
-        $entry.readinessSeconds -le 60 -and $entry.wallSeconds -le 90 -and
+        $entry.wallSeconds -le $(if ($fullRound) { 615 } else { 90 }) -and
         $entry.cleanupSeconds -le 15 -and $entry.editModeActive -and $entry.childProcessCount -eq 0
+    if ($fullRound) {
+        $positivePass = $positivePass -and $entry.result.warmupSeconds -eq 60 -and
+            $entry.result.lifecycleSeconds -eq 440 -and $entry.result.scenarioStatus -ceq "OK" -and
+            $entry.result.cleanupStatus -ceq "OK"
+    } else {
+        $positivePass = $positivePass -and $entry.readinessSeconds -le 60
+    }
 }
 $adversarialPass = -not $IncludeAdversarial -or @($adversarialResults | Where-Object { -not $_.passed }).Count -eq 0
 $qa = [ordered]@{

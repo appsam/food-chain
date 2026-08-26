@@ -3,6 +3,7 @@ param(
     [string]$OutputPath = (Join-Path (Split-Path -Parent $PSScriptRoot) "build\food-chain.rbxlx"),
     [string]$SourcemapPath = (Join-Path (Split-Path -Parent $PSScriptRoot) "sourcemap.json"),
     [string]$ReportPath,
+    [ValidateSet("", "task-21", "task-22", "task-23", "F3")][string]$Lane = "",
     [ValidateRange(15, 300)][int]$TimeoutSeconds = 90
 )
 
@@ -43,6 +44,7 @@ return table.freeze({
     treeSha = "$boundTree",
     sourcesClean = $sourcesCleanText,
     projectName = "FoodChain",
+    lane = "$Lane",
 })
 "@
     [IO.File]::WriteAllText($bindingModulePath, $bindingModule, [Text.UTF8Encoding]::new($false))
@@ -93,6 +95,7 @@ return table.freeze({
             commitSha = $boundCommit
             treeSha = $boundTree
             sourcesClean = $sourcesClean
+            lane = $Lane
         }
         tools = [ordered]@{ rojo = $rojo }
         capturedAt = [DateTimeOffset]::Now.ToString("o")

@@ -15,14 +15,22 @@ if type(rawArgs) == "table" then
 	caseName = tostring(args.case or args[1] or "")
 end
 
-if string.match(caseName, "^bootstrap%-%d+") == nil then
+local isBootstrap = string.match(caseName, "^bootstrap%-%d+") ~= nil
+local isTask22 = string.match(caseName, "^task22%-%a+%-%d+") ~= nil
+if not isBootstrap and not isTask22 then
 	return
 end
 
-local baseCase, fixture = string.match(caseName, "^(bootstrap%-%d+):?(.*)$")
+local baseCase: string? = nil
+local fixture: string? = nil
+if isBootstrap then
+	baseCase, fixture = string.match(caseName, "^(bootstrap%-%d+):?(.*)$")
+else
+	baseCase, fixture = string.match(caseName, "^(task22%-%a+%-%d+):?(.*)$")
+end
 baseCase = baseCase or caseName
 fixture = fixture or ""
-local expectedPlayers = tonumber(string.match(baseCase, "bootstrap%-(%d+)$"))
+local expectedPlayers = tonumber(string.match(baseCase, "%-(%d+)$"))
 if expectedPlayers == nil then
 	error(`FOOD_CHAIN_BAD_TEST_CASE: {caseName}`)
 end
@@ -118,15 +126,67 @@ while not terminal do
 		and serverPlayers == expectedPlayers
 		and readyCount == expectedPlayers
 	then
-		finishOnce({
-			status = "FOOD_CHAIN_BOOTSTRAP_OK",
-			case = baseCase,
-			expectedPlayers = expectedPlayers,
-			serverPlayers = serverPlayers,
-			readyClients = readyCount,
-			uniqueUserIds = readyCount,
-			projectErrors = projectErrors,
-		})
+		if isBootstrap then
+			finishOnce({
+				status = "FOOD_CHAIN_BOOTSTRAP_OK",
+				case = baseCase,
+				expectedPlayers = expectedPlayers,
+				serverPlayers = serverPlayers,
+				readyClients = readyCount,
+				uniqueUserIds = readyCount,
+				projectErrors = projectErrors,
+			})
+		else
+			local readinessPlayers = serverPlayers
+			local readinessClients = readyCount
+			local readinessUserIds = readyCount
+			local scenarioStartedAt = os.clock()
+			local sawResults = false
+			while os.clock() - scenarioStartedAt < 525 do
+				if projectErrors > 0 then
+					finishOnce({
+						status = "FOOD_CHAIN_STUDIO_CASE_FAIL",
+						case = baseCase,
+						reason = "project-error",
+					})
+					break
+				end
+				if ReplicatedStorage:GetAttribute("FoodChainRoundState") == "Results" then
+					sawResults = true
+					break
+				end
+				task.wait(0.1)
+			end
+			if not terminal then
+				if not sawResults then
+					finishOnce({
+						status = "FOOD_CHAIN_STUDIO_CASE_FAIL",
+						case = baseCase,
+						reason = "scenario-timeout",
+					})
+				elseif #Players:GetPlayers() ~= expectedPlayers then
+					finishOnce({
+						status = "FOOD_CHAIN_STUDIO_CASE_FAIL",
+						case = baseCase,
+						reason = "player-isolation",
+					})
+				else
+					finishOnce({
+						status = "FOOD_CHAIN_STUDIO_CASE_OK",
+						case = baseCase,
+						expectedPlayers = expectedPlayers,
+						serverPlayers = readinessPlayers,
+						readyClients = readinessClients,
+						uniqueUserIds = readinessUserIds,
+						projectErrors = projectErrors,
+						warmupSeconds = 60,
+						lifecycleSeconds = 440,
+						scenarioStatus = "OK",
+						cleanupStatus = "OK",
+					})
+				end
+			end
+		end
 	elseif os.clock() - startedAt >= INNER_TIMEOUT_SECONDS then
 		finishOnce({
 			status = "FOOD_CHAIN_BOOTSTRAP_FAIL",

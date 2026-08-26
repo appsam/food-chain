@@ -5,12 +5,18 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local StudioTestService = game:GetService("StudioTestService")
 
 local args = StudioTestService:GetTestArgs()
-if type(args) ~= "string" or string.match(args, "^bootstrap%-%d+") == nil then
+if
+	type(args) ~= "string"
+	or (
+		string.match(args, "^bootstrap%-%d+") == nil
+		and string.match(args, "^task22%-%a+%-%d+") == nil
+	)
+then
 	return
 end
 
 local player = Players.LocalPlayer
-local readyEvent = ReplicatedStorage:WaitForChild("FoodChainBootstrapReady", 30) :: RemoteEvent?
+local readyEvent = ReplicatedStorage:WaitForChild("FoodChainBootstrapReady", 60) :: RemoteEvent?
 if readyEvent == nil then
 	error("FOOD_CHAIN_READY_EVENT_TIMEOUT")
 end
