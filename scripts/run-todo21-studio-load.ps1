@@ -15,19 +15,11 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
 . (Join-Path $PSScriptRoot "Project.Common.ps1")
 . (Join-Path $PSScriptRoot "Todo21.AdversarialReport.ps1")
+. (Join-Path $PSScriptRoot "Todo21.ReportTransport.ps1")
 
 function Convert-Todo21EmbeddedJson {
     param([Parameter(Mandatory)]$Value)
-    if ($Value -isnot [string]) { return $Value }
-    $text = $Value.Trim()
-    try { return $text | ConvertFrom-Json -Depth 100 } catch {}
-    for ($start = 0; $start -lt $text.Length; $start++) {
-        if ($text[$start] -ne '{' -and $text[$start] -ne '[') { continue }
-        for ($end = $text.Length; $end -gt $start; $end--) {
-            try { return $text.Substring($start, $end - $start) | ConvertFrom-Json -Depth 100 } catch {}
-        }
-    }
-    throw "ADVERSARIAL_STUDIO_JSON_MISSING"
+    return Convert-Todo21JsonDocument -Value $Value
 }
 
 function Invoke-Todo21Mcp {
@@ -50,6 +42,103 @@ function Invoke-Todo21Mcp {
     $envelope = $process.stdout | ConvertFrom-Json -Depth 100
     if ($envelope.payload.isError) { throw "ADVERSARIAL_STUDIO_MCP_TOOL_ERROR:${Operation}:$($envelope.payload.text)" }
     return Convert-Todo21EmbeddedJson -Value $envelope.payload.parsed
+}
+
+function Invoke-Todo21ChunkedReport {
+    param(
+        [Parameter(Mandatory)][string]$SelectedStudioId,
+        [Parameter(Mandatory)][string]$TestArguments,
+        [int]$CommandTimeout = 120
+    )
+    $escapedArguments = $TestArguments.Replace("\", "\\").Replace('"', '\"')
+    $prepareCode = @"
+local HttpService = game:GetService("HttpService")
+local ServerStorage = game:GetService("ServerStorage")
+local StudioTestService = game:GetService("StudioTestService")
+local function digest(text)
+    local value = 5381
+    for index = 1, #text do
+        value = (value * 33 + string.byte(text, index)) % 2147483647
+    end
+    return string.format("djb2-%08x", value)
+end
+local result = StudioTestService:ExecuteMultiplayerTestAsync(1, "$escapedArguments")
+local encoded = HttpService:JSONEncode(result)
+local chunkSize = 16384
+local reportId = HttpService:GenerateGUID(false)
+local folder = Instance.new("Folder")
+folder.Name = "Todo21Report_" .. reportId
+folder:SetAttribute("Todo21Transport", true)
+folder.Parent = ServerStorage
+local totalChunks = math.ceil(#encoded / chunkSize)
+for index = 0, totalChunks - 1 do
+    local payload = string.sub(encoded, index * chunkSize + 1, math.min(#encoded, (index + 1) * chunkSize))
+    local chunk = Instance.new("StringValue")
+    chunk.Name = string.format("%06d", index)
+    chunk.Value = payload
+    chunk.Parent = folder
+end
+return HttpService:JSONEncode({
+    schemaVersion = 1,
+    transport = "todo21.chunked-json",
+    reportId = reportId,
+    totalChunks = totalChunks,
+    totalBytes = #encoded,
+    digest = digest(encoded),
+})
+"@
+    $manifest = Invoke-Todo21Mcp -Operation RunCode -SelectedStudioId $SelectedStudioId -Code $prepareCode -CommandTimeout $CommandTimeout
+    Assert-Todo21ReportManifest -Manifest $manifest
+    $reportId = [string]$manifest.reportId
+    $escapedReportId = $reportId.Replace("\", "\\").Replace('"', '\"')
+    $chunks = [System.Collections.Generic.List[object]]::new()
+    try {
+        for ($index = 0; $index -lt [int]$manifest.totalChunks; $index++) {
+            $chunkCode = @"
+local HttpService = game:GetService("HttpService")
+local ServerStorage = game:GetService("ServerStorage")
+local function digest(text)
+    local value = 5381
+    for byteIndex = 1, #text do
+        value = (value * 33 + string.byte(text, byteIndex)) % 2147483647
+    end
+    return string.format("djb2-%08x", value)
+end
+local folder = ServerStorage:FindFirstChild("Todo21Report_$escapedReportId")
+if folder == nil or folder:GetAttribute("Todo21Transport") ~= true then error("ADVERSARIAL_REPORT_NOT_FOUND") end
+local chunk = folder:FindFirstChild(string.format("%06d", $index))
+if chunk == nil or not chunk:IsA("StringValue") then error("ADVERSARIAL_REPORT_CHUNK_NOT_FOUND:$index") end
+return HttpService:JSONEncode({
+    schemaVersion = 1,
+    transport = "todo21.chunk",
+    reportId = "$escapedReportId",
+    index = $index,
+    totalChunks = $($manifest.totalChunks),
+    totalBytes = $($manifest.totalBytes),
+    chunkBytes = #chunk.Value,
+    chunkDigest = digest(chunk.Value),
+    payload = chunk.Value,
+})
+"@
+            $chunks.Add((Invoke-Todo21Mcp -Operation RunCode -SelectedStudioId $SelectedStudioId -Code $chunkCode -CommandTimeout 30))
+        }
+        return Join-Todo21ChunkedReport -Manifest $manifest -Chunks @($chunks)
+    } finally {
+        $cleanupCode = @"
+local HttpService = game:GetService("HttpService")
+local folder = game:GetService("ServerStorage"):FindFirstChild("Todo21Report_$escapedReportId")
+local removed = false
+if folder ~= nil and folder:GetAttribute("Todo21Transport") == true then
+    folder:Destroy()
+    removed = true
+end
+return HttpService:JSONEncode({ status = "TODO21_REPORT_CLEANUP_OK", reportId = "$escapedReportId", removed = removed })
+"@
+        $cleanup = Invoke-Todo21Mcp -Operation RunCode -SelectedStudioId $SelectedStudioId -Code $cleanupCode -CommandTimeout 30
+        if ($cleanup.status -cne "TODO21_REPORT_CLEANUP_OK" -or $cleanup.removed -ne $true) {
+            throw "ADVERSARIAL_REPORT_CLEANUP_FAILED:$reportId"
+        }
+    }
 }
 
 function Get-Percentile {
@@ -134,16 +223,8 @@ if ($identity.commit -cne $commit -or $identity.tree -cne $tree -or $identity.cl
 $commitForTest = if ($Inject -ceq "stale_identity") { "0000000000000000000000000000000000000000" } else { $commit }
 $attestation = "${commitForTest}.${tree}.${placeSha}.${placeBytes}"
 $testArgs = "todo21:adversarial:happy:7302026:${Inject}:${commitForTest}:${tree}:${placeSha}:${placeBytes}:${attestation}"
-$escaped = $testArgs.Replace("\", "\\").Replace('"', '\"')
-$code = @"
-local HttpService = game:GetService("HttpService")
-local StudioTestService = game:GetService("StudioTestService")
-local result = StudioTestService:ExecuteMultiplayerTestAsync(1, "$escaped")
-return HttpService:JSONEncode(result)
-"@
-
 try {
-    $rawTestResult = Invoke-Todo21Mcp -Operation RunCode -SelectedStudioId $StudioId -Code $code -CommandTimeout $TimeoutSeconds
+    $rawTestResult = Invoke-Todo21ChunkedReport -SelectedStudioId $StudioId -TestArguments $testArgs -CommandTimeout $TimeoutSeconds
     Write-FoodChainJson -Value $rawTestResult -Path $rawReportPath -Depth 100
     if ($rawTestResult.status -cne "FOOD_CHAIN_TESTS_OK" -or $rawTestResult.failed -ne 0 -or $rawTestResult.passed -ne 1) {
         throw "ADVERSARIAL_STUDIO_SUITE_FAILED:$($rawTestResult | ConvertTo-Json -Depth 20 -Compress)"
