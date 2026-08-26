@@ -43,7 +43,7 @@ local parts = string.split(rawArgs, ":")
 local requestedSuite = parts[2] or "all"
 local requestedMode = parts[3] or "all"
 local seed = tonumber(parts[4])
-local requestedTest = parts[5]
+local requestedTest = if string.sub(rawArgs, 1, 7) == "todo21:" then nil else parts[5]
 local nonStudioRoundMatrix = requestedSuite == "round" and requestedTest == "nonstudio"
 local nonStudioSpawnMatrix = requestedSuite == "spawn" and requestedTest == "nonstudio"
 local nonStudioCraftingMatrix = requestedSuite == "crafting" and requestedTest == "nonstudio"

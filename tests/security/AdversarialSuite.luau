@@ -400,6 +400,8 @@ local function runLoad(_seed: number): unknown
 	local baselineInstances = ownedInstances()
 	local retained: { unknown } = {}
 	local malformedDenials = 0
+	local boundedFloodDenials = 0
+	local floodDenialReasons: { [string]: number } = {}
 	local rateByPrincipal: { [number]: number } = {}
 	local sequenceByPrincipal: { [number]: number } = {}
 	local tableKey = {}
@@ -420,6 +422,32 @@ local function runLoad(_seed: number): unknown
 			malformedDenials += 1
 			remoteCalls[remote.name] = (remoteCalls[remote.name] or 0) + witness.handlerInvocations
 		end
+	end
+	if injection == "flood" then
+		for remoteIndex, remote in remotes do
+			local actor = if remote.requiresRealPlayer
+				then realPlayer
+				else syntheticActors[remoteIndex]
+			for attempt = 1, SecurityBoundary.LegitimateBurstCapacity + 2 do
+				local ok, result = pcall(remote.invoke, actor, { attempt }, 0)
+				expect(ok, `ADVERSARIAL_FLOOD_REMOTE_ERROR:{remote.name}:{attempt}`)
+				local witness = result :: Witness
+				counters.handlerCalls += witness.handlerInvocations
+				remoteCalls[remote.name] = (remoteCalls[remote.name] or 0)
+					+ witness.handlerInvocations
+				if witness.admitted then
+					counters.handlerAccepted += 1
+				else
+					counters.handlerDenied += 1
+					local reason = witness.reason or "UNKNOWN"
+					floodDenialReasons[reason] = (floodDenialReasons[reason] or 0) + 1
+					if string.find(reason, "RATE", 1, true) ~= nil then
+						boundedFloodDenials += 1
+					end
+				end
+			end
+		end
+		expect(boundedFloodDenials > 0, "ADVERSARIAL_FLOOD_DENIAL_MISSING")
 	end
 
 	for tick = 1, warmup + measured do
@@ -713,7 +741,8 @@ local function runLoad(_seed: number): unknown
 			remotes = remoteCalls,
 			boundaryCalls = counters.handlerCalls,
 			malformedDenials = malformedDenials,
-			boundedFloodDenials = 0,
+			boundedFloodDenials = boundedFloodDenials,
+			floodDenialReasons = floodDenialReasons,
 			serverErrors = 0,
 			unauthorizedMutations = 0,
 		},
