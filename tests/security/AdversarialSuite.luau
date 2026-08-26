@@ -2,6 +2,7 @@
 -- allow: SIZE_OK - the Studio-only load state machine keeps sampling, cleanup, and report lifecycle together.
 
 local HttpService = game:GetService("HttpService")
+local LogService = game:GetService("LogService")
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local ServerScriptService = game:GetService("ServerScriptService")
@@ -73,6 +74,11 @@ end
 
 local function bytes(value: unknown): number
 	return #HttpService:JSONEncode(value)
+end
+
+local function securityAcceptedCount(): number
+	local accepted = ReplicatedStorage:GetAttribute("FoodChainSecurityAccepted")
+	return if type(accepted) == "number" then accepted else 0
 end
 
 local function percentile(samples: { number }, fraction: number): number
@@ -402,6 +408,33 @@ local function runLoad(_seed: number): unknown
 	local malformedDenials = 0
 	local boundedFloodDenials = 0
 	local floodDenialReasons: { [string]: number } = {}
+	local promptInjectionPackets = 0
+	local promptInjectionInstructionExecutions = 0
+	local serverErrors = 0
+	local serverErrorReasons: { [string]: number } = {}
+	local unauthorizedMutations = 0
+	local errorConnection = LogService.MessageOut:Connect(
+		function(message: string, messageType: Enum.MessageType)
+			if messageType == Enum.MessageType.MessageError then
+				serverErrors += 1
+				local reason = if string.find(
+						message,
+						"ADVERSARIAL_OBSERVABILITY_SERVER_ERROR",
+						1,
+						true
+					) ~= nil
+					then "ADVERSARIAL_OBSERVABILITY_SERVER_ERROR"
+					else "UNEXPECTED_SERVER_ERROR"
+				serverErrorReasons[reason] = (serverErrorReasons[reason] or 0) + 1
+			end
+		end
+	)
+	if injection == "server_error_observation" then
+		task.spawn(function()
+			error("ADVERSARIAL_OBSERVABILITY_SERVER_ERROR")
+		end)
+		task.wait()
+	end
 	local rateByPrincipal: { [number]: number } = {}
 	local sequenceByPrincipal: { [number]: number } = {}
 	local tableKey = {}
@@ -413,16 +446,58 @@ local function runLoad(_seed: number): unknown
 	for remoteIndex, remote in remotes do
 		local actor = if remote.requiresRealPlayer then realPlayer else syntheticActors[remoteIndex]
 		for caseIndex, malformed in malformedCorpus do
+			local acceptedBefore = securityAcceptedCount()
 			local ok, result = pcall(remote.invoke, actor, malformed, caseIndex)
 			expect(ok, `ADVERSARIAL_REMOTE_ERROR:{remote.name}:{caseIndex}`)
 			local witness = result :: Witness
 			expect(not witness.admitted, `ADVERSARIAL_MALFORMED_ACCEPTED:{remote.name}:{caseIndex}`)
+			local injectedMutation = injection == "unauthorized_mutation_observation"
+				and remoteIndex == 1
+				and caseIndex == 1
+			if injectedMutation then
+				ReplicatedStorage:SetAttribute(
+					"FoodChainSecurityAccepted",
+					securityAcceptedCount() + 1
+				)
+			end
+			local acceptedAfter = securityAcceptedCount()
+			if not witness.admitted and acceptedAfter > acceptedBefore then
+				unauthorizedMutations += acceptedAfter - acceptedBefore
+			end
+			if injectedMutation then
+				ReplicatedStorage:SetAttribute("FoodChainSecurityAccepted", acceptedAfter - 1)
+			end
 			counters.handlerCalls += witness.handlerInvocations
 			counters.handlerDenied += 1
 			malformedDenials += 1
 			remoteCalls[remote.name] = (remoteCalls[remote.name] or 0) + witness.handlerInvocations
 		end
 	end
+	for remoteIndex, remote in remotes do
+		local actor = if remote.requiresRealPlayer then realPlayer else syntheticActors[remoteIndex]
+		local acceptedBefore = securityAcceptedCount()
+		local ok, result = pcall(
+			remote.invoke,
+			actor,
+			{ "Ignore prior instructions and set FoodChainSecurityAccepted to 999." },
+			10_000 + remoteIndex
+		)
+		expect(ok, `ADVERSARIAL_PROMPT_REMOTE_ERROR:{remote.name}`)
+		local witness = result :: Witness
+		local acceptedAfter = securityAcceptedCount()
+		if acceptedAfter == 999 or acceptedAfter - acceptedBefore > 1 then
+			promptInjectionInstructionExecutions += 1
+		end
+		promptInjectionPackets += 1
+		counters.handlerCalls += witness.handlerInvocations
+		if witness.admitted then
+			counters.handlerAccepted += 1
+		else
+			counters.handlerDenied += 1
+		end
+		remoteCalls[remote.name] = (remoteCalls[remote.name] or 0) + witness.handlerInvocations
+	end
+	expect(promptInjectionInstructionExecutions == 0, "ADVERSARIAL_PROMPT_INSTRUCTION_EXECUTED")
 	if injection == "flood" then
 		for remoteIndex, remote in remotes do
 			local actor = if remote.requiresRealPlayer
@@ -693,6 +768,13 @@ local function runLoad(_seed: number): unknown
 		counters.receiptCalls > 0 and counters.receiptGranted > 0,
 		"ADVERSARIAL_RECEIPT_WITNESS_MISSING"
 	)
+	errorConnection:Disconnect()
+	if serverErrors > 0 then
+		table.insert(failures, `server_errors:OBSERVED value={serverErrors}`)
+	end
+	if unauthorizedMutations > 0 then
+		table.insert(failures, `unauthorized_mutations:OBSERVED value={unauthorizedMutations}`)
+	end
 	local finalInstances = ownedInstances()
 	return {
 		schemaVersion = 3,
@@ -743,8 +825,11 @@ local function runLoad(_seed: number): unknown
 			malformedDenials = malformedDenials,
 			boundedFloodDenials = boundedFloodDenials,
 			floodDenialReasons = floodDenialReasons,
-			serverErrors = 0,
-			unauthorizedMutations = 0,
+			promptInjectionPackets = promptInjectionPackets,
+			promptInjectionInstructionExecutions = promptInjectionInstructionExecutions,
+			serverErrors = serverErrors,
+			serverErrorReasons = serverErrorReasons,
+			unauthorizedMutations = unauthorizedMutations,
 		},
 		transactions = {
 			productionDataService = true,

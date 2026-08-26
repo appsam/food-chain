@@ -86,7 +86,8 @@ $knownInjections = @(
     "fixed_step_backlog", "lua_memory_growth", "total_memory_growth", "instance_cleanup",
     "remote_inbound_p95", "remote_outbound_p95", "combined_burst", "ack_50_p95",
     "ack_150_p95", "convergence_150_p99", "nan", "zero_denominator", "missing_sample",
-    "phase_deadlock", "interrupt_resume", "raw_parsed_mismatch", "stale_identity"
+    "phase_deadlock", "interrupt_resume", "raw_parsed_mismatch", "stale_identity",
+    "server_error_observation", "unauthorized_mutation_observation"
 )
 if ($Inject -notin $knownInjections) { throw "ADVERSARIAL_INJECTION_UNKNOWN:$Inject" }
 
