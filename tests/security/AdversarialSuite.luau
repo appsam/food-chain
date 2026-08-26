@@ -183,6 +183,45 @@ local function countedBackend(counters: Counters): LocalAtomicUpdateBackend.Back
 	return proxy :: LocalAtomicUpdateBackend.Backend
 end
 
+local function exerciseBackendReadWitness(backend: LocalAtomicUpdateBackend.Backend)
+	local options = {
+		backend = backend,
+		environment = "todo21-witness",
+		ownerToken = "20212121212121212121212121212121",
+	}
+	local primary = DataService.new(options)
+	local stale = DataService.new(options)
+	local userId = 2_199_999
+	expect(primary:load(userId).ok, "ADVERSARIAL_BACKEND_WITNESS_PRIMARY_LOAD")
+	expect(stale:load(userId).ok, "ADVERSARIAL_BACKEND_WITNESS_STALE_LOAD")
+
+	local initial = MonetizationService.new({ dataService = primary }):processReceipt({
+		PurchaseId = "todo21-backend-read-witness",
+		ProductId = 1001,
+		PlayerId = userId,
+		GrantHash = "SealCharm:1:fixture-v1",
+		Phase = "Phase2",
+	})
+	expect(
+		initial.decision == "PurchaseGranted",
+		`ADVERSARIAL_BACKEND_WITNESS_GRANT:{initial.reason}`
+	)
+	local conflict = MonetizationService.new({ dataService = stale }):processReceipt({
+		PurchaseId = "todo21-backend-read-witness",
+		ProductId = 1002,
+		PlayerId = userId,
+		GrantHash = "ThiefGlove:1:fixture-v1",
+		Phase = "Phase2",
+	})
+	expect(
+		conflict.decision == "NotProcessedYet"
+			and conflict.reason == "RECEIPT_ID_CONFLICT"
+			and conflict.conflictDigest ~= nil,
+		`ADVERSARIAL_BACKEND_WITNESS_CONFLICT:{conflict.reason}`
+	)
+	expect(primary:release(userId).ok, "ADVERSARIAL_BACKEND_WITNESS_RELEASE")
+end
+
 local function productionRemotes(): { RemoteInvocation }
 	return {
 		{
@@ -333,6 +372,7 @@ local function runLoad(_seed: number): unknown
 		receiptReplays = 0,
 	}
 	local backend = countedBackend(counters)
+	exerciseBackendReadWitness(backend)
 	local data = DataService.new({
 		backend = backend,
 		environment = "todo21",
