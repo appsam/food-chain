@@ -6,7 +6,18 @@ local ScriptContext = game:GetService("ScriptContext")
 local StudioTestService = game:GetService("StudioTestService")
 
 local INNER_TIMEOUT_SECONDS = 60
+local TASK22_SCENARIO_TIMEOUT_SECONDS = 525
 local READY_EVENT_NAME = "FoodChainBootstrapReady"
+local TASK22_PHASE_ORDER = {
+	"Intermission",
+	"Phase1Opening",
+	"Phase1Main",
+	"Phase1Frenzy",
+	"Transition",
+	"Phase2",
+	"Results",
+	"WAITING_FOR_6",
+}
 
 local rawArgs = StudioTestService:GetTestArgs()
 local caseName = if type(rawArgs) == "string" then rawArgs else ""
@@ -46,6 +57,7 @@ local readyUserIds: { [number]: boolean } = {}
 local readyCount = 0
 local duplicateReady = 0
 local extraReady = 0
+local malformedReady = 0
 local projectErrors = 0
 local endTestCount = 0
 local terminal = false
@@ -69,16 +81,20 @@ ScriptContext.Error:Connect(function(message: string, _stackTrace: string, sourc
 	end
 end)
 
-readyEvent.OnServerEvent:Connect(function(player: Player, reportedUserId: any)
+local function observeReady(playerUserId: number, reportedUserId: any)
 	if terminal then
 		extraReady += 1
 		return
 	end
-	if type(reportedUserId) ~= "number" or reportedUserId ~= player.UserId then
-		extraReady += 1
+	if type(reportedUserId) ~= "number" or reportedUserId ~= playerUserId then
+		if isTask22 then
+			malformedReady += 1
+		else
+			extraReady += 1
+		end
 		return
 	end
-	if readyUserIds[player.UserId] then
+	if readyUserIds[playerUserId] then
 		duplicateReady += 1
 		return
 	end
@@ -86,13 +102,24 @@ readyEvent.OnServerEvent:Connect(function(player: Player, reportedUserId: any)
 		extraReady += 1
 		return
 	end
-	readyUserIds[player.UserId] = true
+	readyUserIds[playerUserId] = true
 	readyCount += 1
+end
+
+readyEvent.OnServerEvent:Connect(function(player: Player, reportedUserId: any)
+	observeReady(player.UserId, reportedUserId)
 end)
 
 if fixture == "project-error" then
 	task.defer(function()
 		error("FOOD_CHAIN_FIXTURE_PROJECT_ERROR")
+	end)
+end
+
+if isTask22 and fixture == "late-extra-ready" then
+	task.defer(function()
+		task.wait(1)
+		observeReady(-1, -1)
 	end)
 end
 
@@ -115,6 +142,12 @@ while not terminal do
 		})
 	elseif extraReady > 0 then
 		finishOnce({ status = "FOOD_CHAIN_BOOTSTRAP_FAIL", case = baseCase, reason = "extra-ready" })
+	elseif malformedReady > 0 then
+		finishOnce({
+			status = "FOOD_CHAIN_BOOTSTRAP_FAIL",
+			case = baseCase,
+			reason = "malformed-ready",
+		})
 	elseif projectErrors > 0 then
 		finishOnce({
 			status = "FOOD_CHAIN_BOOTSTRAP_FAIL",
@@ -137,12 +170,53 @@ while not terminal do
 				projectErrors = projectErrors,
 			})
 		else
-			local readinessPlayers = serverPlayers
-			local readinessClients = readyCount
-			local readinessUserIds = readyCount
 			local scenarioStartedAt = os.clock()
-			local sawResults = false
-			while os.clock() - scenarioStartedAt < 525 do
+			local phaseTrace: { { [string]: any } } = {}
+			local expectedPhaseIndex = 1
+			local lastObservedPhase: string? = nil
+			local completedLifecycle = false
+			while os.clock() - scenarioStartedAt < TASK22_SCENARIO_TIMEOUT_SECONDS do
+				local livePlayers = #Players:GetPlayers()
+				if livePlayers ~= expectedPlayers then
+					finishOnce({
+						status = "FOOD_CHAIN_STUDIO_CASE_FAIL",
+						case = baseCase,
+						reason = "player-isolation",
+					})
+					break
+				end
+				if duplicateReady > 0 then
+					finishOnce({
+						status = "FOOD_CHAIN_STUDIO_CASE_FAIL",
+						case = baseCase,
+						reason = "duplicate-ready",
+					})
+					break
+				end
+				if extraReady > 0 then
+					finishOnce({
+						status = "FOOD_CHAIN_STUDIO_CASE_FAIL",
+						case = baseCase,
+						reason = "extra-ready",
+					})
+					break
+				end
+				if malformedReady > 0 then
+					finishOnce({
+						status = "FOOD_CHAIN_STUDIO_CASE_FAIL",
+						case = baseCase,
+						reason = "malformed-ready",
+					})
+					break
+				end
+				if readyCount ~= expectedPlayers then
+					finishOnce({
+						status = "FOOD_CHAIN_STUDIO_CASE_FAIL",
+						case = baseCase,
+						reason = "readiness-count",
+					})
+					break
+				end
 				if projectErrors > 0 then
 					finishOnce({
 						status = "FOOD_CHAIN_STUDIO_CASE_FAIL",
@@ -151,36 +225,67 @@ while not terminal do
 					})
 					break
 				end
-				if ReplicatedStorage:GetAttribute("FoodChainRoundState") == "Results" then
-					sawResults = true
+				local phase = ReplicatedStorage:GetAttribute("FoodChainRoundState")
+				if type(phase) == "string" and phase ~= lastObservedPhase then
+					lastObservedPhase = phase
+					if phase ~= "WAITING_FOR_6" or expectedPhaseIndex ~= 1 then
+						if phase ~= TASK22_PHASE_ORDER[expectedPhaseIndex] then
+							finishOnce({
+								status = "FOOD_CHAIN_STUDIO_CASE_FAIL",
+								case = baseCase,
+								reason = "phase-sequence",
+								phase = phase,
+								expectedPhase = TASK22_PHASE_ORDER[expectedPhaseIndex],
+							})
+							break
+						end
+						local elapsed = os.clock() - scenarioStartedAt
+						local previous = phaseTrace[#phaseTrace]
+						if previous ~= nil then
+							local previousStartedAt = previous.startedAtSeconds :: number
+							previous.durationSeconds = elapsed - previousStartedAt
+						end
+						table.insert(phaseTrace, {
+							phase = phase,
+							startedAtSeconds = elapsed,
+							durationSeconds = 0,
+						})
+						expectedPhaseIndex += 1
+						if expectedPhaseIndex > #TASK22_PHASE_ORDER then
+							completedLifecycle = true
+							break
+						end
+					end
+				end
+				if completedLifecycle then
 					break
 				end
 				task.wait(0.1)
 			end
 			if not terminal then
-				if not sawResults then
+				if not completedLifecycle then
 					finishOnce({
 						status = "FOOD_CHAIN_STUDIO_CASE_FAIL",
 						case = baseCase,
 						reason = "scenario-timeout",
 					})
-				elseif #Players:GetPlayers() ~= expectedPlayers then
-					finishOnce({
-						status = "FOOD_CHAIN_STUDIO_CASE_FAIL",
-						case = baseCase,
-						reason = "player-isolation",
-					})
 				else
+					local lifecycleSeconds = os.clock() - scenarioStartedAt
+					local firstActivePhase = phaseTrace[2]
+					local finalPhase = phaseTrace[#phaseTrace]
 					finishOnce({
 						status = "FOOD_CHAIN_STUDIO_CASE_OK",
 						case = baseCase,
 						expectedPlayers = expectedPlayers,
-						serverPlayers = readinessPlayers,
-						readyClients = readinessClients,
-						uniqueUserIds = readinessUserIds,
+						serverPlayers = #Players:GetPlayers(),
+						readyClients = readyCount,
+						uniqueUserIds = readyCount,
 						projectErrors = projectErrors,
-						warmupSeconds = 60,
-						lifecycleSeconds = 440,
+						readinessSeconds = scenarioStartedAt - startedAt,
+						warmupSeconds = firstActivePhase.startedAtSeconds,
+						lifecycleSeconds = lifecycleSeconds,
+						observedLifecycleSeconds = finalPhase.startedAtSeconds,
+						phaseTrace = phaseTrace,
 						scenarioStatus = "OK",
 						cleanupStatus = "OK",
 					})

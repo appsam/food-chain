@@ -47,6 +47,18 @@ if player:GetAttribute("FoodChainBootstrapReadyToken") ~= readinessToken then
 	if fixture == "extra-ready" and ordinal == 1 then
 		readyEvent:FireServer(player.UserId + 1)
 	end
+	if ordinal == 1 and fixture == "late-duplicate-ready" then
+		task.defer(function()
+			task.wait(1)
+			readyEvent:FireServer(player.UserId)
+		end)
+	end
+	if ordinal == 1 and fixture == "late-malformed-ready" then
+		task.defer(function()
+			task.wait(1)
+			readyEvent:FireServer("not-a-user-id")
+		end)
+	end
 end
 
 local terminal = readyEvent:GetAttribute("Terminal") == true

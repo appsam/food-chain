@@ -1,10 +1,11 @@
-[CmdletBinding()]
+[CmdletBinding(DefaultParameterSetName = "Studio")]
 param(
-    [Parameter(Mandatory)][ValidateNotNullOrEmpty()][string]$Place,
-    [Parameter(Mandatory)][ValidateNotNullOrEmpty()][string]$Commit,
-    [Parameter(Mandatory)][ValidateNotNullOrEmpty()][string]$Lane,
-    [int[]]$Players = @(6, 8),
-    [switch]$IncludeAdversarial
+    [Parameter(Mandatory, ParameterSetName = "Studio")][ValidateNotNullOrEmpty()][string]$Place,
+    [Parameter(Mandatory, ParameterSetName = "Studio")][ValidateNotNullOrEmpty()][string]$Commit,
+    [Parameter(Mandatory, ParameterSetName = "Studio")][ValidateNotNullOrEmpty()][string]$Lane,
+    [Parameter(ParameterSetName = "Studio")][int[]]$Players = @(6, 8),
+    [Parameter(ParameterSetName = "Studio")][switch]$IncludeAdversarial,
+    [Parameter(Mandatory, ParameterSetName = "ContractProbe")][ValidateNotNullOrEmpty()][string]$ContractProbePath
 )
 
 Set-StrictMode -Version Latest
@@ -243,6 +244,129 @@ function Get-TerminalLogLines {
     return @($lines | Select-Object -Unique)
 }
 
+function Get-ContractProperty {
+    param(
+        [Parameter(Mandatory)]$Value,
+        [Parameter(Mandatory)][string]$Name
+    )
+    $property = $Value.PSObject.Properties[$Name]
+    if ($null -eq $property) { return $null }
+    return $property.Value
+}
+
+function Test-BootstrapCaseContract {
+    param(
+        [Parameter(Mandatory)]$Case,
+        [Parameter(Mandatory)][int]$ExpectedPlayers
+    )
+    $result = Get-ContractProperty -Value $Case -Name "result"
+    if ($null -eq $result) { return [ordered]@{ passed = $false; reason = "missing-result" } }
+    if ((Get-ContractProperty $result "status") -cne "FOOD_CHAIN_BOOTSTRAP_OK") { return [ordered]@{ passed = $false; reason = "status" } }
+    foreach ($name in @("expectedPlayers", "serverPlayers", "readyClients", "uniqueUserIds")) {
+        if ([int](Get-ContractProperty $result $name) -ne $ExpectedPlayers) { return [ordered]@{ passed = $false; reason = "player-count" } }
+    }
+    if ([int](Get-ContractProperty $result "projectErrors") -ne 0) { return [ordered]@{ passed = $false; reason = "project-error" } }
+    if ([double](Get-ContractProperty $Case "readinessSeconds") -gt 60) { return [ordered]@{ passed = $false; reason = "readiness-timeout" } }
+    if ([double](Get-ContractProperty $Case "watchdogSeconds") -ne 75) { return [ordered]@{ passed = $false; reason = "watchdog-budget" } }
+    if ([int](Get-ContractProperty $Case "endTestCount") -ne 1) { return [ordered]@{ passed = $false; reason = "end-test-count" } }
+    if ([double](Get-ContractProperty $Case "cleanupSeconds") -gt 15 -or -not [bool](Get-ContractProperty $Case "editModeActive") -or [int](Get-ContractProperty $Case "childProcessCount") -ne 0) {
+        return [ordered]@{ passed = $false; reason = "cleanup" }
+    }
+    return [ordered]@{ passed = $true; reason = "ok" }
+}
+
+function Test-Task22CaseContract {
+    param(
+        [Parameter(Mandatory)]$Case,
+        [Parameter(Mandatory)][int]$ExpectedPlayers
+    )
+    $result = Get-ContractProperty -Value $Case -Name "result"
+    if ($null -eq $result) { return [ordered]@{ passed = $false; reason = "missing-result" } }
+    if ((Get-ContractProperty $result "status") -cne "FOOD_CHAIN_STUDIO_CASE_OK") { return [ordered]@{ passed = $false; reason = "status" } }
+    foreach ($name in @("expectedPlayers", "serverPlayers", "readyClients", "uniqueUserIds")) {
+        if ([int](Get-ContractProperty $result $name) -ne $ExpectedPlayers) { return [ordered]@{ passed = $false; reason = "player-count" } }
+    }
+    if ([int](Get-ContractProperty $result "projectErrors") -ne 0) { return [ordered]@{ passed = $false; reason = "project-error" } }
+    if ([double](Get-ContractProperty $result "readinessSeconds") -gt 60) { return [ordered]@{ passed = $false; reason = "readiness-timeout" } }
+    if ([double](Get-ContractProperty $Case "watchdogSeconds") -ne 600) { return [ordered]@{ passed = $false; reason = "watchdog-budget" } }
+    if ([double](Get-ContractProperty $Case "processSeconds") -gt 615) { return [ordered]@{ passed = $false; reason = "process-timeout" } }
+    if ([int](Get-ContractProperty $Case "endTestCount") -ne 1) { return [ordered]@{ passed = $false; reason = "end-test-count" } }
+    if ([double](Get-ContractProperty $Case "cleanupSeconds") -gt 15 -or -not [bool](Get-ContractProperty $Case "editModeActive") -or [int](Get-ContractProperty $Case "childProcessCount") -ne 0) {
+        return [ordered]@{ passed = $false; reason = "cleanup" }
+    }
+    if ((Get-ContractProperty $result "scenarioStatus") -cne "OK" -or (Get-ContractProperty $result "cleanupStatus") -cne "OK") {
+        return [ordered]@{ passed = $false; reason = "scenario-status" }
+    }
+    $lifecycleSeconds = [double](Get-ContractProperty $result "lifecycleSeconds")
+    $observedLifecycleSeconds = [double](Get-ContractProperty $result "observedLifecycleSeconds")
+    if ($lifecycleSeconds -lt 435 -or $lifecycleSeconds -gt 525 -or $observedLifecycleSeconds -lt 435 -or $observedLifecycleSeconds -gt 525 -or [Math]::Abs($lifecycleSeconds - $observedLifecycleSeconds) -gt 1) {
+        return [ordered]@{ passed = $false; reason = "scenario-duration" }
+    }
+    $trace = @(Get-ContractProperty $result "phaseTrace")
+    $expectedPhases = @("Intermission", "Phase1Opening", "Phase1Main", "Phase1Frenzy", "Transition", "Phase2", "Results", "WAITING_FOR_6")
+    $expectedDurations = @(20, 30, 150, 30, 10, 180, 20)
+    if ($trace.Count -ne $expectedPhases.Count) { return [ordered]@{ passed = $false; reason = "phase-sequence" } }
+    for ($index = 0; $index -lt $expectedPhases.Count; $index++) {
+        if ((Get-ContractProperty $trace[$index] "phase") -cne $expectedPhases[$index]) { return [ordered]@{ passed = $false; reason = "phase-sequence" } }
+        if ($index -gt 0 -and [double](Get-ContractProperty $trace[$index] "startedAtSeconds") -le [double](Get-ContractProperty $trace[$index - 1] "startedAtSeconds")) {
+            return [ordered]@{ passed = $false; reason = "phase-sequence" }
+        }
+        if ($index -lt $expectedDurations.Count -and [Math]::Abs([double](Get-ContractProperty $trace[$index] "durationSeconds") - $expectedDurations[$index]) -gt 5) {
+            return [ordered]@{ passed = $false; reason = "phase-duration" }
+        }
+    }
+    return [ordered]@{ passed = $true; reason = "ok" }
+}
+
+function Get-ReadinessViolation {
+    param(
+        [Parameter(Mandatory)][int]$ExpectedPlayers,
+        [Parameter(Mandatory)]$Events
+    )
+    $seen = [System.Collections.Generic.HashSet[long]]::new()
+    foreach ($event in @($Events)) {
+        $playerUserId = Get-ContractProperty $event "playerUserId"
+        $reportedUserId = Get-ContractProperty $event "reportedUserId"
+        if ($null -eq $playerUserId -or $null -eq $reportedUserId -or $reportedUserId -isnot [long] -and $reportedUserId -isnot [int]) { return "malformed-ready" }
+        if ([long]$reportedUserId -ne [long]$playerUserId) { return "malformed-ready" }
+        if ($seen.Contains([long]$playerUserId)) { return "duplicate-ready" }
+        if ($seen.Count -ge $ExpectedPlayers) { return "extra-ready" }
+        [void]$seen.Add([long]$playerUserId)
+    }
+    return $null
+}
+
+if ($PSCmdlet.ParameterSetName -ceq "ContractProbe") {
+    $probe = Get-Content -LiteralPath $ContractProbePath -Raw | ConvertFrom-Json -Depth 50
+    $cases = [System.Collections.Generic.List[object]]::new()
+    foreach ($probeCase in @($probe.bootstrapCases)) {
+        $evaluation = Test-BootstrapCaseContract -Case $probeCase -ExpectedPlayers ([int]$probeCase.expectedPlayers)
+        $passed = $evaluation.passed -eq [bool]$probeCase.expectedPass -and (($evaluation.passed) -or $evaluation.reason -ceq [string]$probeCase.expectedReason)
+        $cases.Add([ordered]@{ name = $probeCase.name; passed = $passed; observable = "bootstrap:$($evaluation.reason)" })
+    }
+    foreach ($probeCase in @($probe.task22Cases)) {
+        $evaluation = Test-Task22CaseContract -Case $probeCase -ExpectedPlayers ([int]$probeCase.expectedPlayers)
+        $passed = $evaluation.passed -eq [bool]$probeCase.expectedPass -and (($evaluation.passed) -or $evaluation.reason -ceq [string]$probeCase.expectedReason)
+        $cases.Add([ordered]@{ name = $probeCase.name; passed = $passed; observable = "task22:$($evaluation.reason)" })
+    }
+    $readinessScenarios = [System.Collections.Generic.List[object]]::new()
+    foreach ($scenario in @($probe.readinessScenarios)) {
+        $reason = Get-ReadinessViolation -ExpectedPlayers ([int]$scenario.expectedPlayers) -Events $scenario.events
+        $readinessScenarios.Add([ordered]@{ name = $scenario.name; passed = $reason -ceq $scenario.expectedReason; observable = "readiness:$reason" })
+    }
+    $failed = @(@($cases) + @($readinessScenarios) | Where-Object { -not $_.passed })
+    $contractResult = [ordered]@{
+        schemaVersion = 1
+        status = if ($failed.Count -eq 0) { "PASS" } else { "FAIL" }
+        studioCompletion = "NOT_CLAIMED"
+        cases = @($cases)
+        readinessScenarios = @($readinessScenarios)
+    }
+    $contractResult | ConvertTo-Json -Depth 30
+    if ($failed.Count -gt 0) { exit 1 }
+    exit 0
+}
+
 function Invoke-StudioCase {
     param(
         [Parameter(Mandatory)][string]$StudioId,
@@ -309,7 +433,8 @@ return HttpService:JSONEncode({
         endTestCount = @($terminalLines).Count
         terminalLogLines = $terminalLines
         readinessSeconds = [Math]::Round($watch.Elapsed.TotalSeconds, 3)
-        watchdogSeconds = 75
+        processSeconds = [Math]::Round($watch.Elapsed.TotalSeconds, 3)
+        watchdogSeconds = $CommandTimeout
         wallSeconds = [Math]::Round($watch.Elapsed.TotalSeconds, 3)
         cleanupSeconds = $cleanup.seconds
         cleanupStabilizedSeconds = $cleanup.stabilizedSeconds
@@ -478,7 +603,7 @@ foreach ($entry in $caseResults) {
     $n = [int]($entry.case -replace '^.*-', '')
     $properties = @($entry.result.PSObject.Properties.Name | Sort-Object)
     $expectedProperties = if ($fullRound) {
-        @("case", "cleanupStatus", "expectedPlayers", "lifecycleSeconds", "projectErrors", "readyClients", "scenarioStatus", "serverPlayers", "status", "uniqueUserIds", "warmupSeconds" | Sort-Object)
+        @("case", "cleanupStatus", "expectedPlayers", "lifecycleSeconds", "observedLifecycleSeconds", "phaseTrace", "projectErrors", "readinessSeconds", "readyClients", "scenarioStatus", "serverPlayers", "status", "uniqueUserIds", "warmupSeconds" | Sort-Object)
     } else {
         @("case", "expectedPlayers", "projectErrors", "readyClients", "serverPlayers", "status", "uniqueUserIds" | Sort-Object)
     }
@@ -490,9 +615,8 @@ foreach ($entry in $caseResults) {
         $entry.wallSeconds -le $(if ($fullRound) { 615 } else { 90 }) -and
         $entry.cleanupSeconds -le 15 -and $entry.editModeActive -and $entry.childProcessCount -eq 0
     if ($fullRound) {
-        $positivePass = $positivePass -and $entry.result.warmupSeconds -eq 60 -and
-            $entry.result.lifecycleSeconds -eq 440 -and $entry.result.scenarioStatus -ceq "OK" -and
-            $entry.result.cleanupStatus -ceq "OK"
+        $fullRoundContract = Test-Task22CaseContract -Case $entry -ExpectedPlayers $n
+        $positivePass = $positivePass -and $fullRoundContract.passed
     } else {
         $positivePass = $positivePass -and $entry.readinessSeconds -le 60
     }
