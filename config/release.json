@@ -1,0 +1,18 @@
+{
+  "schemaVersion": 1,
+  "lane": "task-23",
+  "publicationMode": "unpublished-local-candidate",
+  "placeId": null,
+  "placeVersion": null,
+  "commerceEnabled": false,
+  "external": {
+    "enabled": false,
+    "universeId": null,
+    "developerProductId": null,
+    "gamePassId": null
+  },
+  "cloud": {
+    "dataStore": "PendingExternal",
+    "marketplace": "PendingExternal"
+  }
+}

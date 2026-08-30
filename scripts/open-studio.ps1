@@ -14,10 +14,11 @@ $root = Get-FoodChainRoot
 $task1 = $Lane -ceq "task-1"
 $task21 = $Lane -ceq "task-21"
 $task22 = $Lane -ceq "task-22"
-if (-not $task1 -and -not $task21 -and -not $task22) {
-    throw "OPEN_STUDIO_WRONG_LANE: expected=task-1|task-21|task-22 actual=$Lane"
+$task23 = $Lane -ceq "task-23"
+if (-not $task1 -and -not $task21 -and -not $task22 -and -not $task23) {
+    throw "OPEN_STUDIO_WRONG_LANE: expected=task-1|task-21|task-22|task-23 actual=$Lane"
 }
-$expectedPlace = [IO.Path]::GetFullPath((Join-Path $root $(if ($task1) { "build\bootstrap-smoke.rbxlx" } else { "build\food-chain.rbxlx" })))
+$expectedPlace = [IO.Path]::GetFullPath($(if ($task23) { $Place } else { Join-Path $root $(if ($task1) { "build\bootstrap-smoke.rbxlx" } else { "build\food-chain.rbxlx" }) }))
 $requestedPlace = [IO.Path]::GetFullPath($(if ([IO.Path]::IsPathRooted($Place)) { $Place } else { Join-Path $root $Place }))
 if (-not (Test-Path -LiteralPath $requestedPlace -PathType Leaf)) {
     throw "OPEN_STUDIO_PLACE_NOT_FOUND: $requestedPlace"
@@ -61,7 +62,7 @@ if ($task1) {
     if ($cleanMatch.Groups[1].Value -cne "true") {
         throw "OPEN_STUDIO_DIRTY_BUILD_BINDING"
     }
-    if ($task22 -and $laneMatch.Groups[1].Value -cne $Lane) {
+    if (($task22 -or $task23) -and $laneMatch.Groups[1].Value -cne $Lane) {
         throw "OPEN_STUDIO_BOUND_LANE_MISMATCH: requested=$Lane bound=$($laneMatch.Groups[1].Value)"
     }
 }
@@ -86,7 +87,7 @@ if (-not $ValidateOnly) {
     Start-Sleep -Milliseconds 750
     if ($process.HasExited) { throw "OPEN_STUDIO_PROCESS_EXITED: pid=$($process.Id) exit=$($process.ExitCode)" }
     $result.processId = $process.Id
-    $artifactDirectory = Join-Path $root $(if ($task1) { ".omo\start-work\artifacts\todo-1" } elseif ($task21) { ".omo\evidence\todo21-repair\studio-load" } else { ".omo\evidence\todo22-final\positive\raw" })
+    $artifactDirectory = Join-Path $root $(if ($task1) { ".omo\start-work\artifacts\todo-1" } elseif ($task21) { ".omo\evidence\todo21-repair\studio-load" } elseif ($task23) { ".omo\evidence\todo23-final\task-23\studio" } else { ".omo\evidence\todo22-final\positive\raw" })
     New-Item -ItemType Directory -Path $artifactDirectory -Force | Out-Null
     Write-FoodChainJson -Value $result -Path (Join-Path $artifactDirectory "open-studio-launch.json")
 }

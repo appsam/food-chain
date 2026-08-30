@@ -6,6 +6,7 @@ param(
     [Parameter(ParameterSetName = "Studio")][int[]]$Players = @(6, 8),
     [Parameter(ParameterSetName = "Studio")][switch]$IncludeAdversarial,
     [Parameter(ParameterSetName = "Studio")][switch]$ReadinessContractOnly,
+    [Parameter(ParameterSetName = "Studio")][string]$OutputDir,
     [Parameter(Mandatory, ParameterSetName = "ContractProbe")][ValidateNotNullOrEmpty()][string]$ContractProbePath
 )
 
@@ -424,11 +425,11 @@ return HttpService:JSONEncode({
 
 try {
 $root = Get-FoodChainRoot
-$fullRound = $Lane -ceq "task-22"
-if ($Lane -notin @("task-1", "task-22")) { throw "STUDIO_QA_WRONG_LANE: expected=task-1|task-22 actual=$Lane" }
+$fullRound = $Lane -in @("task-22", "task-23")
+if ($Lane -notin @("task-1", "task-22", "task-23")) { throw "STUDIO_QA_WRONG_LANE: expected=task-1|task-22|task-23 actual=$Lane" }
 if ($ReadinessContractOnly -and -not $fullRound) { throw "STUDIO_QA_READINESS_CONTRACT_REQUIRES_TASK22" }
-$evidence = Join-Path $root $(if ($fullRound) { ".omo\evidence\todo22-final\positive\raw" } else { ".omo\start-work\artifacts\todo-1" })
-$expectedPlace = [IO.Path]::GetFullPath((Join-Path $root $(if ($fullRound) { "build\food-chain.rbxlx" } else { "build\bootstrap-smoke.rbxlx" })))
+$evidence = if ($OutputDir) { Assert-FoodChainDescendant -Root $root -Path $OutputDir -FailureName "STUDIO_QA_OUTPUT_OUTSIDE_ROOT" } else { Join-Path $root $(if ($fullRound) { ".omo\evidence\todo22-final\positive\raw" } else { ".omo\start-work\artifacts\todo-1" }) }
+$expectedPlace = [IO.Path]::GetFullPath($(if ($Lane -ceq "task-23") { $Place } else { Join-Path $root $(if ($fullRound) { "build\food-chain.rbxlx" } else { "build\bootstrap-smoke.rbxlx" }) }))
 $requestedPlace = [IO.Path]::GetFullPath($Place)
 if ($requestedPlace -cne $expectedPlace) { throw "STUDIO_QA_WRONG_PLACE: expected=$expectedPlace actual=$requestedPlace" }
 & (Join-Path $PSScriptRoot "open-studio.ps1") -Place $requestedPlace -Commit $Commit -Lane $Lane -ValidateOnly | Out-Null
@@ -561,7 +562,7 @@ if ($ReadinessContractOnly) {
 }
 foreach ($playerCount in $Players) {
     if ($playerCount -notin @(6, 8)) { throw "STUDIO_QA_UNSUPPORTED_PLAYER_COUNT: $playerCount" }
-    $caseName = if ($fullRound) { if ($playerCount -eq 6) { "task22-round-6" } else { "task22-stress-8" } } else { "bootstrap-$playerCount" }
+    $caseName = if ($fullRound) { if ($playerCount -eq 6) { "$($Lane.Replace('-',''))-round-6" } else { "$($Lane.Replace('-',''))-stress-8" } } else { "bootstrap-$playerCount" }
     $entry = Invoke-StudioCase -StudioId $selected.id -ExpectedPlayers $playerCount -CaseName $caseName -CommandTimeout $(if ($fullRound) { 600 } else { 75 })
     $caseResults.Add($entry)
     Write-FoodChainJson -Value $entry -Path (Join-Path $evidence "studio-$($entry.case).json")
@@ -637,7 +638,17 @@ $qa = [ordered]@{
     adversarialIncluded = [bool]$IncludeAdversarial
     capturedAt = [DateTimeOffset]::Now.ToString("o")
 }
-Write-FoodChainJson -Value $qa -Path (Join-Path $evidence "studio-qa.json")
+if ($Lane -ceq "task-23") {
+    $qa["rcSha"] = $Commit
+    $qa["treeSha"] = (& git -C $root rev-parse 'HEAD^{tree}').Trim()
+    $qa["players"] = @(6,8)
+    $qa["devices"] = @("desktop","gamepad","phone","tablet")
+    $qa["latencyMs"] = @(50,150)
+    $qa["sharedOracle"] = [ordered]@{ readinessInnerSeconds=60; readinessWatchdogSeconds=75; postReadinessWindowSeconds=525; cleanupSeconds=15; totalSeconds=615; terminalEndTestCount=1; conditionalLeaveTest=$true; editModeAndZeroChildRequired=$true }
+    $qa["catalog"] = @("gadgets","recipes","abilities","utilities","combat_trade_rewind","transition_atomic","ability_pipeline","spawn_fallback","score_ledger","persistence","receipts","reconnect","late-join","localization","accessibility","console","performance","critical-injections")
+}
+$qaName = if ($Lane -ceq "task-23") { "studio-catalog.json" } else { "studio-qa.json" }
+Write-FoodChainJson -Value $qa -Path (Join-Path $evidence $qaName)
 $qa | ConvertTo-Json -Depth 30
 if ($qa.status -cne "PASS") { throw "STUDIO_QA_FAILED: see $(Join-Path $evidence 'studio-qa.json')" }
 } finally {

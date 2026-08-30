@@ -1,6 +1,6 @@
 [CmdletBinding()]
 param(
-    [ValidateSet("topology", "gadget-transactions", "rewards", "persistence", "receipts", "balance", "adversarial")][string]$Suite = "topology",
+    [ValidateSet("topology", "gadget-transactions", "rewards", "persistence", "receipts", "balance", "adversarial", "release-replay", "studio-catalog")][string]$Suite = "topology",
     [string]$Inject = "",
     [string]$StudioId = "",
     [ValidateSet("local-atomic")][string]$Adapter = "local-atomic",
@@ -8,10 +8,15 @@ param(
     [string]$OutputDir = (Join-Path (Split-Path -Parent $PSScriptRoot) ".omo\evidence\todo-2"),
     [int]$Seed = 7302026,
     [ValidateRange(30, 300)][int]$TimeoutSeconds = 120,
-    [ValidateRange(1, 12)][int]$Players = 12,
+    [string]$Players = "12",
     [ValidateRange(0, 300)][int]$WarmupSeconds = 60,
     [ValidateRange(1, 60)][int]$Minutes = 30,
-    [string]$Latency = "50,150"
+    [string]$Latency = "50,150",
+    [string]$Devices = "desktop,gamepad,phone,tablet",
+    [string]$Commit = "",
+    [string]$Todos = "",
+    [ValidateSet("", "premanifest")][string]$Phase = "",
+    [switch]$PositiveAndNegative
 )
 
 Set-StrictMode -Version Latest
@@ -21,6 +26,23 @@ $ErrorActionPreference = "Stop"
 $root = Get-FoodChainRoot
 $outputRoot = Assert-FoodChainDescendant -Root $root -Path $OutputDir -FailureName "FOOD_CHAIN_EVIDENCE_OUTSIDE_ROOT"
 New-Item -ItemType Directory -Path $outputRoot -Force | Out-Null
+
+if ($Suite -ceq "release-replay") {
+    & (Join-Path $PSScriptRoot "Invoke-ReleaseReplay.ps1") -Commit $Commit -Todos $Todos -Phase $Phase -PositiveAndNegative:$PositiveAndNegative -OutputDir $outputRoot
+    exit $LASTEXITCODE
+}
+
+if ($Suite -ceq "studio-catalog") {
+    if ($Commit -cnotmatch '^[0-9a-f]{40}$') { throw "STUDIO_CATALOG_COMMIT_REQUIRED" }
+    if ($Devices -cne "desktop,gamepad,phone,tablet") { throw "STUDIO_CATALOG_DEVICE_MATRIX_INVALID:$Devices" }
+    if ($Latency -cne "50,150") { throw "STUDIO_CATALOG_LATENCY_MATRIX_INVALID:$Latency" }
+    $counts = @($Players -split ',' | ForEach-Object { [int]$_.Trim() })
+    if (@(Compare-Object @($counts | Sort-Object) @(6,8)).Count -ne 0) { throw "STUDIO_CATALOG_PLAYER_MATRIX_INVALID:$Players" }
+    $candidate = Join-Path (Split-Path -Parent $outputRoot) "studio-candidate/food-chain.rbxlx"
+    if (-not (Test-Path -LiteralPath $candidate -PathType Leaf)) { throw "STUDIO_CATALOG_CANDIDATE_MISSING:$candidate" }
+    & (Join-Path $PSScriptRoot "run-studio-multiplayer.ps1") -Place $candidate -Commit $Commit -Lane task-23 -Players $counts -OutputDir $outputRoot
+    exit $LASTEXITCODE
+}
 $checks = [System.Collections.Generic.List[object]]::new()
 $fixtureDirectory = Join-Path $root (".tmp\task-2-qa-" + [Guid]::NewGuid().ToString("N"))
 

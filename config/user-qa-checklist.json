@@ -1,0 +1,18 @@
+{
+  "schemaVersion": 1,
+  "title": "Food Chain unpublished release candidate user QA",
+  "allowedStatus": ["PendingExternal"],
+  "items": [
+    {"id":"real-device-desktop","category":"real-device","status":"PendingExternal"},
+    {"id":"real-device-gamepad","category":"real-device","status":"PendingExternal"},
+    {"id":"real-device-phone","category":"real-device","status":"PendingExternal"},
+    {"id":"real-device-tablet","category":"real-device","status":"PendingExternal"},
+    {"id":"authenticated-purchase","category":"authenticated-commerce","status":"PendingExternal"},
+    {"id":"twelve-player-closed-beta","category":"multiplayer","status":"PendingExternal"},
+    {"id":"feel-and-balance","category":"subjective","status":"PendingExternal"},
+    {"id":"cloud-datastore","category":"cloud-integration","status":"PendingExternal"},
+    {"id":"cloud-marketplace","category":"cloud-integration","status":"PendingExternal"},
+    {"id":"test-place-publication","category":"publication","status":"PendingExternal"},
+    {"id":"production-publication","category":"publication","status":"PendingExternal"}
+  ]
+}
