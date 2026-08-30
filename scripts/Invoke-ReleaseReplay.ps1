@@ -131,7 +131,7 @@ $cancelled = $validEnvelope | ConvertTo-Json -Depth 20 | ConvertFrom-Json -Depth
 Add-NegativeFixture "cancel-resume" "RELEASE_EVIDENCE_TERMINAL_REQUIRED" "Assert-ReleaseEvidenceEnvelope terminal=false" { Assert-ReleaseEvidenceEnvelope $cancelled }
 $hung = $validCatalog | ConvertTo-Json -Depth 40 | ConvertFrom-Json -Depth 40; $hung.cases[0].processSeconds = 615.1
 Add-NegativeFixture "hung-studio-budget" "RELEASE_STUDIO_PROCESS_BUDGET_EXCEEDED" "Assert-StudioCatalogEvidence processSeconds=615.1" { Assert-StudioCatalogEvidence $hung $Commit $tree $firstBuildHash }
-$flaky = $validEnvelope | ConvertTo-Json -Depth 20 | ConvertFrom-Json -Depth 20; $flaky.attempts = @([ordered]@{status="FAIL"},[ordered]@{status="PASS"})
+$flaky = $validEnvelope | ConvertTo-Json -Depth 20 | ConvertFrom-Json -Depth 20; $flaky.attempts = @([pscustomobject]@{status="FAIL"},[pscustomobject]@{status="PASS"})
 Add-NegativeFixture "flaky-retry" "RELEASE_EVIDENCE_FAILED_ATTEMPT_RETAINED" "Assert-ReleaseEvidenceEnvelope failed then pass" { Assert-ReleaseEvidenceEnvelope $flaky }
 $summaryOnly = $validCatalog | ConvertTo-Json -Depth 40 | ConvertFrom-Json -Depth 40; $summaryOnly.PSObject.Properties.Remove("rawCatalog")
 Add-NegativeFixture "misleading-summary-only" "RELEASE_STUDIO_CATALOG_RAW_MISSING" "Assert-StudioCatalogEvidence without raw catalog" { Assert-StudioCatalogEvidence $summaryOnly $Commit $tree $firstBuildHash }
