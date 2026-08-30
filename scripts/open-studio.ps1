@@ -65,6 +65,14 @@ if ($task1) {
     if (($task22 -or $task23) -and $laneMatch.Groups[1].Value -cne $Lane) {
         throw "OPEN_STUDIO_BOUND_LANE_MISMATCH: requested=$Lane bound=$($laneMatch.Groups[1].Value)"
     }
+    if ($task23) {
+        . (Join-Path $PSScriptRoot "Release.Common.ps1")
+        try {
+            Assert-StudioCandidateIdentity -CandidatePath $expectedPlace -Commit $Commit -TreeSha $actualTree | Out-Null
+        } catch {
+            throw "OPEN_STUDIO_CANDIDATE_IDENTITY_INVALID:$($_.Exception.Message)"
+        }
+    }
 }
 
 $localLaunch = Get-FoodChainLocalPlaceLaunch -Place $expectedPlace

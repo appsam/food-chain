@@ -83,6 +83,115 @@ function Assert-ReadOnlyFile {
     if (($mode -band $writes) -ne 0) { throw "RELEASE_CANDIDATE_WRITABLE:$Path" }
 }
 
+function Assert-ReadOnlyDirectory {
+    param([Parameter(Mandatory)][string]$Path)
+    if (-not (Test-Path -LiteralPath $Path -PathType Container)) { throw "RELEASE_CANDIDATE_DIRECTORY_MISSING:$Path" }
+    if ($IsWindows) { return }
+    $mode = [IO.File]::GetUnixFileMode($Path)
+    $writes = [IO.UnixFileMode]::UserWrite -bor [IO.UnixFileMode]::GroupWrite -bor [IO.UnixFileMode]::OtherWrite
+    if (($mode -band $writes) -ne 0) { throw "RELEASE_CANDIDATE_DIRECTORY_WRITABLE:$Path" }
+}
+
+function Assert-StudioCandidateIdentity {
+    param(
+        [Parameter(Mandatory)][string]$CandidatePath,
+        [Parameter(Mandatory)][string]$Commit,
+        [Parameter(Mandatory)][string]$TreeSha
+    )
+    $candidate = [IO.Path]::GetFullPath($CandidatePath)
+    if (-not (Test-Path -LiteralPath $candidate -PathType Leaf)) { throw "RELEASE_STUDIO_CANDIDATE_MISSING:$candidate" }
+    $identityPath = Join-Path (Split-Path -Parent $candidate) "identity.json"
+    $identity = Get-ReleaseJson $identityPath
+    if ([int](Get-ReleaseProperty $identity "schemaVersion") -ne 1) { throw "RELEASE_STUDIO_CANDIDATE_SCHEMA_INVALID" }
+    if ((Get-ReleaseProperty $identity "rcSha") -cne $Commit) { throw "RELEASE_STUDIO_CANDIDATE_STALE_RCSHA" }
+    if ((Get-ReleaseProperty $identity "treeSha") -cne $TreeSha) { throw "RELEASE_STUDIO_CANDIDATE_STALE_TREE" }
+    if ((Get-ReleaseProperty $identity "lane") -cne "task-23") { throw "RELEASE_STUDIO_CANDIDATE_WRONG_LANE" }
+    $actualHash = Get-FoodChainSha256 $candidate
+    if ((Get-ReleaseProperty $identity "placeSha256") -cne $actualHash) { throw "RELEASE_STUDIO_CANDIDATE_HASH_MISMATCH" }
+    if ([long](Get-ReleaseProperty $identity "placeBytes") -ne (Get-Item -LiteralPath $candidate).Length) { throw "RELEASE_STUDIO_CANDIDATE_SIZE_MISMATCH" }
+    if ([bool](Get-ReleaseProperty $identity "manifestPresent") -or [bool](Get-ReleaseProperty $identity "isFrozenCandidate")) { throw "RELEASE_STUDIO_CANDIDATE_ORDER_INVALID" }
+    if (Test-Path -LiteralPath (Join-Path (Split-Path -Parent $candidate) "release-manifest.json")) { throw "RELEASE_STUDIO_CANDIDATE_MANIFEST_FORBIDDEN" }
+    Assert-ReadOnlyFile $candidate
+    return $identity
+}
+
+function Assert-ReleaseEvidenceEnvelope {
+    param([Parameter(Mandatory)]$Report)
+    if ((Get-ReleaseProperty $Report "status") -cne "PASS") { throw "RELEASE_EVIDENCE_TERMINAL_PASS_REQUIRED" }
+    if (-not [bool](Get-ReleaseProperty $Report "terminal")) { throw "RELEASE_EVIDENCE_TERMINAL_REQUIRED" }
+    if ([bool](Get-ReleaseProperty $Report "interrupted")) { throw "RELEASE_EVIDENCE_INTERRUPTED" }
+    if (-not [bool](Get-ReleaseProperty $Report "cleanupClosed")) { throw "RELEASE_EVIDENCE_CLEANUP_OPEN" }
+    $attempts = @(Get-ReleaseProperty $Report "attempts")
+    if (@($attempts | Where-Object { (Get-ReleaseProperty $_ "status") -cne "PASS" }).Count -gt 0) { throw "RELEASE_EVIDENCE_FAILED_ATTEMPT_RETAINED" }
+}
+
+function Assert-ReleaseRollbackReport {
+    param([Parameter(Mandatory)]$Report)
+    if ((Get-ReleaseProperty $Report "status") -cne "PASS" -or -not [bool](Get-ReleaseProperty $Report "dryRun")) { throw "RELEASE_ROLLBACK_DRY_RUN_REQUIRED" }
+    if ([bool](Get-ReleaseProperty $Report "mutationPerformed") -or [bool](Get-ReleaseProperty $Report "publishAttempted")) { throw "RELEASE_ROLLBACK_MUTATION_FORBIDDEN" }
+}
+
+function Assert-ReleaseManifestAcyclic {
+    param([Parameter(Mandatory)]$Manifest)
+    if (@($Manifest.PSObject.Properties.Name) -contains "manifestSha256") { throw "RELEASE_MANIFEST_SELF_HASH_CYCLE" }
+    $exclusions = @(Get-ReleaseProperty (Get-ReleaseProperty $Manifest "hashDomain") "exclusions")
+    if ($exclusions -notcontains "release-manifest.json" -or $exclusions -notcontains "verifier-attestation") { throw "RELEASE_MANIFEST_HASH_DOMAIN_CYCLE" }
+}
+
+function Assert-ReleaseNegativeReplay {
+    param([Parameter(Mandatory)]$Report, [Parameter(Mandatory)][string]$Commit)
+    if ((Get-ReleaseProperty $Report "status") -cne "PASS" -or (Get-ReleaseProperty $Report "rcSha") -cne $Commit) { throw "RELEASE_NEGATIVE_REPLAY_IDENTITY_INVALID" }
+    $entries = @(Get-ReleaseProperty $Report "entries")
+    if ([int](Get-ReleaseProperty $Report "negativeCount") -ne 23 -or $entries.Count -ne 23) { throw "RELEASE_NEGATIVE_REPLAY_COUNT_INVALID" }
+    $fixtures = @($entries | ForEach-Object { [string](Get-ReleaseProperty $_ "fixture") })
+    if (@($fixtures | Select-Object -Unique).Count -ne 23) { throw "RELEASE_NEGATIVE_REPLAY_DUPLICATE_FIXTURE" }
+    foreach ($entry in $entries) {
+        if ((Get-ReleaseProperty $entry "status") -cne "EXPECTED_FAILURE" -or -not [bool](Get-ReleaseProperty $entry "rejected")) { throw "RELEASE_NEGATIVE_REPLAY_ENTRY_NOT_REJECTED" }
+        $expected = [string](Get-ReleaseProperty $entry "expectedFailure")
+        $captured = [string](Get-ReleaseProperty $entry "capturedFailure")
+        $invocation = [string](Get-ReleaseProperty $entry "invocation")
+        if ([string]::IsNullOrWhiteSpace($expected) -or [string]::IsNullOrWhiteSpace($invocation) -or -not $captured.Contains($expected)) { throw "RELEASE_NEGATIVE_REPLAY_INVOCATION_MISSING:$([string]$entry.fixture)" }
+    }
+}
+
+function Assert-StudioCatalogEvidence {
+    param(
+        [Parameter(Mandatory)]$Report,
+        [Parameter(Mandatory)][string]$Commit,
+        [Parameter(Mandatory)][string]$TreeSha,
+        [Parameter(Mandatory)][string]$PlaceSha256
+    )
+    if ((Get-ReleaseProperty $Report "status") -cne "PASS" -or (Get-ReleaseProperty $Report "rcSha") -cne $Commit -or (Get-ReleaseProperty $Report "treeSha") -cne $TreeSha -or (Get-ReleaseProperty $Report "placeSha256") -cne $PlaceSha256) { throw "RELEASE_STUDIO_CATALOG_IDENTITY_INVALID" }
+    $cases = @(Get-ReleaseProperty $Report "cases")
+    $counts = @($cases | ForEach-Object { [int](Get-ReleaseProperty $_ "expectedPlayers") } | Sort-Object)
+    if (@(Compare-Object $counts @(6,8)).Count -ne 0) { throw "RELEASE_STUDIO_CATALOG_TASK22_CASE_MISSING" }
+    foreach ($case in $cases) {
+        if ([double](Get-ReleaseProperty $case "processSeconds") -gt 615) { throw "RELEASE_STUDIO_PROCESS_BUDGET_EXCEEDED" }
+        if ([int](Get-ReleaseProperty (Get-ReleaseProperty $case "result") "projectErrors") -ne 0) { throw "RELEASE_STUDIO_PROJECT_ERROR" }
+    }
+    if (@($Report.PSObject.Properties.Name) -notcontains "rawCatalog") { throw "RELEASE_STUDIO_CATALOG_RAW_MISSING" }
+    $raw = Get-ReleaseProperty $Report "rawCatalog"
+    if ($null -eq $raw -or (Get-ReleaseProperty $raw "status") -cne "FOOD_CHAIN_TESTS_OK") { throw "RELEASE_STUDIO_CATALOG_RAW_MISSING" }
+    if ([int](Get-ReleaseProperty $raw "failed") -ne 0 -or [int](Get-ReleaseProperty $raw "testCount") -le 0) { throw "RELEASE_STUDIO_CATALOG_RAW_FAILED" }
+    $rawResults = @(Get-ReleaseProperty $raw "results")
+    $required = @("gadgets","recipes","abilities","utilities","combat_trade_rewind","transition_atomic","ability_pipeline","spawn_fallback","score_ledger","persistence","receipts","reconnect","late-join","localization","accessibility","console","performance","critical-injections")
+    $entries = @(Get-ReleaseProperty $Report "catalogEntries")
+    if ($entries.Count -ne $required.Count) { throw "RELEASE_STUDIO_CATALOG_ENTRY_COUNT_INVALID" }
+    foreach ($name in $required) {
+        $match = @($entries | Where-Object { (Get-ReleaseProperty $_ "name") -ceq $name })
+        if ($match.Count -ne 1 -or (Get-ReleaseProperty $match[0] "status") -cne "PASS") { throw "RELEASE_STUDIO_CATALOG_CATEGORY_MISSING:$name" }
+        $indexes = @(Get-ReleaseProperty $match[0] "rawResultIndexes")
+        if ($name -eq "console") {
+            if ($indexes.Count -ne 0) { throw "RELEASE_STUDIO_CATALOG_SOURCE_INVALID:$name" }
+            continue
+        }
+        if ($indexes.Count -eq 0) { throw "RELEASE_STUDIO_CATALOG_SOURCE_INVALID:$name" }
+        foreach ($index in $indexes) {
+            if ([int]$index -lt 0 -or [int]$index -ge $rawResults.Count -or (Get-ReleaseProperty $rawResults[[int]$index] "status") -cne "PASS") { throw "RELEASE_STUDIO_CATALOG_SOURCE_FAILED:$name" }
+        }
+    }
+}
+
 function Set-ReleaseReadOnly {
     param([Parameter(Mandatory)][string]$Path, [switch]$Directory)
     if ($IsWindows) {

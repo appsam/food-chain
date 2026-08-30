@@ -34,6 +34,7 @@ if
 		and string.sub(rawArgs, 1, 7) ~= "todo18:"
 		and string.sub(rawArgs, 1, 7) ~= "todo19:"
 		and string.sub(rawArgs, 1, 7) ~= "todo21:"
+		and string.sub(rawArgs, 1, 7) ~= "todo23:"
 	)
 then
 	return
@@ -49,8 +50,20 @@ local nonStudioSpawnMatrix = requestedSuite == "spawn" and requestedTest == "non
 local nonStudioCraftingMatrix = requestedSuite == "crafting" and requestedTest == "nonstudio"
 local nonStudioCombatMatrix = requestedSuite == "combat" and requestedTest == "nonstudio"
 local nonStudioMatchMatrix = requestedSuite == "match" and requestedTest == "nonstudio"
+local releaseCatalogMatrix = requestedSuite == "all" and requestedTest == "catalog"
 
 local function selectedByNonStudioMatrix(testName: string): boolean
+	if releaseCatalogMatrix then
+		return testName ~= "studio-shortened-happy-round-traverses-normal-edges-once"
+			and testName ~= "studio-forged-intents-and-transition-drop-recover"
+			and testName ~= "studio-six-client-supply-happy"
+			and testName ~= "studio-six-client-exhausted-socket-failure"
+			and testName ~= "studio-four-client-production-crafting-boundary"
+			and testName ~= "studio-four-client-production-crafting-failure-surfaces"
+			and testName ~= "studio-two-client-production-combat-happy"
+			and testName ~= "studio-two-client-production-combat-failure"
+			and testName ~= "studio_six_client_match_surface"
+	end
 	if nonStudioRoundMatrix then
 		return testName ~= "studio-shortened-happy-round-traverses-normal-edges-once"
 			and testName ~= "studio-forged-intents-and-transition-drop-recover"
@@ -93,6 +106,7 @@ if
 	or string.sub(rawArgs, 1, 7) == "todo18:"
 	or string.sub(rawArgs, 1, 7) == "todo19:"
 	or string.sub(rawArgs, 1, 7) == "todo21:"
+	or string.sub(rawArgs, 1, 7) == "todo23:"
 then
 	local expectedCommit = parts[6]
 	local expectedTree = parts[7]

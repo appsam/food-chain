@@ -1,6 +1,6 @@
 [CmdletBinding()]
 param(
-    [Parameter(Mandatory)][ValidateSet("ValidateConfig", "PublishPreflight", "RollbackDryRun", "GenerateManifest", "Freeze")][string]$Action,
+    [Parameter(Mandatory)][ValidateSet("ValidateConfig", "PublishPreflight", "RollbackDryRun", "CreateStudioCandidate", "GenerateManifest", "Freeze")][string]$Action,
     [Parameter(Mandatory)][string]$Commit,
     [string]$BuildPath,
     [string]$PremanifestPath,
@@ -34,6 +34,25 @@ if ($Action -ceq "ValidateConfig") {
     $result = [ordered]@{ schemaVersion=1; status="PASS"; rcSha=$Commit; lane="task-23"; commerceEnabled=$false; placeId=$null; placeVersion=$null; cloud=$config.cloud; checklistStatus="PendingExternal"; capturedAt=[DateTimeOffset]::Now.ToString("o") }
 } elseif ($Action -ceq "RollbackDryRun") {
     $result = [ordered]@{ schemaVersion=1; status="PASS"; rcSha=$Commit; lane="task-23"; dryRun=$true; mutationPerformed=$false; publishAttempted=$false; rollbackTarget="owner-selected-prior-version"; guard="explicit-owner-approval-required"; capturedAt=[DateTimeOffset]::Now.ToString("o") }
+} elseif ($Action -ceq "CreateStudioCandidate") {
+    foreach ($pair in @(@("BuildPath",$BuildPath), @("CandidatePath",$CandidatePath))) {
+        if ([string]::IsNullOrWhiteSpace([string]$pair[1])) { throw "RELEASE_ARGUMENT_REQUIRED:$($pair[0])" }
+    }
+    $build = Assert-FoodChainDescendant -Root $root -Path $BuildPath -FailureName "RELEASE_BUILD_OUTSIDE_ROOT"
+    $candidate = Assert-FoodChainDescendant -Root $root -Path $CandidatePath -FailureName "RELEASE_CANDIDATE_OUTSIDE_ROOT"
+    if (-not (Test-Path -LiteralPath $build -PathType Leaf)) { throw "RELEASE_INPUT_MISSING:$build" }
+    if (Test-Path -LiteralPath $candidate) { throw "RELEASE_STUDIO_CANDIDATE_ALREADY_EXISTS" }
+    if (Test-Path -LiteralPath (Join-Path $root "build/release-manifest.json")) { throw "RELEASE_STUDIO_CANDIDATE_POSTMANIFEST_FORBIDDEN" }
+    $tree = (& git -C $root rev-parse 'HEAD^{tree}').Trim()
+    New-Item -ItemType Directory -Path $candidate | Out-Null
+    $candidateBuild = Join-Path $candidate "food-chain.rbxlx"
+    Copy-Item -LiteralPath $build -Destination $candidateBuild
+    $identityPath = Join-Path $candidate "identity.json"
+    $identity = [ordered]@{ schemaVersion=1; status="PASS"; rcSha=$Commit; treeSha=$tree; lane="task-23"; placeSha256=Get-FoodChainSha256 $candidateBuild; placeBytes=(Get-Item -LiteralPath $candidateBuild).Length; manifestPresent=$false; isFrozenCandidate=$false; candidate=$candidateBuild; capturedAt=[DateTimeOffset]::Now.ToString("o") }
+    Write-FoodChainJson $identity $identityPath 30
+    Set-ReleaseReadOnly $candidateBuild
+    Assert-StudioCandidateIdentity -CandidatePath $candidateBuild -Commit $Commit -TreeSha $tree | Out-Null
+    $result = $identity
 } elseif ($Action -ceq "GenerateManifest") {
     foreach ($pair in @(@("BuildPath",$BuildPath), @("PremanifestPath",$PremanifestPath), @("StudioPath",$StudioPath), @("ManifestPath",$ManifestPath))) {
         if ([string]::IsNullOrWhiteSpace([string]$pair[1])) { throw "RELEASE_ARGUMENT_REQUIRED:$($pair[0])" }
@@ -49,6 +68,8 @@ if ($Action -ceq "ValidateConfig") {
     if ((Get-ReleaseProperty $pre "status") -cne "PASS" -or (Get-ReleaseProperty $pre "rcSha") -cne $Commit) { throw "RELEASE_PREMANIFEST_INVALID" }
     if ((Get-ReleaseProperty $studioReport "status") -cne "PASS" -or (Get-ReleaseProperty $studioReport "rcSha") -cne $Commit) { throw "RELEASE_STUDIO_EVIDENCE_INVALID" }
     $tree = (& git -C $root rev-parse 'HEAD^{tree}').Trim()
+    Assert-ReleaseNegativeReplay -Report (Get-ReleaseJson (Join-Path (Split-Path -Parent $premanifest) "premanifest-negative.json")) -Commit $Commit
+    Assert-StudioCatalogEvidence -Report $studioReport -Commit $Commit -TreeSha $tree -PlaceSha256 (Get-FoodChainSha256 $build)
     $domain = [ordered]@{
         schemaVersion = 1
         exclusions = @("release-manifest.json", "verifier-attestation", "F1", "F2", "F3", "F4")
@@ -65,6 +86,7 @@ if ($Action -ceq "ValidateConfig") {
         humanChecklistStatus = "PendingExternal"
     }
     $manifestObject = [ordered]@{ schemaVersion=1; status="UNPUBLISHED_RELEASE_CANDIDATE"; rcSha=$Commit; treeSha=$tree; lane="task-23"; placeId=$null; placeVersion=$null; commerceEnabled=$false; external=$config.external; cloud=$config.cloud; humanChecklistStatus="PendingExternal"; hashDomain=$domain; generatedAt=[DateTimeOffset]::Now.ToString("o") }
+    Assert-ReleaseManifestAcyclic $manifestObject
     Write-FoodChainJson -Value $manifestObject -Path $manifest -Depth 100
     $result = [ordered]@{ schemaVersion=1; status="PASS"; rcSha=$Commit; treeSha=$tree; lane="task-23"; manifest=$manifest; manifestSha256=Get-FoodChainSha256 $manifest; hashDomainExclusions=$domain.exclusions; capturedAt=[DateTimeOffset]::Now.ToString("o") }
 } elseif ($Action -ceq "Freeze") {

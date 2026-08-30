@@ -38,16 +38,32 @@ Expect-Failure "duplicate-checklist-refused" { Assert-ReleaseChecklist $duplicat
 Expect-Failure "publish-refused" { & (Join-Path $root "scripts/release.ps1") -Action PublishPreflight -Commit $commit | Out-Null } "RELEASE_PUBLICATION_REFUSED"
 Expect-Failure "freeze-before-manifest-refused" { & (Join-Path $root "scripts/release.ps1") -Action Freeze -Commit $commit -BuildPath (Join-Path $root "build/food-chain.rbxlx") -ManifestPath (Join-Path $root "build/release-manifest.json") -CandidatePath (Join-Path $root ".tmp/forbidden-frozen") | Out-Null } "RELEASE_PREMANIFEST_FREEZE_REFUSED"
 
-$qaSource = Get-Content -LiteralPath (Join-Path $root "scripts/qa.ps1") -Raw
-$verifySource = Get-Content -LiteralPath (Join-Path $root "scripts/verify-release.ps1") -Raw
-$replaySource = Get-Content -LiteralPath (Join-Path $root "scripts/Invoke-ReleaseReplay.ps1") -Raw
-$serverHarness = Get-Content -LiteralPath (Join-Path $root "tests/bootstrap/StudioMultiplayerHarness.server.luau") -Raw
-$clientHarness = Get-Content -LiteralPath (Join-Path $root "tests/bootstrap/BootstrapClientReady.client.luau") -Raw
-Add-Check "release-replay-cli-contract" ($qaSource.Contains('"release-replay"') -and $qaSource.Contains('"studio-catalog"')) "both suites routed"
-Add-Check "read-only-verifier-contract" ($verifySource.Contains('RELEASE_VERIFY_OUTPUT_INSIDE_CANDIDATE') -and $verifySource.Contains('RELEASE_VERIFY_SELF_HASH_CYCLE') -and $verifySource.Contains('RELEASE_VERIFY_MUTATION_DETECTED')) "non-mutating/cycle guards present"
-Add-Check "premanifest-does-not-read-manifest" (-not $replaySource.Contains('Get-ReleaseJson (Join-Path $root "build/release-manifest.json")')) "manifest presence is guarded but content is never read"
-Add-Check "exact-entry-count-contract" ($replaySource.Contains('$task -le 23') -and $replaySource.Contains('expectedPositiveCount=23') -and $replaySource.Contains('expectedNegativeCount=23')) "23 positive and 23 negative"
-Add-Check "task23-shared-oracle-routing" ($serverHarness.Contains('^task2[23]%-%a+%-%d+') -and $clientHarness.Contains('^task2[23]%-%a+%-%d+')) "task22 and task23 labels enter the unchanged full-round oracle path"
+$fixtureRoot = Join-Path $root ".tmp/task23-focused-$([Guid]::NewGuid().ToString('N'))"
+try {
+    New-Item -ItemType Directory -Path $fixtureRoot -Force | Out-Null
+    $candidate = Join-Path $fixtureRoot "studio-candidate"
+    New-Item -ItemType Directory -Path $candidate | Out-Null
+    $candidateBuild = Join-Path $candidate "food-chain.rbxlx"
+    [IO.File]::WriteAllText($candidateBuild, "candidate-bytes", [Text.UTF8Encoding]::new($false))
+    $tree = (& git -C $root rev-parse 'HEAD^{tree}').Trim()
+    $identity = [ordered]@{schemaVersion=1;rcSha=$commit;treeSha=$tree;lane="task-23";placeSha256=("0"*64);placeBytes=(Get-Item $candidateBuild).Length;manifestPresent=$false;isFrozenCandidate=$false}
+    Write-FoodChainJson $identity (Join-Path $candidate "identity.json") 20
+    Expect-Failure "candidate-substitution-refused" { Assert-StudioCandidateIdentity -CandidatePath $candidateBuild -Commit $commit -TreeSha $tree | Out-Null } "RELEASE_STUDIO_CANDIDATE_HASH_MISMATCH"
+
+    if (-not $IsWindows) { & chmod 444 $candidateBuild; & chmod 755 $candidate }
+    Expect-Failure "writable-candidate-directory-refused" { Assert-ReadOnlyDirectory -Path $candidate } "RELEASE_CANDIDATE_DIRECTORY_WRITABLE"
+
+    $summaryOnly = [ordered]@{schemaVersion=1;status="PASS";rcSha=$commit;treeSha=$tree;placeSha256=("0"*64);lane="task-23";cases=@([ordered]@{expectedPlayers=6;processSeconds=1;result=[ordered]@{projectErrors=0}},[ordered]@{expectedPlayers=8;processSeconds=1;result=[ordered]@{projectErrors=0}});catalog=@("gadgets")} | ConvertTo-Json -Depth 20 | ConvertFrom-Json -Depth 20
+    Expect-Failure "summary-only-catalog-refused" { Assert-StudioCatalogEvidence -Report $summaryOnly -Commit $commit -TreeSha $tree -PlaceSha256 ("0"*64) | Out-Null } "RELEASE_STUDIO_CATALOG_RAW_MISSING"
+
+    $partialReplay = [ordered]@{schemaVersion=1;status="PASS";rcSha=$commit;negativeCount=23;entries=@([ordered]@{fixture="malformed-input";rejected=$true})} | ConvertTo-Json -Depth 20 | ConvertFrom-Json -Depth 20
+    Expect-Failure "non-invoked-negative-ledger-refused" { Assert-ReleaseNegativeReplay -Report $partialReplay -Commit $commit | Out-Null } "RELEASE_NEGATIVE_REPLAY_COUNT_INVALID"
+} finally {
+    if (Test-Path -LiteralPath $fixtureRoot) {
+        if (-not $IsWindows) { & chmod -R u+w $fixtureRoot }
+        Remove-Item -LiteralPath $fixtureRoot -Recurse -Force
+    }
+}
 
 $failed = @($checks | Where-Object {-not $_.passed})
 $result = [ordered]@{schemaVersion=1;status=if($failed.Count -eq 0){"PASS"}else{"FAIL"};rcSha=$commit;lane="task-23";checks=@($checks);failures=@($failed|ForEach-Object{$_.name});capturedAt=[DateTimeOffset]::Now.ToString("o")}

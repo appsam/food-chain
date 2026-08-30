@@ -30,8 +30,7 @@ $actualTree = (& git -C $root rev-parse 'HEAD^{tree}').Trim()
 if ($actualCommit -cne $Commit) { throw "RELEASE_VERIFY_WRONG_CHECKOUT" }
 if ($value.treeSha -cne $actualTree) { throw "RELEASE_VERIFY_STALE_TREE" }
 if ($value.lane -cne "task-23") { throw "RELEASE_VERIFY_WRONG_LANE" }
-if ($value.PSObject.Properties.Name -contains "manifestSha256") { throw "RELEASE_VERIFY_SELF_HASH_CYCLE" }
-if (@($value.hashDomain.exclusions) -notcontains "release-manifest.json" -or @($value.hashDomain.exclusions) -notcontains "verifier-attestation") { throw "RELEASE_VERIFY_HASH_DOMAIN_CYCLE" }
+try { Assert-ReleaseManifestAcyclic $value } catch { throw "RELEASE_VERIFY_$($_.Exception.Message)" }
 if ($null -ne $value.placeId -or $null -ne $value.placeVersion -or [bool]$value.commerceEnabled) { throw "RELEASE_VERIFY_COMMERCE_SHAPE" }
 Assert-DisabledReleaseConfig $value.hashDomain.release
 if ($value.humanChecklistStatus -cne "PendingExternal" -or $value.hashDomain.humanChecklistStatus -cne "PendingExternal") { throw "RELEASE_VERIFY_CHECKLIST_COMPLETE_FORBIDDEN" }
@@ -61,6 +60,7 @@ foreach ($name in @("premanifest", "studio")) {
 
 Assert-ReadOnlyFile $manifestPath
 Assert-ReadOnlyFile $candidateBuild
+Assert-ReadOnlyDirectory $candidate
 New-Item -ItemType Directory -Path $output -Force | Out-Null
 $result = [ordered]@{
     schemaVersion = 1

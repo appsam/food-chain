@@ -13,6 +13,7 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
 . (Join-Path $PSScriptRoot "Bootstrap.Common.ps1")
+. (Join-Path $PSScriptRoot "Release.Common.ps1")
 
 function Resolve-StudioQaRuntimePlatform {
     param(
@@ -423,6 +424,60 @@ return HttpService:JSONEncode({
     }
 }
 
+function Invoke-StudioCatalogCapture {
+    param(
+        [Parameter(Mandatory)][string]$StudioId,
+        [Parameter(Mandatory)][string]$TestArgument,
+        [int]$CommandTimeout = 600
+    )
+    $escaped = $TestArgument.Replace('\\', '\\\\').Replace('"', '\\"')
+    $code = @"
+local HttpService = game:GetService("HttpService")
+local StudioTestService = game:GetService("StudioTestService")
+local result = StudioTestService:ExecuteMultiplayerTestAsync(1, "$escaped")
+return HttpService:JSONEncode(result)
+"@
+    $watch = [Diagnostics.Stopwatch]::StartNew()
+    try {
+        $envelope = Invoke-McpJson -Operation "RunCode" -StudioId $StudioId -Code $code -TimeoutSeconds $CommandTimeout
+    } catch {
+        $watch.Stop()
+        $leaveCode = 'local s=game:GetService("StudioTestService"); if s:CanLeaveTest() then s:LeaveTest() end; return "FOOD_CHAIN_CATALOG_LEAVE_COMPLETE"'
+        try { Invoke-McpJson -Operation "RunCode" -StudioId $StudioId -Code $leaveCode -TimeoutSeconds 10 | Out-Null } catch {}
+        $cleanup = Wait-TestCleanup -BaselinePids $script:baselineProcessIds
+        throw "STUDIO_QA_CATALOG_WATCHDOG_FAILURE: elapsed=$([Math]::Round($watch.Elapsed.TotalSeconds,3)) cleanup=$($cleanup | ConvertTo-Json -Compress -Depth 10) error=$($_.Exception.Message)"
+    }
+    $watch.Stop()
+    if ($envelope.payload.isError) { throw "STUDIO_QA_CATALOG_TOOL_RESULT_ERROR:$($envelope.payload.text)" }
+    $result = Convert-EmbeddedJson -Value $envelope.payload.parsed
+    $cleanupCode = 'local h=game:GetService("HttpService"); local r=game:GetService("RunService"); return h:JSONEncode({editModeActive=r:IsEdit(),running=r:IsRunning()})'
+    $cleanupEnvelope = Invoke-McpJson -Operation "RunCode" -StudioId $StudioId -Code $cleanupCode -TimeoutSeconds 15
+    $cleanupState = Convert-EmbeddedJson -Value $cleanupEnvelope.payload.parsed
+    $cleanup = Wait-TestCleanup -BaselinePids $script:baselineProcessIds
+    if (-not [bool]$cleanupState.editModeActive -or @($cleanup.remaining).Count -ne 0 -or $cleanup.seconds -gt 15) { throw "STUDIO_QA_CATALOG_CLEANUP_FAILED" }
+    return [ordered]@{ testArgument=$TestArgument; processSeconds=[Math]::Round($watch.Elapsed.TotalSeconds,3); cleanupSeconds=$cleanup.seconds; editModeActive=[bool]$cleanupState.editModeActive; childProcessCount=@($cleanup.remaining).Count; result=$result }
+}
+
+function New-StudioCatalogEntry {
+    param(
+        [Parameter(Mandatory)][string]$Name,
+        [Parameter(Mandatory)][object[]]$RawResults,
+        [string[]]$Suites = @(),
+        [string[]]$TestPatterns = @(),
+        [string[]]$Classes = @()
+    )
+    $indexes = [System.Collections.Generic.List[int]]::new()
+    for ($index = 0; $index -lt $RawResults.Count; $index++) {
+        $item = $RawResults[$index]
+        $suiteMatch = $Suites.Count -eq 0 -or [string]$item.suite -in $Suites
+        $testMatch = $TestPatterns.Count -eq 0
+        foreach ($pattern in $TestPatterns) { if ([string]$item.test -like $pattern) { $testMatch = $true; break } }
+        $classMatch = $Classes.Count -eq 0 -or [string]$item.class -in $Classes
+        if ($suiteMatch -and $testMatch -and $classMatch -and [string]$item.status -ceq "PASS") { $indexes.Add($index) }
+    }
+    return [ordered]@{ name=$Name; status=if($indexes.Count -gt 0){"PASS"}else{"FAIL"}; rawResultIndexes=@($indexes); observable="matchedRawResults=$($indexes.Count)" }
+}
+
 try {
 $root = Get-FoodChainRoot
 $fullRound = $Lane -in @("task-22", "task-23")
@@ -445,6 +500,10 @@ $binding = if ($fullRound) {
     }
 } else {
     Get-Content -LiteralPath (Join-Path $root "build\bootstrap-smoke.binding.json") -Raw | ConvertFrom-Json
+}
+if ($Lane -ceq "task-23") {
+    $actualTree = (& git -C $root rev-parse 'HEAD^{tree}').Trim()
+    Assert-StudioCandidateIdentity -CandidatePath $expectedPlace -Commit $Commit -TreeSha $actualTree | Out-Null
 }
 $script:baselineProcessIds = @(Get-Process -ErrorAction SilentlyContinue |
     Where-Object { $_.ProcessName -in $script:studioQaRuntime.processNames } |
@@ -568,6 +627,38 @@ foreach ($playerCount in $Players) {
     Write-FoodChainJson -Value $entry -Path (Join-Path $evidence "studio-$($entry.case).json")
 }
 
+$catalogCapture = $null
+$catalogEntries = @()
+if ($Lane -ceq "task-23") {
+    $tree = (& git -C $root rev-parse 'HEAD^{tree}').Trim()
+    $placeBytes = (Get-Item -LiteralPath $expectedPlace).Length
+    $attestation = "$Commit.$tree.$($binding.placeSha256).$placeBytes"
+    $testArgument = "todo23:all:all:7302026:catalog:$Commit`:$tree`:$($binding.placeSha256)`:$placeBytes`:$attestation"
+    $catalogCapture = Invoke-StudioCatalogCapture -StudioId $selected.id -TestArgument $testArgument
+    Write-FoodChainJson -Value $catalogCapture -Path (Join-Path $evidence "studio-catalog-raw.json") -Depth 100
+    $rawResults = @($catalogCapture.result.results)
+    $catalogEntries = @(
+        (New-StudioCatalogEntry -Name "gadgets" -RawResults $rawResults -Suites @("gadget-transactions")),
+        (New-StudioCatalogEntry -Name "recipes" -RawResults $rawResults -Suites @("crafting")),
+        (New-StudioCatalogEntry -Name "abilities" -RawResults $rawResults -Suites @("ability_pipeline")),
+        (New-StudioCatalogEntry -Name "utilities" -RawResults $rawResults -Suites @("match") -TestPatterns @("*utilities*")),
+        (New-StudioCatalogEntry -Name "combat_trade_rewind" -RawResults $rawResults -Suites @("combat") -TestPatterns @("combat-trade-rewind-current-veto-and-ledger-expiry")),
+        (New-StudioCatalogEntry -Name "transition_atomic" -RawResults $rawResults -TestPatterns @("*transition*")),
+        (New-StudioCatalogEntry -Name "ability_pipeline" -RawResults $rawResults -Suites @("ability_pipeline")),
+        (New-StudioCatalogEntry -Name "spawn_fallback" -RawResults $rawResults -Suites @("match") -TestPatterns @("spawn_fallback")),
+        (New-StudioCatalogEntry -Name "score_ledger" -RawResults $rawResults -Suites @("match") -TestPatterns @("score_ledger")),
+        (New-StudioCatalogEntry -Name "persistence" -RawResults $rawResults -Suites @("persistence")),
+        (New-StudioCatalogEntry -Name "receipts" -RawResults $rawResults -Suites @("receipts")),
+        (New-StudioCatalogEntry -Name "reconnect" -RawResults $rawResults -TestPatterns @("*reconnect*")),
+        (New-StudioCatalogEntry -Name "late-join" -RawResults $rawResults -TestPatterns @("*late-join*")),
+        (New-StudioCatalogEntry -Name "localization" -RawResults $rawResults -TestPatterns @("*localization*")),
+        (New-StudioCatalogEntry -Name "accessibility" -RawResults $rawResults -TestPatterns @("*accessibility*")),
+        [ordered]@{name="console";status=if(@($caseResults|Where-Object{[int]$_.result.projectErrors -ne 0}).Count -eq 0){"PASS"}else{"FAIL"};rawResultIndexes=@();observable="n6/n8 projectErrors=0"},
+        (New-StudioCatalogEntry -Name "performance" -RawResults $rawResults -TestPatterns @("*performance*")),
+        (New-StudioCatalogEntry -Name "critical-injections" -RawResults $rawResults -Suites @("adversarial") -Classes @("failure"))
+    )
+}
+
 $adversarialResults = [System.Collections.Generic.List[object]]::new()
 if ($IncludeAdversarial) {
     $fixtures = @(
@@ -645,7 +736,11 @@ if ($Lane -ceq "task-23") {
     $qa["devices"] = @("desktop","gamepad","phone","tablet")
     $qa["latencyMs"] = @(50,150)
     $qa["sharedOracle"] = [ordered]@{ readinessInnerSeconds=60; readinessWatchdogSeconds=75; postReadinessWindowSeconds=525; cleanupSeconds=15; totalSeconds=615; terminalEndTestCount=1; conditionalLeaveTest=$true; editModeAndZeroChildRequired=$true }
-    $qa["catalog"] = @("gadgets","recipes","abilities","utilities","combat_trade_rewind","transition_atomic","ability_pipeline","spawn_fallback","score_ledger","persistence","receipts","reconnect","late-join","localization","accessibility","console","performance","critical-injections")
+    $qa["rawCatalog"] = $catalogCapture.result
+    $qa["rawCatalogArtifact"] = (Join-Path $evidence "studio-catalog-raw.json")
+    $qa["catalogEntries"] = $catalogEntries
+    if ($catalogCapture.result.status -cne "FOOD_CHAIN_TESTS_OK" -or @($catalogEntries | Where-Object { $_.status -cne "PASS" }).Count -gt 0) { $qa.status = "FAIL" }
+    Assert-StudioCatalogEvidence -Report $qa -Commit $Commit -TreeSha $qa.treeSha -PlaceSha256 $qa.placeSha256
 }
 $qaName = if ($Lane -ceq "task-23") { "studio-catalog.json" } else { "studio-qa.json" }
 Write-FoodChainJson -Value $qa -Path (Join-Path $evidence $qaName)
