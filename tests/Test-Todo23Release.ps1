@@ -58,6 +58,11 @@ try {
 
     $partialReplay = [ordered]@{schemaVersion=1;status="PASS";rcSha=$commit;negativeCount=23;entries=@([ordered]@{fixture="malformed-input";rejected=$true})} | ConvertTo-Json -Depth 20 | ConvertFrom-Json -Depth 20
     Expect-Failure "non-invoked-negative-ledger-refused" { Assert-ReleaseNegativeReplay -Report $partialReplay -Commit $commit | Out-Null } "RELEASE_NEGATIVE_REPLAY_COUNT_INVALID"
+
+    $orderedEnvelope = [ordered]@{status="PASS";terminal=$true;interrupted=$false;cleanupClosed=$true;attempts=@([ordered]@{status="PASS"})}
+    $orderedAccepted = $true
+    try { Assert-ReleaseEvidenceEnvelope $orderedEnvelope } catch { $orderedAccepted = $false }
+    Add-Check "ordered-runtime-report-accepted" $orderedAccepted "release scripts emit ordered dictionaries before JSON serialization"
 } finally {
     if (Test-Path -LiteralPath $fixtureRoot) {
         if (-not $IsWindows) { & chmod -R u+w $fixtureRoot }

@@ -3,6 +3,7 @@ $ErrorActionPreference = "Stop"
 
 function Get-ReleaseProperty {
     param([Parameter(Mandatory)]$Value, [Parameter(Mandatory)][string]$Name)
+    if ($Value -is [Collections.IDictionary] -and $Value.Contains($Name)) { return $Value[$Name] }
     $property = $Value.PSObject.Properties[$Name]
     if ($null -eq $property) { throw "RELEASE_REQUIRED_FIELD_MISSING:$Name" }
     return $property.Value
