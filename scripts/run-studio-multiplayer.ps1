@@ -542,7 +542,7 @@ if ($ReadinessContractOnly) {
     $entry = Invoke-StudioCase -StudioId $selected.id -ExpectedPlayers 1 -CaseName "task22-contract-1" -Fixture "readiness-contract" -CommandTimeout 75
     $runtimeResults = @($entry.result.results)
     $runtimePass = $entry.result.status -ceq "FOOD_CHAIN_TASK22_READINESS_CONTRACT_OK" -and
-        [int]$entry.result.failedCases -eq 0 -and $runtimeResults.Count -eq 3 -and
+        [int]$entry.result.failedCases -eq 0 -and $runtimeResults.Count -eq 8 -and
         @($runtimeResults | Where-Object { -not $_.passed }).Count -eq 0 -and
         $entry.endTestCount -eq 1 -and $entry.cleanupSeconds -le 15 -and $entry.editModeActive -and $entry.childProcessCount -eq 0
     $runtimeQa = [ordered]@{

@@ -229,10 +229,32 @@ try {
     $probePath = Join-Path ([IO.Path]::GetDirectoryName($resolvedReport)) "todo22-contract-probe-input.json"
     Write-FoodChainJson -Value $probe -Path $probePath -Depth 30
     try {
+        $luau = (Get-Command "luau" -CommandType Application -ErrorAction Stop).Source
+        $seamTest = Join-Path $root "tests\bootstrap\Task22ReadinessContract.spec.luau"
+        $seamOutput = & $luau $seamTest 2>&1
+        $seamExit = $LASTEXITCODE
+        $seamText = $seamOutput | Out-String
+        $expectedCases = @(
+            "malformed-structured-event",
+            "duplicate-event",
+            "post-barrier-extra-event",
+            "late-post-barrier-duplicate",
+            "continuous-lifecycle-malformed",
+            "inner-readiness-timeout",
+            "lifecycle-timeout",
+            "lifecycle-player-isolation"
+        )
+        $missingCases = @($expectedCases | Where-Object { $seamText -notmatch [regex]::Escape($_) })
+        $seamPassed = $seamExit -eq 0 -and $seamText -match "TODO22_LUAU_SEAM_GREEN" -and $missingCases.Count -eq 0
+        Add-Check "task22-production-luau-seam-primary" $seamPassed "exit=$seamExit missing=$($missingCases -join ',') trace=$($seamText.Trim())"
+    } catch {
+        Add-Check "task22-production-luau-seam-primary" $false $_.Exception.Message
+    }
+    try {
         $runnerOutput = & (Join-Path $root "scripts\run-studio-multiplayer.ps1") -ContractProbePath $probePath 2>&1
         $runnerExit = $LASTEXITCODE
         $runnerResult = $runnerOutput | Out-String | ConvertFrom-Json -Depth 50
-        Add-Check "task22-runner-contract-probe-exits-green" ($runnerExit -eq 0 -and $runnerResult.status -ceq "PASS") "runner pure seam exercised adversarial result objects"
+        Add-Check "task22-runner-contract-probe-secondary" ($runnerExit -eq 0 -and $runnerResult.status -ceq "PASS") "secondary PowerShell output-classification coverage only"
         foreach ($case in @($runnerResult.cases)) {
             Add-Check $case.name ([bool]$case.passed) ([string]$case.observable)
         }

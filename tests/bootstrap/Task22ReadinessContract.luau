@@ -1,104 +1,104 @@
 --!strict
 
-export type Reason = "duplicate-ready" | "extra-ready" | "malformed-ready"
+export type Reason =
+	"duplicate-ready"
+	| "extra-ready"
+	| "malformed-ready"
+	| "extra-player"
+	| "inner-timeout"
+	| "player-isolation"
+	| "readiness-count"
+	| "scenario-timeout"
 
-export type Tracker = {
-	observe: (playerUserId: number, reportedUserId: any) -> Reason?,
+export type ReadyEvent = {
+	playerUserId: number,
+	reportedUserId: unknown,
+}
+
+export type Observer = {
+	observeEvent: (event: ReadyEvent) -> Reason?,
 	readyCount: () -> number,
 	violation: () -> Reason?,
+	checkReadiness: (elapsedSeconds: number, serverPlayers: number) -> Reason?,
+	checkLifecycle: (
+		elapsedSeconds: number,
+		livePlayers: number,
+		completedLifecycle: boolean
+	) -> Reason?,
 }
 
-type ContractCase = {
-	name: string,
-	expectedPlayers: number,
-	events: { { playerUserId: number, reportedUserId: any } },
-	expectedReason: Reason,
-}
+local INNER_TIMEOUT_SECONDS = 60
+local TASK22_SCENARIO_TIMEOUT_SECONDS = 525
 
-local function new(expectedPlayers: number): Tracker
+local function new(expectedPlayers: number): Observer
 	assert(expectedPlayers > 0, "TASK22_READY_EXPECTED_PLAYERS")
 	local readyUserIds: { [number]: boolean } = {}
 	local readyCount = 0
 	local firstViolation: Reason? = nil
 
-	local function observe(playerUserId: number, reportedUserId: any): Reason?
+	local function observeEvent(event: ReadyEvent): Reason?
 		if firstViolation ~= nil then
 			return firstViolation
 		end
-		if type(reportedUserId) ~= "number" or reportedUserId ~= playerUserId then
+		if type(event.reportedUserId) ~= "number" or event.reportedUserId ~= event.playerUserId then
 			firstViolation = "malformed-ready"
-		elseif readyUserIds[playerUserId] then
+		elseif readyUserIds[event.playerUserId] then
 			firstViolation = "duplicate-ready"
 		elseif readyCount >= expectedPlayers then
 			firstViolation = "extra-ready"
 		else
-			readyUserIds[playerUserId] = true
+			readyUserIds[event.playerUserId] = true
 			readyCount += 1
 		end
 		return firstViolation
 	end
 
+	local function checkReadiness(elapsedSeconds: number, serverPlayers: number): Reason?
+		if serverPlayers > expectedPlayers then
+			return "extra-player"
+		end
+		if firstViolation ~= nil then
+			return firstViolation
+		end
+		if elapsedSeconds >= INNER_TIMEOUT_SECONDS then
+			return "inner-timeout"
+		end
+		return nil
+	end
+
+	local function checkLifecycle(
+		elapsedSeconds: number,
+		livePlayers: number,
+		completedLifecycle: boolean
+	): Reason?
+		if livePlayers ~= expectedPlayers then
+			return "player-isolation"
+		end
+		if firstViolation ~= nil then
+			return firstViolation
+		end
+		if readyCount ~= expectedPlayers then
+			return "readiness-count"
+		end
+		if not completedLifecycle and elapsedSeconds >= TASK22_SCENARIO_TIMEOUT_SECONDS then
+			return "scenario-timeout"
+		end
+		return nil
+	end
+
 	return table.freeze({
-		observe = observe,
+		observeEvent = observeEvent,
 		readyCount = function(): number
 			return readyCount
 		end,
 		violation = function(): Reason?
 			return firstViolation
 		end,
+		checkReadiness = checkReadiness,
+		checkLifecycle = checkLifecycle,
 	})
-end
-
-local function runContractCases(): { { name: string, passed: boolean, reason: Reason? } }
-	local cases: { ContractCase } = {
-		{
-			name = "post-barrier-duplicate-ready",
-			expectedPlayers = 2,
-			events = {
-				{ playerUserId = 1, reportedUserId = 1 },
-				{ playerUserId = 2, reportedUserId = 2 },
-				{ playerUserId = 1, reportedUserId = 1 },
-			},
-			expectedReason = "duplicate-ready",
-		},
-		{
-			name = "post-barrier-extra-ready",
-			expectedPlayers = 2,
-			events = {
-				{ playerUserId = 1, reportedUserId = 1 },
-				{ playerUserId = 2, reportedUserId = 2 },
-				{ playerUserId = 3, reportedUserId = 3 },
-			},
-			expectedReason = "extra-ready",
-		},
-		{
-			name = "post-barrier-malformed-ready",
-			expectedPlayers = 2,
-			events = {
-				{ playerUserId = 1, reportedUserId = 1 },
-				{ playerUserId = 2, reportedUserId = 2 },
-				{ playerUserId = 1, reportedUserId = "not-a-user-id" },
-			},
-			expectedReason = "malformed-ready",
-		},
-	}
-	local results: { { name: string, passed: boolean, reason: Reason? } } = {}
-	for _, case in cases do
-		local tracker = new(case.expectedPlayers)
-		for _, event in case.events do
-			tracker.observe(event.playerUserId, event.reportedUserId)
-		end
-		local reason = tracker.violation()
-		table.insert(results, {
-			name = case.name,
-			passed = reason == case.expectedReason,
-			reason = reason,
-		})
-	end
-	return results
 end
 
 return table.freeze({
 	new = new,
-	runContractCases = runContractCases,
 })

@@ -5,9 +5,9 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local ScriptContext = game:GetService("ScriptContext")
 local StudioTestService = game:GetService("StudioTestService")
 local Task22ReadinessContract = require(script.Parent:WaitForChild("Task22ReadinessContract"))
+local Task22ReadinessContractSuite =
+	require(script.Parent:WaitForChild("Task22ReadinessContractSuite"))
 
-local INNER_TIMEOUT_SECONDS = 60
-local TASK22_SCENARIO_TIMEOUT_SECONDS = 525
 local READY_EVENT_NAME = "FoodChainBootstrapReady"
 local TASK22_PHASE_ORDER = {
 	"Intermission",
@@ -78,15 +78,10 @@ ScriptContext.Error:Connect(function(message: string, _stackTrace: string, sourc
 	end
 end)
 
-local function observeReady(playerUserId: number, reportedUserId: any)
-	if terminal then
-		return
-	end
-	readiness.observe(playerUserId, reportedUserId)
-end
-
 readyEvent.OnServerEvent:Connect(function(player: Player, reportedUserId: any)
-	observeReady(player.UserId, reportedUserId)
+	if not terminal then
+		readiness.observeEvent({ playerUserId = player.UserId, reportedUserId = reportedUserId })
+	end
 end)
 
 if fixture == "project-error" then
@@ -98,12 +93,14 @@ end
 if isTask22 and fixture == "late-extra-ready" then
 	task.defer(function()
 		task.wait(1)
-		observeReady(-1, -1)
+		if not terminal then
+			readiness.observeEvent({ playerUserId = -1, reportedUserId = -1 })
+		end
 	end)
 end
 
 if isTask22 and fixture == "readiness-contract" then
-	local contractResults = Task22ReadinessContract.runContractCases()
+	local contractResults = Task22ReadinessContractSuite.run(Task22ReadinessContract)
 	local failedCases = 0
 	for _, result in contractResults do
 		if not result.passed then
@@ -122,30 +119,22 @@ if isTask22 and fixture == "readiness-contract" then
 	return
 end
 
-local function readinessFailure(): string?
-	local reason = readiness.violation()
-	if reason == "malformed-ready" and not isTask22 then
-		return "extra-ready"
-	end
-	return reason
+local function legacyReason(reason: Task22ReadinessContract.Reason?): string?
+	return if reason == "malformed-ready" and not isTask22 then "extra-ready" else reason
 end
 
 local startedAt = os.clock()
 while not terminal do
 	local serverPlayers = #Players:GetPlayers()
-	if serverPlayers > expectedPlayers then
+	local readinessFailure =
+		legacyReason(readiness.checkReadiness(os.clock() - startedAt, serverPlayers))
+	if readinessFailure ~= nil then
 		finishOnce({
 			status = "FOOD_CHAIN_BOOTSTRAP_FAIL",
 			case = baseCase,
-			reason = "extra-player",
+			reason = readinessFailure,
 			expectedPlayers = expectedPlayers,
 			serverPlayers = serverPlayers,
-		})
-	elseif readinessFailure() ~= nil then
-		finishOnce({
-			status = "FOOD_CHAIN_BOOTSTRAP_FAIL",
-			case = baseCase,
-			reason = readinessFailure(),
 		})
 	elseif projectErrors > 0 then
 		finishOnce({
@@ -174,30 +163,18 @@ while not terminal do
 			local expectedPhaseIndex = 1
 			local lastObservedPhase: string? = nil
 			local completedLifecycle = false
-			while os.clock() - scenarioStartedAt < TASK22_SCENARIO_TIMEOUT_SECONDS do
+			while not terminal and not completedLifecycle do
 				local livePlayers = #Players:GetPlayers()
-				if livePlayers ~= expectedPlayers then
-					finishOnce({
-						status = "FOOD_CHAIN_STUDIO_CASE_FAIL",
-						case = baseCase,
-						reason = "player-isolation",
-					})
-					break
-				end
-				local liveReadinessFailure = readinessFailure()
+				local liveReadinessFailure = readiness.checkLifecycle(
+					os.clock() - scenarioStartedAt,
+					livePlayers,
+					completedLifecycle
+				)
 				if liveReadinessFailure ~= nil then
 					finishOnce({
 						status = "FOOD_CHAIN_STUDIO_CASE_FAIL",
 						case = baseCase,
 						reason = liveReadinessFailure,
-					})
-					break
-				end
-				if readiness.readyCount() ~= expectedPlayers then
-					finishOnce({
-						status = "FOOD_CHAIN_STUDIO_CASE_FAIL",
-						case = baseCase,
-						reason = "readiness-count",
 					})
 					break
 				end
@@ -241,47 +218,30 @@ while not terminal do
 						end
 					end
 				end
-				if completedLifecycle then
-					break
-				end
 				task.wait(0.1)
 			end
 			if not terminal then
-				if not completedLifecycle then
-					finishOnce({
-						status = "FOOD_CHAIN_STUDIO_CASE_FAIL",
-						case = baseCase,
-						reason = "scenario-timeout",
-					})
-				else
-					local lifecycleSeconds = os.clock() - scenarioStartedAt
-					local firstActivePhase = phaseTrace[2]
-					local finalPhase = phaseTrace[#phaseTrace]
-					finishOnce({
-						status = "FOOD_CHAIN_STUDIO_CASE_OK",
-						case = baseCase,
-						expectedPlayers = expectedPlayers,
-						serverPlayers = #Players:GetPlayers(),
-						readyClients = readiness.readyCount(),
-						uniqueUserIds = readiness.readyCount(),
-						projectErrors = projectErrors,
-						readinessSeconds = scenarioStartedAt - startedAt,
-						warmupSeconds = firstActivePhase.startedAtSeconds,
-						lifecycleSeconds = lifecycleSeconds,
-						observedLifecycleSeconds = finalPhase.startedAtSeconds,
-						phaseTrace = phaseTrace,
-						scenarioStatus = "OK",
-						cleanupStatus = "OK",
-					})
-				end
+				local lifecycleSeconds = os.clock() - scenarioStartedAt
+				local firstActivePhase = phaseTrace[2]
+				local finalPhase = phaseTrace[#phaseTrace]
+				finishOnce({
+					status = "FOOD_CHAIN_STUDIO_CASE_OK",
+					case = baseCase,
+					expectedPlayers = expectedPlayers,
+					serverPlayers = #Players:GetPlayers(),
+					readyClients = readiness.readyCount(),
+					uniqueUserIds = readiness.readyCount(),
+					projectErrors = projectErrors,
+					readinessSeconds = scenarioStartedAt - startedAt,
+					warmupSeconds = firstActivePhase.startedAtSeconds,
+					lifecycleSeconds = lifecycleSeconds,
+					observedLifecycleSeconds = finalPhase.startedAtSeconds,
+					phaseTrace = phaseTrace,
+					scenarioStatus = "OK",
+					cleanupStatus = "OK",
+				})
 			end
 		end
-	elseif os.clock() - startedAt >= INNER_TIMEOUT_SECONDS then
-		finishOnce({
-			status = "FOOD_CHAIN_BOOTSTRAP_FAIL",
-			case = baseCase,
-			reason = "inner-timeout",
-		})
 	else
 		task.wait(0.1)
 	end
