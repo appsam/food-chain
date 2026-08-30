@@ -28,8 +28,8 @@ if type(rawArgs) == "table" then
 end
 
 local isBootstrap = string.match(caseName, "^bootstrap%-%d+") ~= nil
-local isTask22 = string.match(caseName, "^task22%-%a+%-%d+") ~= nil
-if not isBootstrap and not isTask22 then
+local isSharedFullRound = string.match(caseName, "^task2[23]%-%a+%-%d+") ~= nil
+if not isBootstrap and not isSharedFullRound then
 	return
 end
 
@@ -38,7 +38,7 @@ local fixture: string? = nil
 if isBootstrap then
 	baseCase, fixture = string.match(caseName, "^(bootstrap%-%d+):?(.*)$")
 else
-	baseCase, fixture = string.match(caseName, "^(task22%-%a+%-%d+):?(.*)$")
+	baseCase, fixture = string.match(caseName, "^(task2[23]%-%a+%-%d+):?(.*)$")
 end
 baseCase = baseCase or caseName
 fixture = fixture or ""
@@ -90,7 +90,7 @@ if fixture == "project-error" then
 	end)
 end
 
-if isTask22 and fixture == "late-extra-ready" then
+if isSharedFullRound and fixture == "late-extra-ready" then
 	task.defer(function()
 		task.wait(1)
 		if not terminal then
@@ -99,7 +99,7 @@ if isTask22 and fixture == "late-extra-ready" then
 	end)
 end
 
-if isTask22 and fixture == "readiness-contract" then
+if isSharedFullRound and fixture == "readiness-contract" then
 	local contractResults = Task22ReadinessContractSuite.run(Task22ReadinessContract)
 	local failedCases = 0
 	for _, result in contractResults do
@@ -120,7 +120,7 @@ if isTask22 and fixture == "readiness-contract" then
 end
 
 local function legacyReason(reason: Task22ReadinessContract.Reason?): string?
-	return if reason == "malformed-ready" and not isTask22 then "extra-ready" else reason
+	return if reason == "malformed-ready" and not isSharedFullRound then "extra-ready" else reason
 end
 
 local startedAt = os.clock()

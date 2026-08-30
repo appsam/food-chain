@@ -9,7 +9,7 @@ if
 	type(args) ~= "string"
 	or (
 		string.match(args, "^bootstrap%-%d+") == nil
-		and string.match(args, "^task22%-%a+%-%d+") == nil
+		and string.match(args, "^task2[23]%-%a+%-%d+") == nil
 	)
 then
 	return

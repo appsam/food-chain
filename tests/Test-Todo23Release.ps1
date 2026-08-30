@@ -41,10 +41,13 @@ Expect-Failure "freeze-before-manifest-refused" { & (Join-Path $root "scripts/re
 $qaSource = Get-Content -LiteralPath (Join-Path $root "scripts/qa.ps1") -Raw
 $verifySource = Get-Content -LiteralPath (Join-Path $root "scripts/verify-release.ps1") -Raw
 $replaySource = Get-Content -LiteralPath (Join-Path $root "scripts/Invoke-ReleaseReplay.ps1") -Raw
+$serverHarness = Get-Content -LiteralPath (Join-Path $root "tests/bootstrap/StudioMultiplayerHarness.server.luau") -Raw
+$clientHarness = Get-Content -LiteralPath (Join-Path $root "tests/bootstrap/BootstrapClientReady.client.luau") -Raw
 Add-Check "release-replay-cli-contract" ($qaSource.Contains('"release-replay"') -and $qaSource.Contains('"studio-catalog"')) "both suites routed"
 Add-Check "read-only-verifier-contract" ($verifySource.Contains('RELEASE_VERIFY_OUTPUT_INSIDE_CANDIDATE') -and $verifySource.Contains('RELEASE_VERIFY_SELF_HASH_CYCLE') -and $verifySource.Contains('RELEASE_VERIFY_MUTATION_DETECTED')) "non-mutating/cycle guards present"
 Add-Check "premanifest-does-not-read-manifest" (-not $replaySource.Contains('Get-ReleaseJson (Join-Path $root "build/release-manifest.json")')) "manifest presence is guarded but content is never read"
 Add-Check "exact-entry-count-contract" ($replaySource.Contains('$task -le 23') -and $replaySource.Contains('expectedPositiveCount=23') -and $replaySource.Contains('expectedNegativeCount=23')) "23 positive and 23 negative"
+Add-Check "task23-shared-oracle-routing" ($serverHarness.Contains('^task2[23]%-%a+%-%d+') -and $clientHarness.Contains('^task2[23]%-%a+%-%d+')) "task22 and task23 labels enter the unchanged full-round oracle path"
 
 $failed = @($checks | Where-Object {-not $_.passed})
 $result = [ordered]@{schemaVersion=1;status=if($failed.Count -eq 0){"PASS"}else{"FAIL"};rcSha=$commit;lane="task-23";checks=@($checks);failures=@($failed|ForEach-Object{$_.name});capturedAt=[DateTimeOffset]::Now.ToString("o")}
