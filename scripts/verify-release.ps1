@@ -57,6 +57,13 @@ foreach ($name in @("premanifest", "studio")) {
     $evidence = Get-ReleaseJson $entry.path
     if ($evidence.rcSha -cne $Commit -or $evidence.status -cne "PASS") { throw "RELEASE_VERIFY_EVIDENCE_IDENTITY:$name" }
 }
+$children = @($value.hashDomain.evidence.children)
+if ($children.Count -le 2) { throw "RELEASE_VERIFY_EVIDENCE_CHILDREN_MISSING" }
+foreach ($child in $children) {
+    $path = Assert-FoodChainDescendant -Root $root -Path ([string]$child.path) -FailureName "RELEASE_VERIFY_EVIDENCE_OUTSIDE_ROOT"
+    if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { throw "RELEASE_VERIFY_EVIDENCE_CHILD_MISSING:$path" }
+    if ((Get-FoodChainSha256 $path) -cne $child.sha256) { throw "RELEASE_VERIFY_EVIDENCE_CHILD_HASH:$path" }
+}
 
 Assert-ReadOnlyFile $manifestPath
 Assert-ReadOnlyFile $candidateBuild
@@ -75,7 +82,7 @@ $result = [ordered]@{
     candidate = $candidate
     candidateReadOnly = $true
     sourceCount = $sources.Count
-    evidenceHashesVerified = @("premanifest", "studio")
+    evidenceHashesVerified = @("premanifest", "studio", "children")
     manifestUnchanged = $false
     buildUnchanged = $false
     capturedAt = [DateTimeOffset]::Now.ToString("o")

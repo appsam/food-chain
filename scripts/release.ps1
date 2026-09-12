@@ -35,15 +35,18 @@ if ($Action -ceq "ValidateConfig") {
 } elseif ($Action -ceq "RollbackDryRun") {
     $result = [ordered]@{ schemaVersion=1; status="PASS"; rcSha=$Commit; lane="task-23"; dryRun=$true; mutationPerformed=$false; publishAttempted=$false; rollbackTarget="owner-selected-prior-version"; guard="explicit-owner-approval-required"; capturedAt=[DateTimeOffset]::Now.ToString("o") }
 } elseif ($Action -ceq "CreateStudioCandidate") {
-    foreach ($pair in @(@("BuildPath",$BuildPath), @("CandidatePath",$CandidatePath))) {
+    foreach ($pair in @(@("BuildPath",$BuildPath), @("PremanifestPath",$PremanifestPath), @("CandidatePath",$CandidatePath))) {
         if ([string]::IsNullOrWhiteSpace([string]$pair[1])) { throw "RELEASE_ARGUMENT_REQUIRED:$($pair[0])" }
     }
     $build = Assert-FoodChainDescendant -Root $root -Path $BuildPath -FailureName "RELEASE_BUILD_OUTSIDE_ROOT"
+    $premanifest = Assert-FoodChainDescendant -Root $root -Path $PremanifestPath -FailureName "RELEASE_EVIDENCE_OUTSIDE_ROOT"
     $candidate = Assert-FoodChainDescendant -Root $root -Path $CandidatePath -FailureName "RELEASE_CANDIDATE_OUTSIDE_ROOT"
     if (-not (Test-Path -LiteralPath $build -PathType Leaf)) { throw "RELEASE_INPUT_MISSING:$build" }
+    if (-not (Test-Path -LiteralPath $premanifest -PathType Leaf)) { throw "RELEASE_INPUT_MISSING:$premanifest" }
     if (Test-Path -LiteralPath $candidate) { throw "RELEASE_STUDIO_CANDIDATE_ALREADY_EXISTS" }
     if (Test-Path -LiteralPath (Join-Path $root "build/release-manifest.json")) { throw "RELEASE_STUDIO_CANDIDATE_POSTMANIFEST_FORBIDDEN" }
     $tree = (& git -C $root rev-parse 'HEAD^{tree}').Trim()
+    Assert-ReleasePremanifestEvidence -Report (Get-ReleaseJson $premanifest) -Root $root -PremanifestPath $premanifest -Commit $Commit -TreeSha $tree -PlaceSha256 (Get-FoodChainSha256 $build)
     New-Item -ItemType Directory -Path $candidate | Out-Null
     $candidateBuild = Join-Path $candidate "food-chain.rbxlx"
     Copy-Item -LiteralPath $build -Destination $candidateBuild
@@ -67,11 +70,12 @@ if ($Action -ceq "ValidateConfig") {
     foreach ($path in @($build,$premanifest,$studio)) { if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { throw "RELEASE_INPUT_MISSING:$path" } }
     $pre = Get-ReleaseJson $premanifest
     $studioReport = Get-ReleaseJson $studio
-    if ((Get-ReleaseProperty $pre "status") -cne "PASS" -or (Get-ReleaseProperty $pre "rcSha") -cne $Commit) { throw "RELEASE_PREMANIFEST_INVALID" }
+    Assert-ReleasePremanifestEvidence -Report $pre -Root $root -PremanifestPath $premanifest -Commit $Commit -TreeSha ((& git -C $root rev-parse 'HEAD^{tree}').Trim()) -PlaceSha256 (Get-FoodChainSha256 $build)
     if ((Get-ReleaseProperty $studioReport "status") -cne "PASS" -or (Get-ReleaseProperty $studioReport "rcSha") -cne $Commit) { throw "RELEASE_STUDIO_EVIDENCE_INVALID" }
     $tree = (& git -C $root rev-parse 'HEAD^{tree}').Trim()
     Assert-ReleaseNegativeReplay -Report (Get-ReleaseJson (Join-Path (Split-Path -Parent $premanifest) "premanifest-negative.json")) -Commit $Commit
     Assert-StudioCatalogEvidence -Report $studioReport -Commit $Commit -TreeSha $tree -PlaceSha256 (Get-FoodChainSha256 $build)
+    $evidenceRecords = @(Get-ReleaseEvidenceHashRecords -Root $root -Paths @((Get-ReleasePremanifestEvidencePaths -Report $pre -PremanifestPath $premanifest) + (Get-ReleaseStudioEvidencePaths -Report $studioReport -StudioPath $studio)))
     $domain = [ordered]@{
         schemaVersion = 1
         exclusions = @("release-manifest.json", "verifier-attestation", "F1", "F2", "F3", "F4")
@@ -83,6 +87,7 @@ if ($Action -ceq "ValidateConfig") {
         evidence = [ordered]@{
             premanifest = [ordered]@{ path=$premanifest; sha256=Get-FoodChainSha256 $premanifest }
             studio = [ordered]@{ path=$studio; sha256=Get-FoodChainSha256 $studio }
+            children = $evidenceRecords
         }
         release = $config
         humanChecklistStatus = "PendingExternal"

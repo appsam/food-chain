@@ -160,6 +160,66 @@ function Assert-ReleaseNegativeReplay {
     }
 }
 
+function Assert-ReleasePremanifestEvidence {
+    param(
+        [Parameter(Mandatory)]$Report,
+        [Parameter(Mandatory)][string]$Root,
+        [Parameter(Mandatory)][string]$PremanifestPath,
+        [Parameter(Mandatory)][string]$Commit,
+        [Parameter(Mandatory)][string]$TreeSha,
+        [Parameter(Mandatory)][string]$PlaceSha256
+    )
+    if ((Get-ReleaseProperty $Report "status") -cne "PASS" -or (Get-ReleaseProperty $Report "rcSha") -cne $Commit -or (Get-ReleaseProperty $Report "treeSha") -cne $TreeSha -or (Get-ReleaseProperty $Report "placeSha256") -cne $PlaceSha256) { throw "RELEASE_PREMANIFEST_IDENTITY_INVALID" }
+    if ((Get-ReleaseProperty $Report "phase") -cne "premanifest" -or [bool](Get-ReleaseProperty $Report "manifestRead") -or [bool](Get-ReleaseProperty $Report "manifestPresent")) { throw "RELEASE_PREMANIFEST_ORDER_INVALID" }
+    if ([int](Get-ReleaseProperty $Report "mappedTaskCount") -ne 23 -or [int](Get-ReleaseProperty $Report "positiveCount") -ne 23 -or @((Get-ReleaseProperty $Report "failures")).Count -ne 0) { throw "RELEASE_PREMANIFEST_TASK_COUNT_INVALID" }
+    $entries = @(Get-ReleaseProperty $Report "entries")
+    $tasks = @($entries | ForEach-Object { [int](Get-ReleaseProperty $_ "task") } | Sort-Object)
+    if ($entries.Count -ne 23 -or @(Compare-Object $tasks @(1..23)).Count -ne 0) { throw "RELEASE_PREMANIFEST_TASK_MAPPING_INVALID" }
+    foreach ($entry in $entries) {
+        if ((Get-ReleaseProperty $entry "status") -cne "PASS") { throw "RELEASE_PREMANIFEST_TASK_FAILED:$([int](Get-ReleaseProperty $entry 'task'))" }
+        foreach ($field in @("criterion", "invocation", "observable", "artifact")) {
+            if ([string]::IsNullOrWhiteSpace([string](Get-ReleaseProperty $entry $field))) { throw "RELEASE_PREMANIFEST_ENTRY_FIELD_INVALID:$field" }
+        }
+    }
+    Assert-ReleaseNegativeReplay -Report (Get-ReleaseJson (Join-Path (Split-Path -Parent $PremanifestPath) "premanifest-negative.json")) -Commit $Commit
+    Get-ReleaseEvidenceHashRecords -Root $Root -Paths (Get-ReleasePremanifestEvidencePaths -Report $Report -PremanifestPath $PremanifestPath) | Out-Null
+}
+
+function Get-ReleaseEvidenceHashRecords {
+    param([Parameter(Mandatory)][string]$Root, [Parameter(Mandatory)][string[]]$Paths)
+    $records = [System.Collections.Generic.List[object]]::new()
+    foreach ($path in $Paths) {
+        $absolute = Assert-FoodChainDescendant -Root $Root -Path $path -FailureName "RELEASE_EVIDENCE_OUTSIDE_ROOT"
+        if (-not (Test-Path -LiteralPath $absolute -PathType Leaf)) { throw "RELEASE_EVIDENCE_CHILD_MISSING:$absolute" }
+        if (@($records | Where-Object { $_.path -ceq $absolute }).Count -ne 0) { throw "RELEASE_EVIDENCE_CHILD_DUPLICATE:$absolute" }
+        $records.Add([ordered]@{path=$absolute;sha256=Get-FoodChainSha256 $absolute})
+    }
+    if ($records.Count -eq 0) { throw "RELEASE_EVIDENCE_CHILDREN_MISSING" }
+    return @($records)
+}
+
+function Get-ReleasePremanifestEvidencePaths {
+    param([Parameter(Mandatory)]$Report, [Parameter(Mandatory)][string]$PremanifestPath)
+    $paths = [System.Collections.Generic.List[string]]::new()
+    $paths.Add($PremanifestPath)
+    $paths.Add((Join-Path (Split-Path -Parent $PremanifestPath) "premanifest-negative.json"))
+    foreach ($entry in @(Get-ReleaseProperty $Report "entries")) { $paths.Add([string](Get-ReleaseProperty $entry "artifact")) }
+    $negative = Get-ReleaseJson (Join-Path (Split-Path -Parent $PremanifestPath) "premanifest-negative.json")
+    foreach ($entry in @(Get-ReleaseProperty $negative "entries")) { $paths.Add([string](Get-ReleaseProperty $entry "artifact")) }
+    return @($paths)
+}
+
+function Get-ReleaseStudioEvidencePaths {
+    param([Parameter(Mandatory)]$Report, [Parameter(Mandatory)][string]$StudioPath)
+    $paths = [System.Collections.Generic.List[string]]::new()
+    $paths.Add($StudioPath)
+    foreach ($child in @(Get-ReleaseProperty $Report "evidenceChildren")) {
+        $paths.Add([string](Get-ReleaseProperty $child "path"))
+    }
+    if ($paths.Count -le 1) { throw "RELEASE_STUDIO_EVIDENCE_CHILDREN_MISSING" }
+    return @($paths)
+}
+
 function Assert-StudioCatalogEvidence {
     param(
         [Parameter(Mandatory)]$Report,
