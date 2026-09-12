@@ -11,6 +11,7 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
 . (Join-Path $PSScriptRoot "Project.Common.ps1")
 . (Join-Path $PSScriptRoot "Release.Common.ps1")
+. (Join-Path $PSScriptRoot "ReleaseReplay.Tasks.ps1")
 
 $root = Get-FoodChainRoot
 $output = Assert-FoodChainDescendant -Root $root -Path $OutputDir -FailureName "RELEASE_REPLAY_OUTPUT_OUTSIDE_ROOT"
@@ -56,24 +57,9 @@ if ($LASTEXITCODE -ne 0) { throw "RELEASE_REPLAY_ROLLBACK_DRY_RUN_FAILED" }
 $rollback = Get-ReleaseJson $rollbackPath
 if (-not $rollback.dryRun -or $rollback.mutationPerformed -or $rollback.publishAttempted) { throw "RELEASE_REPLAY_ROLLBACK_SHAPE_INVALID" }
 
-$taskPaths = @(
-    "default.project.json", "src/ReplicatedStorage/Shared", "src/ServerScriptService/Services", "src/ServerScriptService/World",
-    "src/StarterPlayer", "src/StarterGui", "tests/round", "tests/spawn", "tests/inventory", "tests/integration",
-    "tests/gadgets", "tests/combat", "tests/input", "src/ServerScriptService", "tests/server",
-    "src/ReplicatedStorage/Shared/Config", "tests/support", "src/ServerScriptService/Services/MonetizationService.luau",
-    "assets", "scripts/BalanceSimulation.ps1", "scripts/AdversarialLoad.ps1", "tests/Test-Todo22StudioPreQa.ps1", "config/release.json"
-)
-$positive = [System.Collections.Generic.List[object]]::new()
-for ($task = 1; $task -le 23; $task++) {
-    $path = $taskPaths[$task - 1]
-    $absolute = Join-Path $root $path
-    if (-not (Test-Path -LiteralPath $absolute)) { throw "RELEASE_REPLAY_TASK_SOURCE_MISSING:task=$task path=$path" }
-    $taskSha = (& git -C $root log -1 --format=%H -- $path).Trim()
-    if ($taskSha -cnotmatch '^[0-9a-f]{40}$') { throw "RELEASE_REPLAY_TASK_SHA_MISSING:task=$task" }
-    & git -C $root merge-base --is-ancestor $taskSha $Commit
-    if ($LASTEXITCODE -ne 0) { throw "RELEASE_REPLAY_STALE_TASK_SHA:task=$task sha=$taskSha" }
-    $positive.Add([ordered]@{ task=$task; status="PASS"; rcSha=$Commit; taskSha=$taskSha; source=$path; observable="tracked source exists and taskSha is an ancestor of rcSha" })
-}
+$tree = (& git -C $root rev-parse 'HEAD^{tree}').Trim()
+$runtimeReportPath = Join-Path $output "studio-catalog-input.json"
+$positive = @(Invoke-ReleaseReplayTasks -Root $root -Commit $Commit -TreeSha $tree -PlaceSha256 $firstBuildHash -OutputDirectory $output -BuildReportPath $repeatReport -RuntimeReportPath $runtimeReportPath)
 
 $negative = [System.Collections.Generic.List[object]]::new()
 $negativeDirectory = Join-Path $output "negative-fixtures"
@@ -90,7 +76,6 @@ function Add-NegativeFixture {
     $negative.Add($record)
 }
 
-$tree = (& git -C $root rev-parse 'HEAD^{tree}').Trim()
 $candidateFixture = Join-Path $root ".tmp/task23-negative-candidate"
 $candidateBuild = Join-Path $candidateFixture "food-chain.rbxlx"
 if (Test-Path -LiteralPath $candidateFixture) { Remove-Item -LiteralPath $candidateFixture -Recurse -Force }
@@ -99,13 +84,31 @@ New-Item -ItemType Directory -Path $candidateFixture -Force | Out-Null
 $candidateIdentity = [ordered]@{schemaVersion=1;status="PASS";rcSha=$Commit;treeSha=$tree;lane="task-23";placeSha256=Get-FoodChainSha256 $candidateBuild;placeBytes=(Get-Item $candidateBuild).Length;manifestPresent=$false;isFrozenCandidate=$false}
 Write-FoodChainJson $candidateIdentity (Join-Path $candidateFixture "identity.json") 20
 
-$rawResult = [ordered]@{suite="adversarial";test="fixture";class="failure";status="PASS";observable="fixture"}
+$rawResults = @(
+    [ordered]@{suite="gadget-transactions";test="fixture-gadgets";class="failure";status="PASS";observable="synthetic validator fixture"},
+    [ordered]@{suite="crafting";test="fixture-recipes";class="happy";status="PASS";observable="synthetic validator fixture"},
+    [ordered]@{suite="ability_pipeline";test="fixture-abilities";class="happy";status="PASS";observable="synthetic validator fixture"},
+    [ordered]@{suite="match";test="fixture-utilities";class="happy";status="PASS";observable="synthetic validator fixture"},
+    [ordered]@{suite="combat";test="combat-trade-rewind-current-veto-and-ledger-expiry";class="failure";status="PASS";observable="synthetic validator fixture"},
+    [ordered]@{suite="round";test="fixture-transition-atomic";class="failure";status="PASS";observable="synthetic validator fixture"},
+    [ordered]@{suite="ability_pipeline";test="fixture-ability-pipeline";class="failure";status="PASS";observable="synthetic validator fixture"},
+    [ordered]@{suite="match";test="spawn_fallback";class="failure";status="PASS";observable="synthetic validator fixture"},
+    [ordered]@{suite="match";test="score_ledger";class="failure";status="PASS";observable="synthetic validator fixture"},
+    [ordered]@{suite="persistence";test="fixture-persistence";class="failure";status="PASS";observable="synthetic validator fixture"},
+    [ordered]@{suite="receipts";test="fixture-receipts";class="failure";status="PASS";observable="synthetic validator fixture"},
+    [ordered]@{suite="round";test="fixture-reconnect";class="failure";status="PASS";observable="synthetic validator fixture"},
+    [ordered]@{suite="round";test="fixture-late-join";class="failure";status="PASS";observable="synthetic validator fixture"},
+    [ordered]@{suite="ui";test="fixture-localization";class="happy";status="PASS";observable="synthetic validator fixture"},
+    [ordered]@{suite="ui";test="fixture-accessibility";class="failure";status="PASS";observable="synthetic validator fixture"},
+    [ordered]@{suite="analytics";test="fixture-performance";class="happy";status="PASS";observable="synthetic validator fixture"},
+    [ordered]@{suite="adversarial";test="fixture-critical-injections";class="failure";status="PASS";observable="synthetic validator fixture"}
+)
 $validCases = @(
     [ordered]@{expectedPlayers=6;processSeconds=1;result=[ordered]@{projectErrors=0}},
     [ordered]@{expectedPlayers=8;processSeconds=1;result=[ordered]@{projectErrors=0}}
 )
 $catalogNames = @("gadgets","recipes","abilities","utilities","combat_trade_rewind","transition_atomic","ability_pipeline","spawn_fallback","score_ledger","persistence","receipts","reconnect","late-join","localization","accessibility","console","performance","critical-injections")
-$validCatalog = [ordered]@{schemaVersion=1;status="PASS";rcSha=$Commit;treeSha=$tree;placeSha256=$firstBuildHash;lane="task-23";cases=$validCases;rawCatalog=[ordered]@{status="FOOD_CHAIN_TESTS_OK";failed=0;testCount=1;results=@($rawResult)};catalogEntries=@($catalogNames|ForEach-Object{[ordered]@{name=$_;status="PASS";rawResultIndexes=if($_ -ceq "console"){@()}else{@(0)}}})}
+$validCatalog = [ordered]@{schemaVersion=1;status="PASS";rcSha=$Commit;treeSha=$tree;placeSha256=$firstBuildHash;lane="task-23";fixtureSynthetic=$true;cases=$validCases;rawCatalog=[ordered]@{status="FOOD_CHAIN_TESTS_OK";failed=0;passed=$rawResults.Count;testCount=$rawResults.Count;results=$rawResults};catalogEntries=@($catalogNames|ForEach-Object{[ordered]@{name=$_;status="PASS";rawResultIndexes=if($_ -ceq "console"){@()}else{@($catalogNames.IndexOf($_) - $(if($catalogNames.IndexOf($_) -gt 15){1}else{0}))}}})}
 $validEnvelope = [ordered]@{status="PASS";terminal=$true;interrupted=$false;cleanupClosed=$true;attempts=@([ordered]@{status="PASS"})}
 
 Add-NegativeFixture "malformed-input" "RELEASE_INVALID_COMMIT_SHA" "Assert-ReleaseSha malformed" { Assert-ReleaseSha "not-a-sha" }
@@ -165,10 +168,12 @@ Remove-Item -LiteralPath $candidateFixture -Recurse -Force
 
 $tree = (& git -C $root rev-parse 'HEAD^{tree}').Trim()
 $header = [ordered]@{ rcSha=$Commit; treeSha=$tree; placeSha256=$firstBuildHash; lane="task-23"; phase="premanifest"; capturedAt=[DateTimeOffset]::Now.ToString("o") }
-$positiveReport = [ordered]@{ schemaVersion=1; status="PASS"; rcSha=$Commit; treeSha=$tree; placeSha256=$firstBuildHash; lane="task-23"; phase="premanifest"; manifestRead=$false; manifestPresent=$false; positiveCount=$positive.Count; expectedPositiveCount=23; buildReproducible=$true; buildSmoke=$true; commerceEnabled=$false; publishRefused=$publishRefused; rollbackDryRun=$true; checklistStatus="PendingExternal"; entries=@($positive); capturedAt=$header.capturedAt }
+$positiveFailures = @($positive | Where-Object { $_.status -cne "PASS" })
+$positiveReport = [ordered]@{ schemaVersion=1; status=if($positiveFailures.Count -eq 0){"PASS"}else{"FAIL"}; rcSha=$Commit; treeSha=$tree; placeSha256=$firstBuildHash; lane="task-23"; phase="premanifest"; manifestRead=$false; manifestPresent=$false; positiveCount=@($positive|Where-Object status -ceq "PASS").Count; expectedPositiveCount=23; mappedTaskCount=$positive.Count; buildReproducible=$true; buildSmoke=$true; commerceEnabled=$false; publishRefused=$publishRefused; rollbackDryRun=$true; checklistStatus="PendingExternal"; failures=@($positiveFailures|ForEach-Object{"task-$($_.task):$($_.status):$($_.observable)"}); entries=@($positive); capturedAt=$header.capturedAt }
 $negativeReport = [ordered]@{ schemaVersion=1; status="PASS"; rcSha=$Commit; treeSha=$tree; placeSha256=$firstBuildHash; lane="task-23"; phase="premanifest"; manifestRead=$false; negativeCount=$negative.Count; expectedNegativeCount=23; entries=@($negative); capturedAt=$header.capturedAt }
 Assert-ReleaseNegativeReplay -Report $negativeReport -Commit $Commit
 Write-FoodChainJson $positiveReport (Join-Path $output "premanifest-positive.json") 100
 Write-FoodChainJson $negativeReport (Join-Path $output "premanifest-negative.json") 100
 [IO.File]::WriteAllText((Join-Path $output "premanifest-negative.txt"), (($negative | ForEach-Object { "rcSha=$Commit task=$($_.task) fixture=$($_.fixture) expectedFailure=$($_.expectedFailure) capturedFailure=$($_.capturedFailure) invocation=$($_.invocation) rejected=$($_.rejected) artifact=$($_.artifact)" }) -join [Environment]::NewLine), [Text.UTF8Encoding]::new($false))
 $positiveReport | ConvertTo-Json -Depth 100
+if ($positiveReport.status -cne "PASS") { throw "RELEASE_REPLAY_TASK_BEHAVIOR_INCOMPLETE:$($positiveFailures.Count)" }
