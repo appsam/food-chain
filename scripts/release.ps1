@@ -51,6 +51,8 @@ if ($Action -ceq "ValidateConfig") {
     $identity = [ordered]@{ schemaVersion=1; status="PASS"; rcSha=$Commit; treeSha=$tree; lane="task-23"; placeSha256=Get-FoodChainSha256 $candidateBuild; placeBytes=(Get-Item -LiteralPath $candidateBuild).Length; manifestPresent=$false; isFrozenCandidate=$false; candidate=$candidateBuild; capturedAt=[DateTimeOffset]::Now.ToString("o") }
     Write-FoodChainJson $identity $identityPath 30
     Set-ReleaseReadOnly $candidateBuild
+    Set-ReleaseReadOnly $identityPath
+    Set-ReleaseReadOnly $candidate -Directory
     Assert-StudioCandidateIdentity -CandidatePath $candidateBuild -Commit $Commit -TreeSha $tree | Out-Null
     $result = $identity
 } elseif ($Action -ceq "GenerateManifest") {

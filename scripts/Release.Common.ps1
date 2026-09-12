@@ -87,7 +87,10 @@ function Assert-ReadOnlyFile {
 function Assert-ReadOnlyDirectory {
     param([Parameter(Mandatory)][string]$Path)
     if (-not (Test-Path -LiteralPath $Path -PathType Container)) { throw "RELEASE_CANDIDATE_DIRECTORY_MISSING:$Path" }
-    if ($IsWindows) { return }
+    if ($IsWindows) {
+        if (-not (Get-Item -LiteralPath $Path -Force).IsReadOnly) { throw "RELEASE_CANDIDATE_DIRECTORY_WRITABLE:$Path" }
+        return
+    }
     $mode = [IO.File]::GetUnixFileMode($Path)
     $writes = [IO.UnixFileMode]::UserWrite -bor [IO.UnixFileMode]::GroupWrite -bor [IO.UnixFileMode]::OtherWrite
     if (($mode -band $writes) -ne 0) { throw "RELEASE_CANDIDATE_DIRECTORY_WRITABLE:$Path" }
@@ -113,6 +116,8 @@ function Assert-StudioCandidateIdentity {
     if ([bool](Get-ReleaseProperty $identity "manifestPresent") -or [bool](Get-ReleaseProperty $identity "isFrozenCandidate")) { throw "RELEASE_STUDIO_CANDIDATE_ORDER_INVALID" }
     if (Test-Path -LiteralPath (Join-Path (Split-Path -Parent $candidate) "release-manifest.json")) { throw "RELEASE_STUDIO_CANDIDATE_MANIFEST_FORBIDDEN" }
     Assert-ReadOnlyFile $candidate
+    Assert-ReadOnlyFile $identityPath
+    Assert-ReadOnlyDirectory (Split-Path -Parent $candidate)
     return $identity
 }
 
@@ -189,14 +194,48 @@ function Assert-StudioCatalogEvidence {
         if ($indexes.Count -eq 0) { throw "RELEASE_STUDIO_CATALOG_SOURCE_INVALID:$name" }
         foreach ($index in $indexes) {
             if ([int]$index -lt 0 -or [int]$index -ge $rawResults.Count -or (Get-ReleaseProperty $rawResults[[int]$index] "status") -cne "PASS") { throw "RELEASE_STUDIO_CATALOG_SOURCE_FAILED:$name" }
+            if (-not (Test-StudioCatalogRawResultEligibility -Category $name -Result $rawResults[[int]$index])) { throw "RELEASE_STUDIO_CATALOG_SOURCE_INELIGIBLE:${name}:$index" }
         }
     }
+}
+
+function Test-StudioCatalogRawResultEligibility {
+    param([Parameter(Mandatory)][string]$Category, [Parameter(Mandatory)]$Result)
+    $rules = [ordered]@{
+        gadgets = @{ suites=@("gadget-transactions"); tests=@(); classes=@() }
+        recipes = @{ suites=@("crafting"); tests=@(); classes=@() }
+        abilities = @{ suites=@("ability_pipeline"); tests=@(); classes=@() }
+        utilities = @{ suites=@("match"); tests=@("*utilities*"); classes=@() }
+        combat_trade_rewind = @{ suites=@("combat"); tests=@("combat-trade-rewind-current-veto-and-ledger-expiry"); classes=@() }
+        transition_atomic = @{ suites=@(); tests=@("*transition*"); classes=@() }
+        ability_pipeline = @{ suites=@("ability_pipeline"); tests=@(); classes=@() }
+        spawn_fallback = @{ suites=@("match"); tests=@("spawn_fallback"); classes=@() }
+        score_ledger = @{ suites=@("match"); tests=@("score_ledger"); classes=@() }
+        persistence = @{ suites=@("persistence"); tests=@(); classes=@() }
+        receipts = @{ suites=@("receipts"); tests=@(); classes=@() }
+        reconnect = @{ suites=@(); tests=@("*reconnect*"); classes=@() }
+        "late-join" = @{ suites=@(); tests=@("*late-join*"); classes=@() }
+        localization = @{ suites=@(); tests=@("*localization*"); classes=@() }
+        accessibility = @{ suites=@(); tests=@("*accessibility*"); classes=@() }
+        performance = @{ suites=@(); tests=@("*performance*"); classes=@() }
+        "critical-injections" = @{ suites=@("adversarial"); tests=@(); classes=@("failure") }
+    }
+    if (-not $rules.Contains($Category)) { return $false }
+    $rule = $rules[$Category]
+    $suite = [string](Get-ReleaseProperty $Result "suite")
+    $test = [string](Get-ReleaseProperty $Result "test")
+    $class = [string](Get-ReleaseProperty $Result "class")
+    $suiteMatch = $rule.suites.Count -eq 0 -or $suite -in $rule.suites
+    $testMatch = $rule.tests.Count -eq 0
+    foreach ($pattern in $rule.tests) { if ($test -like $pattern) { $testMatch = $true; break } }
+    $classMatch = $rule.classes.Count -eq 0 -or $class -in $rule.classes
+    return $suiteMatch -and $testMatch -and $classMatch
 }
 
 function Set-ReleaseReadOnly {
     param([Parameter(Mandatory)][string]$Path, [switch]$Directory)
     if ($IsWindows) {
-        if (-not $Directory) { (Get-Item -LiteralPath $Path -Force).IsReadOnly = $true }
+        (Get-Item -LiteralPath $Path -Force).IsReadOnly = $true
         return
     }
     $mode = if ($Directory) { "555" } else { "444" }
