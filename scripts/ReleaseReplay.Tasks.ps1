@@ -121,9 +121,14 @@ function Get-ReleaseReplayRuntimeEntries {
             $runtime = $null
         }
     }
+    $runtimeFailureArtifact = $null
+    if ($null -eq $runtime) {
+        $runtimeFailureArtifact = Join-Path (Split-Path -Parent $RuntimeReportPath) "runtime-prerequisite-failure.json"
+        Write-FoodChainJson ([ordered]@{schemaVersion=1;status="FAIL";reason=$reason;requiredArtifact=$RuntimeReportPath;rcSha=$Commit;treeSha=$TreeSha;placeSha256=$PlaceSha256}) $runtimeFailureArtifact 20
+    }
     foreach ($specification in $specifications) {
         if ($null -eq $runtime) {
-            New-ReleaseReplayTaskEntry -Task $specification.task -Status "INCONCLUSIVE" -Criterion $specification.criterion -Invocation "Studio TestRunner raw catalog bound to rcSha/tree/place" -Observable $reason -Artifact $RuntimeReportPath
+            New-ReleaseReplayTaskEntry -Task $specification.task -Status "INCONCLUSIVE" -Criterion $specification.criterion -Invocation "Studio TestRunner raw catalog bound to rcSha/tree/place" -Observable $reason -Artifact $runtimeFailureArtifact
             continue
         }
         if ($specification.task -eq 22) {
@@ -199,9 +204,14 @@ function Invoke-ReleaseReplayTasks {
             $task20Observable = "RELEASE_REPLAY_TASK20_EVIDENCE_MALFORMED:$($_.Exception.Message)"
         }
     }
-    $entries.Add((New-ReleaseReplayTaskEntry -Task 20 -Status $task20Status -Criterion $map[19].criterion -Invocation "tests/Test-Todo20Balance.ps1 exact-SHA raw result import" -Observable $task20Observable -Artifact $task20Report))
+    $task20Artifact = $task20Report
+    if (-not (Test-Path -LiteralPath $task20Report -PathType Leaf)) {
+        $task20Artifact = Join-Path $OutputDirectory "task-20-prerequisite-failure.json"
+        Write-FoodChainJson ([ordered]@{schemaVersion=1;status="FAIL";reason=$task20Observable;requiredArtifact=$task20Report;rcSha=$Commit;treeSha=$TreeSha;placeSha256=$PlaceSha256}) $task20Artifact 20
+    }
+    $entries.Add((New-ReleaseReplayTaskEntry -Task 20 -Status $task20Status -Criterion $map[19].criterion -Invocation "tests/Test-Todo20Balance.ps1 exact-SHA raw result import" -Observable $task20Observable -Artifact $task20Artifact))
 
     $task23Report = Join-Path $OutputDirectory "task-23-report.json"
     $entries.Add((Invoke-ReleaseReplayProcessTask -Root $Root -Task 23 -Criterion $map[22].criterion -Script "tests/Test-Todo23Release.ps1" -Arguments @("-ReportPath", $task23Report) -Artifact (Join-Path $OutputDirectory "task-23-process.json") -ReportPath $task23Report))
-    return @($entries | Sort-Object task)
+    return @($entries | Sort-Object { [int]$_.task })
 }

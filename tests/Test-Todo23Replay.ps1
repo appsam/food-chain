@@ -47,7 +47,7 @@ try {
     $sourceOnlyPath = Join-Path $fixtureRoot "source-only.json"
     Write-FoodChainJson ([ordered]@{status="PASS";rcSha=$commit;treeSha=$tree;placeSha256=$placeHash;entries=@([ordered]@{task=3;status="PASS";source="src"})}) $sourceOnlyPath 20
     $sourceOnly = @(Get-ReleaseReplayRuntimeEntries $sourceOnlyPath $commit $tree $placeHash)
-    Add-Check "source-only-evidence-rejected" (@($sourceOnly | Where-Object status -ceq "PASS").Count -eq 0 -and @($sourceOnly | Where-Object observable -cne "RELEASE_REPLAY_RUNTIME_RAW_RESULTS_MISSING").Count -eq 0) "statuses=$($sourceOnly.status -join ',') observables=$($sourceOnly.observable | Select-Object -Unique)"
+    Add-Check "source-only-evidence-rejected" (@($sourceOnly | Where-Object status -ceq "PASS").Count -eq 0 -and @($sourceOnly | Where-Object observable -cne "RELEASE_REPLAY_RUNTIME_RAW_RESULTS_MISSING").Count -eq 0 -and @($sourceOnly | Where-Object { -not (Test-Path -LiteralPath $_.artifact -PathType Leaf) }).Count -eq 0) "statuses=$($sourceOnly.status -join ',') observables=$($sourceOnly.observable | Select-Object -Unique)"
 
     $stalePath = Join-Path $fixtureRoot "stale.json"
     $stale = $valid | ConvertTo-Json -Depth 100 | ConvertFrom-Json -Depth 100; $stale.rcSha = "0" * 40
