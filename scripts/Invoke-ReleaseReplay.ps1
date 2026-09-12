@@ -4,7 +4,8 @@ param(
     [Parameter(Mandatory)][string]$Todos,
     [Parameter(Mandatory)][ValidateSet("premanifest")][string]$Phase,
     [Parameter(Mandatory)][switch]$PositiveAndNegative,
-    [Parameter(Mandatory)][string]$OutputDir
+    [Parameter(Mandatory)][string]$OutputDir,
+    [string]$RuntimeReportPath
 )
 
 Set-StrictMode -Version Latest
@@ -58,7 +59,7 @@ $rollback = Get-ReleaseJson $rollbackPath
 if (-not $rollback.dryRun -or $rollback.mutationPerformed -or $rollback.publishAttempted) { throw "RELEASE_REPLAY_ROLLBACK_SHAPE_INVALID" }
 
 $tree = (& git -C $root rev-parse 'HEAD^{tree}').Trim()
-$runtimeReportPath = Join-Path $output "studio-catalog-input.json"
+$runtimeReportPath = if ([string]::IsNullOrWhiteSpace($RuntimeReportPath)) { Join-Path $output "studio-catalog-input.json" } else { Assert-FoodChainDescendant -Root $root -Path $RuntimeReportPath -FailureName "RELEASE_REPLAY_RUNTIME_OUTSIDE_ROOT" }
 $positive = @(Invoke-ReleaseReplayTasks -Root $root -Commit $Commit -TreeSha $tree -PlaceSha256 $firstBuildHash -OutputDirectory $output -BuildReportPath $repeatReport -RuntimeReportPath $runtimeReportPath)
 
 $negative = [System.Collections.Generic.List[object]]::new()

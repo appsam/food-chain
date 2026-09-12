@@ -738,6 +738,7 @@ if ($Lane -ceq "task-23") {
     $qa["sharedOracle"] = [ordered]@{ readinessInnerSeconds=60; readinessWatchdogSeconds=75; postReadinessWindowSeconds=525; cleanupSeconds=15; totalSeconds=615; terminalEndTestCount=1; conditionalLeaveTest=$true; editModeAndZeroChildRequired=$true }
     $qa["rawCatalog"] = $catalogCapture.result
     $qa["rawCatalogArtifact"] = (Join-Path $evidence "studio-catalog-raw.json")
+    $qa["evidenceChildren"] = @($qa.rawCatalogArtifact) + @($caseResults | ForEach-Object { Join-Path $evidence "studio-$($_.case).json" })
     $qa["catalogEntries"] = $catalogEntries
     if ($catalogCapture.result.status -cne "FOOD_CHAIN_TESTS_OK" -or @($catalogEntries | Where-Object { $_.status -cne "PASS" }).Count -gt 0) { $qa.status = "FAIL" }
     Assert-StudioCatalogEvidence -Report $qa -Commit $Commit -TreeSha $qa.treeSha -PlaceSha256 $qa.placeSha256
