@@ -8,7 +8,6 @@ param(
     [string]$Players = "6,8",
     [string]$Devices = "desktop,gamepad,phone,tablet",
     [string]$Latency = "50,150",
-    [string]$StudioReport,
     [Parameter(Mandatory)][string]$OutputDir,
     [ValidateRange(30, 900)][int]$TimeoutSeconds = 300
 )
@@ -36,12 +35,6 @@ $beforeManifest = Get-FoodChainSha256 $manifestPath
 if ($beforeManifest -cne [string](Get-ReleaseProperty $record "manifestSha256")) { throw "FINAL_LANE_REGISTRY_MANIFEST_HASH_MISMATCH:$lane" }
 New-Item -ItemType Directory -Path $output -Force | Out-Null
 
-function Write-FinalFailure {
-    param([string]$Path, [string]$Fixture, [string]$Failure)
-    $text = "rcSha=$Commit`nstatus=EXPECTED_FAILURE`nlane=$lane`nfixture=$Fixture`nrejected=$Failure`n"
-    [IO.File]::WriteAllText($Path, $text, [Text.UTF8Encoding]::new($false))
-}
-
 function Get-Premanifest {
     $manifestObject = Get-ReleaseJson $manifestPath
     $entry = Get-ReleaseProperty (Get-ReleaseProperty (Get-ReleaseProperty $manifestObject "hashDomain") "evidence") "premanifest"
@@ -52,28 +45,55 @@ function Get-Premanifest {
     return $report
 }
 
+function Invoke-FinalAudit {
+    param([Parameter(Mandatory)][string[]]$Arguments, [Parameter(Mandatory)][string]$Name)
+    $invocation = @("-NoProfile", "-NonInteractive", "-File", (Join-Path $root "scripts/FinalAudit.ps1")) + $Arguments
+    $process = Invoke-FoodChainProcess -FileName (Get-FoodChainPowerShellPath) -Arguments $invocation -WorkingDirectory $root -TimeoutSeconds $TimeoutSeconds
+    return [ordered]@{name=$Name;invocation=($invocation -join ' ');exitCode=$process.exitCode;timedOut=$process.timedOut;stdout=$process.stdout;stderr=$process.stderr}
+}
+
+function Assert-FinalAuditPass {
+    param([Parameter(Mandatory)]$Run)
+    if ($Run.timedOut -or $Run.exitCode -ne 0) { throw "FINAL_AUDIT_FAILED:$($Run.name):exit=$($Run.exitCode):stdout=$($Run.stdout):stderr=$($Run.stderr)" }
+}
+
+function Assert-FinalAuditFailure {
+    param([Parameter(Mandatory)]$Run, [Parameter(Mandatory)][string]$Expected)
+    $observable = "$($Run.stdout)`n$($Run.stderr)"
+    if ($Run.timedOut -or $Run.exitCode -eq 0 -or -not $observable.Contains($Expected)) { throw "FINAL_NEGATIVE_FIXTURE_NOT_REJECTED:$($Run.name):expected=$Expected:exit=$($Run.exitCode):output=$observable" }
+}
+
 if ($Suite -ceq "final-compliance") {
     if (-not $Plan) { throw "FINAL_COMPLIANCE_PLAN_REQUIRED" }
     $planPath = Assert-FoodChainDescendant -Root $root -Path $Plan -FailureName "FINAL_COMPLIANCE_PLAN_OUTSIDE_LANE"
-    $planText = Get-Content -LiteralPath $planPath -Raw
-    $pre = Get-Premanifest
-    $entries = @(Get-ReleaseProperty $pre "entries")
-    $tasks = @($entries | ForEach-Object { [int](Get-ReleaseProperty $_ "task") })
-    if ($entries.Count -ne 23 -or @($tasks | Select-Object -Unique).Count -ne 23 -or @(Compare-Object @($tasks | Sort-Object) @(1..23)).Count -ne 0 -or @($entries | Where-Object { (Get-ReleaseProperty $_ "status") -cne "PASS" }).Count -gt 0) { throw "FINAL_COMPLIANCE_TASK_MAPPING_INVALID" }
-    if (-not $planText.Contains("## Final verification wave")) { throw "FINAL_COMPLIANCE_PLAN_MALFORMED" }
-    $mapping = [System.Collections.Generic.List[object]]::new()
-    foreach ($task in 1..23) {
-        $section = [regex]::Match($planText, "(?ms)^- \[ \] $task\. .*?(?=^- \[ \] |^## Final verification wave)").Value
-        if (-not $section.Contains("What to do:") -or -not $section.Contains("Must NOT do:") -or -not $section.Contains("Acceptance criteria (agent-executable):")) { throw "FINAL_COMPLIANCE_PLAN_CONTRACT_MISSING:$task" }
-        $entry = @($entries | Where-Object { [int](Get-ReleaseProperty $_ "task") -eq $task })[0]
-        $mapping.Add([ordered]@{task=$task;status=$entry.status;criterion=$entry.criterion;artifact=$entry.artifact;planContractSha256=[Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($section))).ToLowerInvariant()})
-    }
-    $reduced = @($entries | Where-Object { [int](Get-ReleaseProperty $_ "task") -ne 16 })
-    $captured = if ($reduced.Count -ne 23) { "FINAL_COMPLIANCE_TASK_MAPPING_INVALID:missing=16" } else { "UNEXPECTED_SUCCESS" }
-    if ($captured -ceq "UNEXPECTED_SUCCESS") { throw "FINAL_COMPLIANCE_NEGATIVE_FIXTURE_PASSED" }
+    $auditReport = Join-Path $output "F1-plan-compliance-audit.json"
+    $positive = Invoke-FinalAudit @("-Mode","compliance","-Commit",$Commit,"-Plan",$planPath,"-Manifest",$manifestPath,"-ReportPath",$auditReport) "compliance-positive"
+    Assert-FinalAuditPass $positive
+    $fixtureRoot = Join-Path $output "fixtures/F1-task16"
+    New-Item -ItemType Directory -Path $fixtureRoot -Force | Out-Null
+    $manifestFixture = Get-ReleaseJson $manifestPath | ConvertTo-Json -Depth 100 | ConvertFrom-Json -Depth 100
+    $preRecord = Get-ReleaseProperty (Get-ReleaseProperty (Get-ReleaseProperty $manifestFixture "hashDomain") "evidence") "premanifest"
+    $pre = Get-ReleaseJson ([string](Get-ReleaseProperty $preRecord "path")) | ConvertTo-Json -Depth 100 | ConvertFrom-Json -Depth 100
+    $pre.entries = @($pre.entries | Where-Object { [int]$_.task -ne 16 })
+    $removedPre = Join-Path $fixtureRoot "premanifest-task16-removed.json"
+    Write-FoodChainJson $pre $removedPre 100
+    $preRecord.path = $removedPre; $preRecord.sha256 = Get-FoodChainSha256 $removedPre
+    $removedManifest = Join-Path $fixtureRoot "release-manifest-task16-removed.json"
+    Write-FoodChainJson $manifestFixture $removedManifest 100
+    $removed = Invoke-FinalAudit @("-Mode","compliance","-Commit",$Commit,"-Plan",$planPath,"-Manifest",$removedManifest) "task16-removed"
+    Assert-FinalAuditFailure $removed "FINAL_COMPLIANCE_TASK_MAPPING_INVALID"
+    $pre.rcSha = "0" * 40
+    $stalePre = Join-Path $fixtureRoot "premanifest-task16-stale.json"
+    Write-FoodChainJson $pre $stalePre 100
+    $preRecord.path = $stalePre; $preRecord.sha256 = Get-FoodChainSha256 $stalePre
+    $staleManifest = Join-Path $fixtureRoot "release-manifest-task16-stale.json"
+    Write-FoodChainJson $manifestFixture $staleManifest 100
+    $stale = Invoke-FinalAudit @("-Mode","compliance","-Commit",$Commit,"-Plan",$planPath,"-Manifest",$staleManifest) "task16-stale"
+    Assert-FinalAuditFailure $stale "FINAL_COMPLIANCE_PREMANIFEST_IDENTITY_INVALID"
     $failure = Join-Path $output "F1-plan-compliance-failure.txt"
-    Write-FinalFailure $failure "task-16-evidence-removed" $captured
-    $result = [ordered]@{schemaVersion=1;status="PASS";decision="PENDING_INDEPENDENT_REVIEW";rcSha=$Commit;lane=$lane;plan=$planPath;planSha256=Get-FoodChainSha256 $planPath;manifest=$manifestPath;manifestSha256=$beforeManifest;mappedTaskCount=23;mapping=@($mapping);negativeFixture=$failure;capturedAt=[DateTimeOffset]::Now.ToString("o")}
+    [IO.File]::WriteAllText($failure, (@($removed,$stale) | ConvertTo-Json -Depth 20), [Text.UTF8Encoding]::new($false))
+    $audit = Get-ReleaseJson $auditReport
+    $result = [ordered]@{schemaVersion=1;status="PASS";decision="PENDING_INDEPENDENT_REVIEW";rcSha=$Commit;lane=$lane;plan=$planPath;planSha256=Get-FoodChainSha256 $planPath;manifest=$manifestPath;manifestSha256=$beforeManifest;mappedTaskCount=$audit.mappedTaskCount;requirementCount=$audit.requirementCount;mapping=$audit.mapping;negativeFixture=$failure;capturedAt=[DateTimeOffset]::Now.ToString("o")}
     Write-FoodChainJson $result (Join-Path $output "F1-plan-compliance.json") 60
 } elseif ($Suite -ceq "final-quality") {
     $checkReport = Join-Path $output "F2-check.json"
@@ -95,50 +115,94 @@ if ($Suite -ceq "final-compliance") {
     try { $checkValue = $check.stdout | ConvertFrom-Json -Depth 40 } catch { throw "FINAL_QUALITY_CHECK_OUTPUT_MALFORMED:$($_.Exception.Message)" }
     if ((Get-ReleaseProperty $checkValue "status") -cne "PASS" -or @((Get-ReleaseProperty $checkValue "checks") | Where-Object { (Get-ReleaseProperty $_ "name") -ceq "KnownDiagnostic" -or -not [bool](Get-ReleaseProperty $_ "passed") }).Count -gt 0) { throw "FINAL_QUALITY_DIAGNOSTIC_REJECTED" }
     Write-FoodChainJson $checkValue $checkReport 30
-    $pre = Get-Premanifest
-    if ([int](Get-ReleaseProperty $pre "mappedTaskCount") -ne 23 -or [int](Get-ReleaseProperty $pre "positiveCount") -ne 23) { throw "FINAL_QUALITY_TEST_EVIDENCE_INCOMPLETE" }
-    $budgetLimits = [ordered]@{"server-frame-p95"=16.7;"server-frame-p99"=33.3;"fixed-step-backlog"=2;"lua-memory-growth"=16;"total-memory-growth"=64;"instance-cleanup"=2;"remote-inbound"=8;"remote-outbound"=24;"remote-burst"=64;"ack-50"=180;"ack-150"=380;"convergence-150"=700;"desktop-frame-p95"=25;"gamepad-frame-p95"=25;"phone-frame-p95"=33.3;"tablet-frame-p95"=33.3;"client-frame-p99"=50}
-    $budgetFixtures = @($budgetLimits.GetEnumerator() | ForEach-Object { $injected=[double]$_.Value+1; [ordered]@{metric=$_.Key;limit=$_.Value;injected=$injected;rejected=$injected -gt [double]$_.Value;failure="FINAL_QUALITY_BUDGET_EXCEEDED:$($_.Key)"} })
-    if (@($budgetFixtures | Where-Object { -not $_.rejected }).Count -gt 0) { throw "FINAL_QUALITY_OVER_BUDGET_FIXTURE_PASSED" }
+    $testRuns = [System.Collections.Generic.List[object]]::new()
+    $localTestRoot = Join-Path $root ".tmp/final-quality-tests"
+    if (Test-Path -LiteralPath $localTestRoot) { throw "FINAL_QUALITY_LOCAL_TEST_ROOT_EXISTS:$localTestRoot" }
+    New-Item -ItemType Directory -Path $localTestRoot | Out-Null
+    $testSpecs = @(
+        [ordered]@{name="catalog-validator";script="tests/Test-Todo23CatalogGuard.ps1";args=@("-ReportPath",(Join-Path $localTestRoot "catalog-validator.json"))},
+        [ordered]@{name="integration-contract";script="tests/Test-Todo23Integration.ps1";args=@("-ReportPath",(Join-Path $localTestRoot "integration-contract.json"))},
+        [ordered]@{name="release-security";script="tests/Test-Todo23Release.ps1";args=@("-ReportPath",(Join-Path $localTestRoot "release-security.json"))},
+        [ordered]@{name="receipt-persistence-replay";script="tests/Test-Todo23Replay.ps1";args=@("-ReportPath",(Join-Path $localTestRoot "replay.json"))},
+        [ordered]@{name="balance";script="tests/Test-Todo20Balance.ps1";args=@()},
+        [ordered]@{name="adversarial-thresholds";script="tests/Test-Todo21Adversarial.ps1";args=@("-EvidenceDir",(Join-Path $localTestRoot "adversarial"))}
+    )
+    foreach ($spec in $testSpecs) {
+        $run = Invoke-FoodChainProcess -FileName (Get-FoodChainPowerShellPath) -Arguments (@("-NoProfile","-NonInteractive","-File",(Join-Path $root $spec.script)) + $spec.args) -WorkingDirectory $root -TimeoutSeconds $TimeoutSeconds
+        $testRuns.Add([ordered]@{name=$spec.name;script=$spec.script;exitCode=$run.exitCode;timedOut=$run.timedOut;stdout=$run.stdout;stderr=$run.stderr})
+        if ($run.timedOut -or $run.exitCode -ne 0) { throw "FINAL_QUALITY_PROJECT_TEST_FAILED:$($spec.name):exit=$($run.exitCode):stdout=$($run.stdout):stderr=$($run.stderr)" }
+    }
+    $projectTestEvidence = Join-Path $output "F2-project-tests"
+    Copy-Item -LiteralPath $localTestRoot -Destination $projectTestEvidence -Recurse
+    Remove-Item -LiteralPath $localTestRoot -Recurse -Force
+    $metricSource = Get-Content -LiteralPath (Join-Path $root "tests/security/AdversarialSuite.luau") -Raw
+    $limits = [ordered]@{}
+    foreach ($match in [regex]::Matches($metricSource, '\{ name = "([^"]+)", statistic = "([^"]+)", unit = "([^"]+)", threshold = ([0-9.]+) \}')) { $limits[$match.Groups[1].Value] = [double]$match.Groups[4].Value }
+    if ($limits.Count -ne 12) { throw "FINAL_QUALITY_METRIC_CONFIG_INVALID:$($limits.Count)" }
+    $metricFixtureRoot = Join-Path $output "fixtures/F2-thresholds"
+    New-Item -ItemType Directory -Path $metricFixtureRoot -Force | Out-Null
+    $happyMetrics = @($limits.Keys | ForEach-Object { [ordered]@{name=$_;threshold=[double]$limits[$_];value=[double]$limits[$_]} })
+    $happyPath = Join-Path $metricFixtureRoot "all-at-limit.json"
+    Write-FoodChainJson ([ordered]@{metrics=$happyMetrics}) $happyPath 20
+    $qualityAudit = Join-Path $output "F2-threshold-audit.json"
+    $qualityPass = Invoke-FinalAudit @("-Mode","quality","-Commit",$Commit,"-SourceRoot",$root,"-Metrics",$happyPath,"-ReportPath",$qualityAudit) "quality-at-limit"
+    Assert-FinalAuditPass $qualityPass
+    $budgetFixtures = [System.Collections.Generic.List[object]]::new()
+    foreach ($name in $limits.Keys) {
+        $fixtureMetrics = @($happyMetrics | ForEach-Object { [ordered]@{name=$_.name;threshold=$_.threshold;value=$_.value} })
+        @($fixtureMetrics | Where-Object name -ceq $name)[0].value = [double]$limits[$name] + 1
+        $fixturePath = Join-Path $metricFixtureRoot "$name-over.json"
+        Write-FoodChainJson ([ordered]@{metrics=$fixtureMetrics}) $fixturePath 20
+        $fixtureRun = Invoke-FinalAudit @("-Mode","quality","-Commit",$Commit,"-SourceRoot",$root,"-Metrics",$fixturePath) "threshold-$name"
+        Assert-FinalAuditFailure $fixtureRun "FINAL_QUALITY_BUDGET_EXCEEDED:$name"
+        $budgetFixtures.Add([ordered]@{metric=$name;limit=$limits[$name];fixture=$fixturePath;validatorExit=$fixtureRun.exitCode;observable=("$($fixtureRun.stdout)`n$($fixtureRun.stderr)").Trim()})
+    }
     $failure = Join-Path $output "F2-code-quality-failure.txt"
-    Write-FinalFailure $failure "KnownDiagnostic-and-over-budget-matrix" (($budgetFixtures.failure) -join ',')
+    [IO.File]::WriteAllText($failure, ($budgetFixtures | ConvertTo-Json -Depth 20), [Text.UTF8Encoding]::new($false))
     $detail = Join-Path $output "F2-code-quality.json"
-    $result = [ordered]@{schemaVersion=1;status="PASS";decision="PENDING_INDEPENDENT_REVIEW";rcSha=$Commit;lane=$lane;candidateRebuilt=$false;buildSha256=$beforeBuild;manifestSha256=$beforeManifest;checkReport=$checkReport;testEvidenceTasks=23;thresholdFailureFixtures=$budgetFixtures;negativeFixture=$failure;capturedAt=[DateTimeOffset]::Now.ToString("o")}
+    $result = [ordered]@{schemaVersion=1;status="PASS";decision="PENDING_INDEPENDENT_REVIEW";rcSha=$Commit;lane=$lane;candidateRebuilt=$false;buildSha256=$beforeBuild;manifestSha256=$beforeManifest;checkReport=$checkReport;projectChecks=@($testRuns);projectTestEvidence=$projectTestEvidence;coverage=@("quality","security","receipts","persistence","balance","release","catalog");thresholdValidator=$qualityAudit;thresholdFailureFixtures=@($budgetFixtures);negativeFixture=$failure;capturedAt=[DateTimeOffset]::Now.ToString("o")}
     Write-FoodChainJson $result $detail 30
     Compress-Archive -LiteralPath @($detail,$checkReport,$failure) -DestinationPath (Join-Path $output "F2-code-quality.zip") -CompressionLevel Optimal
 } elseif ($Suite -ceq "final-studio") {
     if ($Catalog -cne "full" -or $Players -cne "6,8" -or $Devices -cne "desktop,gamepad,phone,tablet" -or $Latency -cne "50,150") { throw "FINAL_STUDIO_MATRIX_INVALID" }
-    $runtimeReport = $StudioReport
-    if (-not $runtimeReport) {
-        $runtimeOutput = Join-Path $output "runtime"
-        & (Join-Path $root "scripts/run-studio-multiplayer.ps1") -Place (Join-Path $candidate "food-chain.rbxlx") -Commit $Commit -Lane F3 -Players @(6,8) -Devices @("desktop","gamepad","phone","tablet") -Latency @(50,150) -OutputDir $runtimeOutput
-        if ($LASTEXITCODE -ne 0) { throw "FINAL_STUDIO_RUNTIME_FAILED" }
-        $runtimeReport = Join-Path $runtimeOutput "studio-catalog.json"
-    }
+    $runtimeOutput = Join-Path $output "runtime"
+    & (Join-Path $root "scripts/run-studio-multiplayer.ps1") -Place (Join-Path $candidate "food-chain.rbxlx") -Commit $Commit -Lane F3 -Players @(6,8) -Devices @("desktop","gamepad","phone","tablet") -Latency @(50,150) -OutputDir $runtimeOutput
+    if ($LASTEXITCODE -ne 0) { throw "FINAL_STUDIO_RUNTIME_FAILED" }
+    $runtimeReport = Join-Path $runtimeOutput "studio-catalog.json"
+    $studioAudit = Join-Path $output "F3-studio-audit.json"
+    $studioPass = Invoke-FinalAudit @("-Mode","studio","-Commit",$Commit,"-StudioReport",$runtimeReport,"-ReportPath",$studioAudit) "studio-exact-sha-full-catalog"
+    Assert-FinalAuditPass $studioPass
     $studio = Get-ReleaseJson $runtimeReport
-    Assert-StudioCatalogEvidence -Report $studio -Commit $Commit -TreeSha $tree -PlaceSha256 $beforeBuild
+    $missing = $studio | ConvertTo-Json -Depth 100 | ConvertFrom-Json -Depth 100
+    $missing.runtimeWitnesses = @($missing.runtimeWitnesses | Select-Object -First 7)
+    $missingPath = Join-Path $output "fixtures/F3-missing-coordinate.json"
+    Write-FoodChainJson $missing $missingPath 100
+    $missingRun = Invoke-FinalAudit @("-Mode","studio","-Commit",$Commit,"-StudioReport",$missingPath) "missing-runtime-coordinate"
+    Assert-FinalAuditFailure $missingRun "RELEASE_STUDIO_CATALOG_RUNTIME_MATRIX_COUNT_INVALID:7"
     $failureText = Join-Path $output "F3-studio-manual-failure.txt"
-    Write-FinalFailure $failureText "missing-runtime-coordinate" "RELEASE_STUDIO_CATALOG_RUNTIME_MATRIX_COUNT_INVALID:7"
+    [IO.File]::WriteAllText($failureText, ($missingRun | ConvertTo-Json -Depth 20), [Text.UTF8Encoding]::new($false))
     $summary = Join-Path $output "F3-studio-manual.json"
     $result = [ordered]@{schemaVersion=1;status="PASS";decision="PENDING_INDEPENDENT_REVIEW";rcSha=$Commit;lane=$lane;catalog="full";players=@(6,8);devices=@("desktop","gamepad","phone","tablet");latencyMs=@(50,150);runtimeWitnessCount=8;studioReport=$runtimeReport;candidateRebuilt=$false;capturedAt=[DateTimeOffset]::Now.ToString("o")}
     Write-FoodChainJson $result $summary 30
-    Compress-Archive -LiteralPath @($summary,$runtimeReport) -DestinationPath (Join-Path $output "F3-studio-manual.zip") -CompressionLevel Optimal
+    $studioChildren = @(Get-ReleaseStudioEvidencePaths -Report $studio -StudioPath $runtimeReport -Root $runtimeOutput)
+    Compress-Archive -LiteralPath (@($summary,$studioAudit) + $studioChildren) -DestinationPath (Join-Path $output "F3-studio-manual.zip") -CompressionLevel Optimal
     Compress-Archive -LiteralPath $failureText -DestinationPath (Join-Path $output "F3-studio-manual-failure.zip") -CompressionLevel Optimal
 } else {
     if (-not $Plan) { throw "FINAL_SCOPE_PLAN_REQUIRED" }
     $planPath = Assert-FoodChainDescendant -Root $root -Path $Plan -FailureName "FINAL_SCOPE_PLAN_OUTSIDE_LANE"
-    $manifestObject = Get-ReleaseJson $manifestPath
-    $release = Get-ReleaseProperty (Get-ReleaseProperty $manifestObject "hashDomain") "release"
-    Assert-DisabledReleaseConfig $release
-    $source = (@(Get-ChildItem -LiteralPath (Join-Path $root "src") -Recurse -File) + @(Get-ChildItem -LiteralPath (Join-Path $root "config") -Recurse -File) | ForEach-Object { Get-Content -LiteralPath $_.FullName -Raw }) -join "`n"
-    function Assert-FinalScopeSource([string]$Text) { if ($Text.Contains("PaidPhase2DamageSku")) { throw "FINAL_SCOPE_FORBIDDEN_PAID_PHASE2_POWER" } }
-    Assert-FinalScopeSource $source
-    $captured = ""
-    try { Assert-FinalScopeSource ($source + "`nPaidPhase2DamageSku") } catch { $captured = $_.Exception.Message }
-    if (-not $captured.Contains("FINAL_SCOPE_FORBIDDEN_PAID_PHASE2_POWER")) { throw "FINAL_SCOPE_NEGATIVE_FIXTURE_PASSED" }
+    $scopeAudit = Join-Path $output "F4-scope-audit.json"
+    $scopePass = Invoke-FinalAudit @("-Mode","scope","-Commit",$Commit,"-Plan",$planPath,"-Manifest",$manifestPath,"-SourceRoot",$root,"-ReportPath",$scopeAudit) "scope-positive"
+    Assert-FinalAuditPass $scopePass
+    $fixtureRoot = Join-Path $output "fixtures/F4-paid-phase2"
+    foreach ($directory in @("src","config","assets")) { Copy-Item -LiteralPath (Join-Path $root $directory) -Destination (Join-Path $fixtureRoot $directory) -Recurse -Force }
+    $forbiddenPath = Join-Path $fixtureRoot "src/ReplicatedStorage/Shared/Config/PaidPhase2DamageSku.luau"
+    [IO.File]::WriteAllText($forbiddenPath, 'return { PaidPhase2DamageSku = 1 }', [Text.UTF8Encoding]::new($false))
+    $forbidden = Invoke-FinalAudit @("-Mode","scope","-Commit",$Commit,"-Plan",$planPath,"-Manifest",$manifestPath,"-SourceRoot",$fixtureRoot) "PaidPhase2DamageSku"
+    Assert-FinalAuditFailure $forbidden "FINAL_SCOPE_FORBIDDEN_CONTRACT:PaidPhase2DamageSku"
     $failure = Join-Path $output "F4-scope-fidelity-failure.txt"
-    Write-FinalFailure $failure "PaidPhase2DamageSku" $captured
-    $result = [ordered]@{schemaVersion=1;status="PASS";decision="PENDING_INDEPENDENT_REVIEW";rcSha=$Commit;lane=$lane;plan=$planPath;manifest=$manifestPath;commerceEnabled=$false;phase1IndirectAdvantage="disclosed-bounded-earned-counterable";forbiddenPhase2Power=$false;negativeFixture=$failure;capturedAt=[DateTimeOffset]::Now.ToString("o")}
+    [IO.File]::WriteAllText($failure, ($forbidden | ConvertTo-Json -Depth 20), [Text.UTF8Encoding]::new($false))
+    $scope = Get-ReleaseJson $scopeAudit
+    $result = [ordered]@{schemaVersion=1;status="PASS";decision="PENDING_INDEPENDENT_REVIEW";rcSha=$Commit;lane=$lane;plan=$planPath;manifest=$manifestPath;commerceEnabled=$false;phase1IndirectAdvantage=$scope.phase1IndirectAdvantage;directPhase2Power=$scope.directPhase2Power;randomMonetization=$scope.randomMonetization;copiedAssets=$scope.copiedAssets;unapprovedAction=$scope.unapprovedAction;negativeFixture=$failure;capturedAt=[DateTimeOffset]::Now.ToString("o")}
     Write-FoodChainJson $result (Join-Path $output "F4-scope-fidelity.json") 30
 }
 

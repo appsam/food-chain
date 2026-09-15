@@ -60,7 +60,7 @@ $resolvedCommit = Invoke-FinalLaneGit @("rev-parse", "$Commit^{commit}")
 if ($resolvedCommit -cne $Commit) { throw "FINAL_LANE_COMMIT_NOT_CANONICAL:requested=$Commit resolved=$resolvedCommit" }
 $head = Invoke-FinalLaneGit @("rev-parse", "HEAD")
 if ($head -cne $Commit) { throw "FINAL_LANE_WRONG_SHA:requested=$Commit head=$head" }
-$dirty = Invoke-FinalLaneGit @("status", "--porcelain", "--untracked-files=no")
+$dirty = Invoke-FinalLaneGit @("status", "--porcelain=v1", "--untracked-files=all")
 if ($dirty) { throw "FINAL_LANE_SOURCE_DIRTY:$dirty" }
 $tree = Invoke-FinalLaneGit @("rev-parse", "$Commit^{tree}")
 

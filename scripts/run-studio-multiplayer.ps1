@@ -460,6 +460,48 @@ return HttpService:JSONEncode(result)
     return [ordered]@{ testArgument=$TestArgument; processSeconds=[Math]::Round($watch.Elapsed.TotalSeconds,3); cleanupSeconds=$cleanup.seconds; editModeActive=[bool]$cleanupState.editModeActive; childProcessCount=@($cleanup.remaining).Count; result=$result }
 }
 
+function Set-StudioRuntimeProfile {
+    param(
+        [Parameter(Mandatory)][string]$StudioId,
+        [Parameter(Mandatory)][ValidateSet("desktop","gamepad","phone","tablet")][string]$Device,
+        [Parameter(Mandatory)][ValidateSet(50,150)][int]$LatencyMs
+    )
+    $form = @{desktop="Desktop";gamepad="Console";phone="Phone";tablet="Tablet"}[$Device]
+    $code = @"
+local HttpService = game:GetService("HttpService")
+local simulator = game:GetService("StudioDeviceSimulatorService")
+local targetForm = Enum.DeviceForm.$form
+local selectedId = nil
+for _, deviceId in simulator:GetDeviceListAsync() do
+    local info = simulator:GetDeviceInfoAsync(deviceId)
+    if info.DeviceForm == targetForm then
+        selectedId = deviceId
+        break
+    end
+end
+if selectedId == nil then error("FINAL_STUDIO_DEVICE_PROFILE_UNAVAILABLE:$Device") end
+simulator:SetDeviceAsync(selectedId)
+local observedId = simulator:GetDeviceAsync()
+local observedInfo = simulator:GetDeviceInfoAsync(observedId)
+local network = settings().Network
+network.InboundNetworkMinDelayMs = $LatencyMs
+network.OutboundNetworkMinDelayMs = $LatencyMs
+network.InboundNetworkJitterMs = 0
+network.OutboundNetworkJitterMs = 0
+network.InboundNetworkLossPercent = 0
+network.OutboundNetworkLossPercent = 0
+return HttpService:JSONEncode({
+    deviceProfile = {source="StudioDeviceSimulatorService", requested="$Device", deviceId=observedId, observedForm=tostring(observedInfo.DeviceForm), readbackMatched=observedId == selectedId and observedInfo.DeviceForm == targetForm},
+    networkProfile = {source="StudioNetworkSettings", requestedLatencyMs=$LatencyMs, inboundLatencyMs=network.InboundNetworkMinDelayMs, outboundLatencyMs=network.OutboundNetworkMinDelayMs, readbackMatched=network.InboundNetworkMinDelayMs == $LatencyMs and network.OutboundNetworkMinDelayMs == $LatencyMs}
+})
+"@
+    $envelope = Invoke-McpJson -Operation "RunCode" -StudioId $StudioId -Code $code -TimeoutSeconds 30
+    if ($envelope.payload.isError) { throw "FINAL_STUDIO_PROFILE_CONFIGURATION_FAILED:$($envelope.payload.text)" }
+    $profile = Convert-EmbeddedJson -Value $envelope.payload.parsed
+    if (-not [bool]$profile.deviceProfile.readbackMatched -or -not [bool]$profile.networkProfile.readbackMatched) { throw "FINAL_STUDIO_PROFILE_READBACK_MISMATCH:$Device/$LatencyMs" }
+    return $profile
+}
+
 function New-StudioCatalogEntry {
     param(
         [Parameter(Mandatory)][string]$Name,
@@ -659,6 +701,7 @@ if ($Lane -in @("task-23", "F3")) {
     $allRawResults = [System.Collections.Generic.List[object]]::new()
     foreach ($device in @("desktop","gamepad","phone","tablet")) {
         foreach ($latencyMs in @(50,150)) {
+            $profile = Set-StudioRuntimeProfile -StudioId $selected.id -Device $device -LatencyMs $latencyMs
             $testArgument = "todo23:all:all:7302026:catalog:$Commit`:$tree`:$($binding.placeSha256)`:$placeBytes`:$attestation`:$device`:$latencyMs"
             $capture = Invoke-StudioCatalogCapture -StudioId $selected.id -TestArgument $testArgument
             $runtimePassed = $capture.result.status -ceq "FOOD_CHAIN_TESTS_OK" -and [int]$capture.result.failed -eq 0 -and
@@ -668,7 +711,7 @@ if ($Lane -in @("task-23", "F3")) {
             $rawCatalogChild = [ordered]@{schemaVersion=1;status=if($runtimePassed){"PASS"}else{"FAIL"};kind="raw-catalog";rcSha=$Commit;treeSha=$tree;placeSha256=$binding.placeSha256;device=$device;latencyMs=$latencyMs;runtimeWitnessed=[bool]$capture.result.runtimeWitnessed;rawCatalog=$capture.result;capture=$capture}
             Write-FoodChainJson -Value $rawCatalogChild -Path $artifact -Depth 100
             $catalogCaptures.Add($capture)
-            $runtimeWitnesses.Add([ordered]@{device=$device;latencyMs=$latencyMs;status=$rawCatalogChild.status;runtimeWitnessed=$rawCatalogChild.runtimeWitnessed;artifact=$artifact;result=$capture.result})
+            $runtimeWitnesses.Add([ordered]@{device=$device;latencyMs=$latencyMs;status=$rawCatalogChild.status;runtimeWitnessed=$rawCatalogChild.runtimeWitnessed;deviceProfile=$profile.deviceProfile;networkProfile=$profile.networkProfile;artifact=$artifact;result=$capture.result})
             foreach ($rawResult in @($capture.result.results)) { $allRawResults.Add($rawResult) }
         }
     }
@@ -768,6 +811,8 @@ $qa = [ordered]@{
     capturedAt = [DateTimeOffset]::Now.ToString("o")
 }
 if ($Lane -in @("task-23", "F3")) {
+    $qa["producer"] = "scripts/run-studio-multiplayer.ps1"
+    $qa["studioProduced"] = $true
     $qa["rcSha"] = $Commit
     $qa["treeSha"] = (& git -C $root rev-parse 'HEAD^{tree}').Trim()
     $qa["players"] = @(6,8)

@@ -30,6 +30,11 @@ try {
     $runner = Get-Content -LiteralPath (Join-Path $root "scripts/run-studio-multiplayer.ps1") -Raw
     Add-Check "runner-executes-eight-runtime-coordinates" ($runner.Contains('foreach ($device in @("desktop","gamepad","phone","tablet"))') -and $runner.Contains('foreach ($latencyMs in @(50,150))') -and $runner.Contains('runtimeWitnessed=[bool]$capture.result.runtimeWitnessed')) "runner uses nested 4x2 runtime capture and derives witness state"
     Add-Check "runner-does-not-force-child-pass" (-not $runner.Contains('$entry["status"] = "PASS"') -and -not $runner.Contains('status="PASS";kind="raw-catalog"')) "case/raw child status is derived from runtime results"
+    Add-Check "f3-synthetic-report-bypass-absent" (-not $qa.Contains("StudioReport")) "qa has no externally supplied final Studio report parameter"
+    $prepareSource = Get-Content -LiteralPath (Join-Path $root "scripts/prepare-final-lanes.ps1") -Raw
+    Add-Check "full-worktree-cleanliness-enforced" (-not $prepareSource.Contains("--untracked-files=no")) "preparer includes non-ignored untracked files in cleanliness gate"
+    $finalSource = Get-Content -LiteralPath (Join-Path $root "scripts/FinalVerification.ps1") -Raw
+    Add-Check "negative-artifacts-use-executed-validator" ($finalSource.Contains("FinalAudit.ps1") -and -not $finalSource.Contains("function Write-FinalFailure")) "F1/F2/F3/F4 failures come from child validator execution"
 
     $badOutput = Join-Path $root ".omo/evidence/final-prerequisite-missing-registry/F1"
     $dispatch = Invoke-BoundedPowerShell @(

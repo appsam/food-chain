@@ -17,7 +17,6 @@ param(
     [string]$Plan = "",
     [string]$Manifest = "",
     [ValidateSet("", "full")][string]$Catalog = "",
-    [string]$StudioReport = "",
     [string]$Todos = "",
     [ValidateSet("", "premanifest")][string]$Phase = "",
     [switch]$PositiveAndNegative
@@ -30,7 +29,7 @@ $ErrorActionPreference = "Stop"
 $root = Get-FoodChainRoot
 $finalSuites = @("final-compliance", "final-quality", "final-studio", "final-scope")
 if ($Suite -in $finalSuites) {
-    & (Join-Path $PSScriptRoot "FinalVerification.ps1") -Suite $Suite -Commit $Commit -Plan $Plan -Manifest $Manifest -Catalog $Catalog -Players $Players -Devices $Devices -Latency $Latency -StudioReport $StudioReport -OutputDir $OutputDir -TimeoutSeconds $TimeoutSeconds
+    & (Join-Path $PSScriptRoot "FinalVerification.ps1") -Suite $Suite -Commit $Commit -Plan $Plan -Manifest $Manifest -Catalog $Catalog -Players $Players -Devices $Devices -Latency $Latency -OutputDir $OutputDir -TimeoutSeconds $TimeoutSeconds
     exit $LASTEXITCODE
 }
 $outputRoot = Assert-FoodChainDescendant -Root $root -Path $OutputDir -FailureName "FOOD_CHAIN_EVIDENCE_OUTSIDE_ROOT"

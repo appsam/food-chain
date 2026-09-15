@@ -2,7 +2,6 @@
 param(
     [Parameter(Mandatory)][string]$Registry,
     [Parameter(Mandatory)][string]$Commit,
-    [string]$F3StudioReport,
     [ValidateRange(60, 1800)][int]$TimeoutSeconds = 900
 )
 
@@ -30,7 +29,6 @@ foreach ($record in $records) {
     if ($lane -in @("F1","F4")) { $arguments += @("-Plan",".omo/plans/roblox-food-chain.md","-Manifest",(Join-Path $candidate "release-manifest.json")) }
     if ($lane -ceq "F3") {
         $arguments += @("-Catalog","full","-Players","6,8","-Devices","desktop,gamepad,phone,tablet","-Latency","50,150")
-        if ($F3StudioReport) { $arguments += @("-StudioReport",$F3StudioReport) }
     }
     $start = [Diagnostics.ProcessStartInfo]::new()
     $start.FileName = $pwsh
