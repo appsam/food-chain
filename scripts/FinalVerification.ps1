@@ -137,7 +137,7 @@ if ($Suite -ceq "final-compliance") {
     Remove-Item -LiteralPath $localTestRoot -Recurse -Force
     $metricSource = Get-Content -LiteralPath (Join-Path $root "tests/security/AdversarialSuite.luau") -Raw
     $limits = [ordered]@{}
-    foreach ($match in [regex]::Matches($metricSource, '\{ name = "([^"]+)", statistic = "([^"]+)", unit = "([^"]+)", threshold = ([0-9.]+) \}')) { $limits[$match.Groups[1].Value] = [double]$match.Groups[4].Value }
+    foreach ($match in [regex]::Matches($metricSource, '(?s)\{\s*name\s*=\s*"([^"]+)"\s*,\s*statistic\s*=\s*"([^"]+)"\s*,\s*unit\s*=\s*"([^"]+)"\s*,\s*threshold\s*=\s*([0-9.]+)\s*,?\s*\}')) { $limits[$match.Groups[1].Value] = [double]$match.Groups[4].Value }
     if ($limits.Count -ne 12) { throw "FINAL_QUALITY_METRIC_CONFIG_INVALID:$($limits.Count)" }
     $metricFixtureRoot = Join-Path $output "fixtures/F2-thresholds"
     New-Item -ItemType Directory -Path $metricFixtureRoot -Force | Out-Null

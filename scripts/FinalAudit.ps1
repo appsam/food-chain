@@ -52,7 +52,7 @@ if ($Mode -ceq "compliance") {
     if (-not $SourceRoot -or -not $Metrics) { throw "FINAL_QUALITY_INPUT_REQUIRED" }
     $metricSource = Get-Content -LiteralPath (Join-Path $SourceRoot "tests/security/AdversarialSuite.luau") -Raw
     $configured = [ordered]@{}
-    foreach ($match in [regex]::Matches($metricSource, '\{ name = "([^"]+)", statistic = "([^"]+)", unit = "([^"]+)", threshold = ([0-9.]+) \}')) {
+    foreach ($match in [regex]::Matches($metricSource, '(?s)\{\s*name\s*=\s*"([^"]+)"\s*,\s*statistic\s*=\s*"([^"]+)"\s*,\s*unit\s*=\s*"([^"]+)"\s*,\s*threshold\s*=\s*([0-9.]+)\s*,?\s*\}')) {
         $configured[$match.Groups[1].Value] = [double]$match.Groups[4].Value
     }
     if ($configured.Count -ne 12) { throw "FINAL_QUALITY_METRIC_CONFIG_INVALID:$($configured.Count)" }
