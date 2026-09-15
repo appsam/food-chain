@@ -4,6 +4,8 @@ param(
     [Parameter(Mandatory, ParameterSetName = "Studio")][ValidateNotNullOrEmpty()][string]$Commit,
     [Parameter(Mandatory, ParameterSetName = "Studio")][ValidateNotNullOrEmpty()][string]$Lane,
     [Parameter(ParameterSetName = "Studio")][int[]]$Players = @(6, 8),
+    [Parameter(ParameterSetName = "Studio")][string[]]$Devices = @("desktop", "gamepad", "phone", "tablet"),
+    [Parameter(ParameterSetName = "Studio")][int[]]$Latency = @(50, 150),
     [Parameter(ParameterSetName = "Studio")][switch]$IncludeAdversarial,
     [Parameter(ParameterSetName = "Studio")][switch]$ReadinessContractOnly,
     [Parameter(ParameterSetName = "Studio")][string]$OutputDir,
@@ -480,11 +482,13 @@ function New-StudioCatalogEntry {
 
 try {
 $root = Get-FoodChainRoot
-$fullRound = $Lane -in @("task-22", "task-23")
-if ($Lane -notin @("task-1", "task-22", "task-23")) { throw "STUDIO_QA_WRONG_LANE: expected=task-1|task-22|task-23 actual=$Lane" }
+$fullRound = $Lane -in @("task-22", "task-23", "F3")
+if ($Lane -notin @("task-1", "task-22", "task-23", "F3")) { throw "STUDIO_QA_WRONG_LANE: expected=task-1|task-22|task-23|F3 actual=$Lane" }
 if ($ReadinessContractOnly -and -not $fullRound) { throw "STUDIO_QA_READINESS_CONTRACT_REQUIRES_TASK22" }
-$evidence = if ($OutputDir) { Assert-FoodChainDescendant -Root $root -Path $OutputDir -FailureName "STUDIO_QA_OUTPUT_OUTSIDE_ROOT" } else { Join-Path $root $(if ($fullRound) { ".omo\evidence\todo22-final\positive\raw" } else { ".omo\start-work\artifacts\todo-1" }) }
-$expectedPlace = [IO.Path]::GetFullPath($(if ($Lane -ceq "task-23") { $Place } else { Join-Path $root $(if ($fullRound) { "build\food-chain.rbxlx" } else { "build\bootstrap-smoke.rbxlx" }) }))
+$evidence = if ($OutputDir) {
+    if ($Lane -ceq "F3") { (Assert-FinalLaneContext -Lane F3 -OutputDir $OutputDir).output } else { Assert-FoodChainDescendant -Root $root -Path $OutputDir -FailureName "STUDIO_QA_OUTPUT_OUTSIDE_ROOT" }
+} else { Join-Path $root $(if ($fullRound) { ".omo\evidence\todo22-final\positive\raw" } else { ".omo\start-work\artifacts\todo-1" }) }
+$expectedPlace = [IO.Path]::GetFullPath($(if ($Lane -in @("task-23", "F3")) { $Place } else { Join-Path $root $(if ($fullRound) { "build\food-chain.rbxlx" } else { "build\bootstrap-smoke.rbxlx" }) }))
 $requestedPlace = [IO.Path]::GetFullPath($Place)
 if ($requestedPlace -cne $expectedPlace) { throw "STUDIO_QA_WRONG_PLACE: expected=$expectedPlace actual=$requestedPlace" }
 & (Join-Path $PSScriptRoot "open-studio.ps1") -Place $requestedPlace -Commit $Commit -Lane $Lane -ValidateOnly | Out-Null
@@ -504,6 +508,10 @@ $binding = if ($fullRound) {
 if ($Lane -ceq "task-23") {
     $actualTree = (& git -C $root rev-parse 'HEAD^{tree}').Trim()
     Assert-StudioCandidateIdentity -CandidatePath $expectedPlace -Commit $Commit -TreeSha $actualTree | Out-Null
+}
+if ($Lane -ceq "F3") {
+    $actualTree = (& git -C $root rev-parse 'HEAD^{tree}').Trim()
+    Assert-FrozenCandidateIdentity -CandidatePath $expectedPlace -Commit $Commit -TreeSha $actualTree | Out-Null
 }
 $script:baselineProcessIds = @(Get-Process -ErrorAction SilentlyContinue |
     Where-Object { $_.ProcessName -in $script:studioQaRuntime.processNames } |
@@ -568,6 +576,7 @@ return HttpService:JSONEncode({
 $selected = $null
 $sentinel = $null
 $loggedOutBoundStudio = $false
+$expectedBindingLane = if ($Lane -ceq "F3") { "task-23" } else { $Lane }
 $probeResults = [System.Collections.Generic.List[object]]::new()
 foreach ($candidate in $candidates) {
     try {
@@ -576,7 +585,7 @@ foreach ($candidate in $candidates) {
         $probeResults.Add([ordered]@{ studioId = $candidate.id; status = "PASS"; result = $parsed })
         $bindingMatches = $parsed.sentinel -ceq "FOOD_CHAIN_MCP_OK" -and
             $parsed.commitSha -ceq $Commit -and
-            $parsed.lane -ceq $Lane -and
+            $parsed.lane -ceq $expectedBindingLane -and
             $parsed.gameName -ceq [IO.Path]::GetFileName($expectedPlace) -and
             $parsed.projectName -ceq $(if ($fullRound) { "FoodChain" } else { "FoodChainBootstrap" })
         if ($bindingMatches -and $parsed.ownerAuthenticated -ne $true) {
@@ -623,9 +632,12 @@ foreach ($playerCount in $Players) {
     if ($playerCount -notin @(6, 8)) { throw "STUDIO_QA_UNSUPPORTED_PLAYER_COUNT: $playerCount" }
     $caseName = if ($fullRound) { if ($playerCount -eq 6) { "$($Lane.Replace('-',''))-round-6" } else { "$($Lane.Replace('-',''))-stress-8" } } else { "bootstrap-$playerCount" }
     $entry = Invoke-StudioCase -StudioId $selected.id -ExpectedPlayers $playerCount -CaseName $caseName -CommandTimeout $(if ($fullRound) { 600 } else { 75 })
-    if ($Lane -ceq "task-23") {
+    if ($Lane -in @("task-23", "F3")) {
+        $casePassed = $entry.result.status -ceq "FOOD_CHAIN_STUDIO_CASE_OK" -and
+            [int]$entry.result.projectErrors -eq 0 -and $entry.endTestCount -eq 1 -and
+            $entry.cleanupSeconds -le 15 -and $entry.editModeActive -and $entry.childProcessCount -eq 0
         $entry["schemaVersion"] = 1
-        $entry["status"] = "PASS"
+        $entry["status"] = if ($casePassed) { "PASS" } else { "FAIL" }
         $entry["kind"] = "studio-case"
         $entry["rcSha"] = $Commit
         $entry["treeSha"] = (& git -C $root rev-parse 'HEAD^{tree}').Trim()
@@ -635,17 +647,34 @@ foreach ($playerCount in $Players) {
     Write-FoodChainJson -Value $entry -Path (Join-Path $evidence "studio-$($entry.case).json")
 }
 
-$catalogCapture = $null
+$catalogCaptures = [System.Collections.Generic.List[object]]::new()
+$runtimeWitnesses = [System.Collections.Generic.List[object]]::new()
 $catalogEntries = @()
-if ($Lane -ceq "task-23") {
+if ($Lane -in @("task-23", "F3")) {
+    if (@(Compare-Object @($Devices | Sort-Object) @("desktop","gamepad","phone","tablet")).Count -ne 0 -or $Devices.Count -ne 4) { throw "STUDIO_QA_DEVICE_MATRIX_INVALID" }
+    if (@(Compare-Object @($Latency | Sort-Object) @(50,150)).Count -ne 0 -or $Latency.Count -ne 2) { throw "STUDIO_QA_LATENCY_MATRIX_INVALID" }
     $tree = (& git -C $root rev-parse 'HEAD^{tree}').Trim()
     $placeBytes = (Get-Item -LiteralPath $expectedPlace).Length
     $attestation = "$Commit.$tree.$($binding.placeSha256).$placeBytes"
-    $testArgument = "todo23:all:all:7302026:catalog:$Commit`:$tree`:$($binding.placeSha256)`:$placeBytes`:$attestation"
-    $catalogCapture = Invoke-StudioCatalogCapture -StudioId $selected.id -TestArgument $testArgument
-    $rawCatalogChild = [ordered]@{schemaVersion=1;status="PASS";kind="raw-catalog";rcSha=$Commit;treeSha=$tree;placeSha256=$binding.placeSha256;rawCatalog=$catalogCapture.result;capture=$catalogCapture}
-    Write-FoodChainJson -Value $rawCatalogChild -Path (Join-Path $evidence "studio-catalog-raw.json") -Depth 100
-    $rawResults = @($catalogCapture.result.results)
+    $allRawResults = [System.Collections.Generic.List[object]]::new()
+    foreach ($device in @("desktop","gamepad","phone","tablet")) {
+        foreach ($latencyMs in @(50,150)) {
+            $testArgument = "todo23:all:all:7302026:catalog:$Commit`:$tree`:$($binding.placeSha256)`:$placeBytes`:$attestation`:$device`:$latencyMs"
+            $capture = Invoke-StudioCatalogCapture -StudioId $selected.id -TestArgument $testArgument
+            $runtimePassed = $capture.result.status -ceq "FOOD_CHAIN_TESTS_OK" -and [int]$capture.result.failed -eq 0 -and
+                [int]$capture.result.testCount -gt 0 -and [string]$capture.result.device -ceq $device -and
+                [int]$capture.result.latencyMs -eq $latencyMs -and [bool]$capture.result.runtimeWitnessed
+            $artifact = Join-Path $evidence "studio-catalog-raw-$device-$latencyMs.json"
+            $rawCatalogChild = [ordered]@{schemaVersion=1;status=if($runtimePassed){"PASS"}else{"FAIL"};kind="raw-catalog";rcSha=$Commit;treeSha=$tree;placeSha256=$binding.placeSha256;device=$device;latencyMs=$latencyMs;runtimeWitnessed=[bool]$capture.result.runtimeWitnessed;rawCatalog=$capture.result;capture=$capture}
+            Write-FoodChainJson -Value $rawCatalogChild -Path $artifact -Depth 100
+            $catalogCaptures.Add($capture)
+            $runtimeWitnesses.Add([ordered]@{device=$device;latencyMs=$latencyMs;status=$rawCatalogChild.status;runtimeWitnessed=$rawCatalogChild.runtimeWitnessed;artifact=$artifact;result=$capture.result})
+            foreach ($rawResult in @($capture.result.results)) { $allRawResults.Add($rawResult) }
+        }
+    }
+    $rawResults = @($allRawResults)
+    $allRuntimePassed = @($runtimeWitnesses | Where-Object { $_.status -cne "PASS" }).Count -eq 0
+    $catalogCapture = [ordered]@{status=if($allRuntimePassed){"FOOD_CHAIN_TESTS_OK"}else{"FOOD_CHAIN_TESTS_FAIL"};failed=@($rawResults|Where-Object{$_.status -cne "PASS"}).Count;passed=@($rawResults|Where-Object{$_.status -ceq "PASS"}).Count;testCount=$rawResults.Count;results=$rawResults}
     $catalogEntries = @(
         (New-StudioCatalogEntry -Name "gadgets" -RawResults $rawResults -Suites @("gadget-transactions")),
         (New-StudioCatalogEntry -Name "recipes" -RawResults $rawResults -Suites @("crafting")),
@@ -738,23 +767,23 @@ $qa = [ordered]@{
     adversarialIncluded = [bool]$IncludeAdversarial
     capturedAt = [DateTimeOffset]::Now.ToString("o")
 }
-if ($Lane -ceq "task-23") {
+if ($Lane -in @("task-23", "F3")) {
     $qa["rcSha"] = $Commit
     $qa["treeSha"] = (& git -C $root rev-parse 'HEAD^{tree}').Trim()
     $qa["players"] = @(6,8)
     $qa["devices"] = @("desktop","gamepad","phone","tablet")
     $qa["latencyMs"] = @(50,150)
     $qa["sharedOracle"] = [ordered]@{ readinessInnerSeconds=60; readinessWatchdogSeconds=75; postReadinessWindowSeconds=525; cleanupSeconds=15; totalSeconds=615; terminalEndTestCount=1; conditionalLeaveTest=$true; editModeAndZeroChildRequired=$true }
-    $qa["rawCatalog"] = $catalogCapture.result
-    $qa["rawCatalogArtifact"] = (Join-Path $evidence "studio-catalog-raw.json")
-    $qa["evidenceChildren"] = @([ordered]@{kind="raw-catalog";path=$qa.rawCatalogArtifact}) + @($caseResults | ForEach-Object {
+    $qa["rawCatalog"] = $catalogCapture
+    $qa["runtimeWitnesses"] = @($runtimeWitnesses)
+    $qa["evidenceChildren"] = @($runtimeWitnesses | ForEach-Object { [ordered]@{kind="raw-catalog";device=$_.device;latencyMs=$_.latencyMs;path=$_.artifact} }) + @($caseResults | ForEach-Object {
         [ordered]@{kind="studio-case";case=$_.case;expectedPlayers=$_.expectedPlayers;path=(Join-Path $evidence "studio-$($_.case).json")}
     })
     $qa["catalogEntries"] = $catalogEntries
-    if ($catalogCapture.result.status -cne "FOOD_CHAIN_TESTS_OK" -or @($catalogEntries | Where-Object { $_.status -cne "PASS" }).Count -gt 0) { $qa.status = "FAIL" }
+    if ($catalogCapture.status -cne "FOOD_CHAIN_TESTS_OK" -or @($catalogEntries | Where-Object { $_.status -cne "PASS" }).Count -gt 0) { $qa.status = "FAIL" }
     Assert-StudioCatalogEvidence -Report $qa -Commit $Commit -TreeSha $qa.treeSha -PlaceSha256 $qa.placeSha256
 }
-$qaName = if ($Lane -ceq "task-23") { "studio-catalog.json" } else { "studio-qa.json" }
+$qaName = if ($Lane -in @("task-23", "F3")) { "studio-catalog.json" } else { "studio-qa.json" }
 Write-FoodChainJson -Value $qa -Path (Join-Path $evidence $qaName)
 $qa | ConvertTo-Json -Depth 30
 if ($qa.status -cne "PASS") { throw "STUDIO_QA_FAILED: see $(Join-Path $evidence 'studio-qa.json')" }

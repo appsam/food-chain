@@ -35,7 +35,19 @@ try {
     Add-Check "stylua-config-reconciled" $configPass "canonical=$dotConfig compatibility=$legacyConfig"
 
     $validatorPath = Join-Path $root "scripts\validate-topology.ps1"
+    $bindingPath = Join-Path $root ".tmp\BootstrapBuildBinding.luau"
+    $createdBinding = -not (Test-Path -LiteralPath $bindingPath -PathType Leaf)
+    if ($createdBinding) {
+        New-Item -ItemType Directory -Path (Split-Path -Parent $bindingPath) -Force | Out-Null
+        $head = (& git -C $root rev-parse HEAD).Trim()
+        $tree = (& git -C $root rev-parse 'HEAD^{tree}').Trim()
+        $trackedStatus = (& git -C $root status --porcelain --untracked-files=no | Out-String).Trim()
+        $sourcesClean = [string]::IsNullOrWhiteSpace($trackedStatus).ToString().ToLowerInvariant()
+        $binding = "-- Generated temporarily by scripts/check.ps1.`nreturn table.freeze({`n    schemaVersion = 2,`n    commitSha = `"$head`",`n    treeSha = `"$tree`",`n    sourcesClean = $sourcesClean,`n    projectName = `"FoodChain`",`n    lane = `"check`",`n})`n"
+        [IO.File]::WriteAllText($bindingPath, $binding, [Text.UTF8Encoding]::new($false))
+    }
     $validator = Invoke-FoodChainProcess -FileName (Get-FoodChainPowerShellPath) -Arguments @("-NoProfile", "-NonInteractive", "-File", $validatorPath, "-Project", (Join-Path $root "default.project.json")) -WorkingDirectory $root -TimeoutSeconds 30
+    if ($createdBinding -and (Test-Path -LiteralPath $bindingPath)) { Remove-Item -LiteralPath $bindingPath -Force }
     $topology = $validator.stdout | ConvertFrom-Json
     Add-Check "topology-validator" ($validator.exitCode -eq 0 -and $topology.status -ceq "PASS" -and $topology.parser -ceq "System.Text.Json.JsonDocument") "exit=$($validator.exitCode) status=$($topology.status) roots=$($topology.declaredPaths.Count) parser=$($topology.parser)"
 
@@ -50,7 +62,7 @@ try {
     $seleneArguments = @("--config", (Join-Path $root "selene.toml"))
     $seleneArguments += $files
     $seleneResult = Invoke-FoodChainProcess -FileName $selene -Arguments $seleneArguments -WorkingDirectory $root -TimeoutSeconds 60
-    Add-Check "selene-lint" ($seleneResult.exitCode -eq 0 -and -not $seleneResult.timedOut) "files=$($files.Count) exit=$($seleneResult.exitCode) output=$($seleneResult.stdout.Trim())"
+    Add-Check "selene-lint" ($seleneResult.exitCode -eq 0 -and -not $seleneResult.timedOut) "files=$($files.Count) exit=$($seleneResult.exitCode) timedOut=$($seleneResult.timedOut) stdout=$($seleneResult.stdout.Trim()) stderr=$($seleneResult.stderr.Trim())"
 
     $noAnyPath = Join-Path $root "scripts\check-no-any.ps1"
     $noAnyResult = Invoke-FoodChainProcess -FileName (Get-FoodChainPowerShellPath) -Arguments @("-NoProfile", "-NonInteractive", "-File", $noAnyPath, "-Root", $root) -WorkingDirectory $root -TimeoutSeconds 30

@@ -16,12 +16,22 @@ function Expect-Failure([string]$Name, [scriptblock]$Action, [string]$Token) {
     try { & $Action } catch { $message = $_.Exception.Message }
     Add-Check $Name ($message.Contains($Token)) "expected=$Token actual=$message"
 }
-function New-Report([object[]]$Results, [object[]]$Entries) {
+function New-RuntimeWitnesses {
+    $witnesses = [System.Collections.Generic.List[object]]::new()
+    foreach ($device in @("desktop", "gamepad", "phone", "tablet")) {
+        foreach ($latency in @(50, 150)) {
+            $witnesses.Add([ordered]@{device=$device;latencyMs=$latency;status="PASS";runtimeWitnessed=$true;result=[ordered]@{status="FOOD_CHAIN_TESTS_OK";device=$device;latencyMs=$latency;runtimeWitnessed=$true;failed=0;testCount=1}})
+        }
+    }
+    return @($witnesses)
+}
+function New-Report([object[]]$Results, [object[]]$Entries, [object[]]$Witnesses = (New-RuntimeWitnesses)) {
     return [ordered]@{
         status="PASS";rcSha=$commit;treeSha=$tree;placeSha256=("a" * 64)
         cases=@([ordered]@{expectedPlayers=6;processSeconds=1;result=[ordered]@{projectErrors=0}},[ordered]@{expectedPlayers=8;processSeconds=1;result=[ordered]@{projectErrors=0}})
         rawCatalog=[ordered]@{status="FOOD_CHAIN_TESTS_OK";failed=0;testCount=$Results.Count;results=$Results}
         catalogEntries=$Entries
+        runtimeWitnesses=$Witnesses
     } | ConvertTo-Json -Depth 40 | ConvertFrom-Json -Depth 40
 }
 
@@ -53,6 +63,17 @@ $validReport = New-Report $validResults $validEntries
 $validAccepted = $true
 try { Assert-StudioCatalogEvidence -Report $validReport -Commit $commit -TreeSha $tree -PlaceSha256 ("a" * 64) } catch { $validAccepted = $false }
 Add-Check "runner-mapping-overlap-accepted" $validAccepted "ability_pipeline raw result is legitimately reused by abilities and ability_pipeline"
+
+$missingWitness = @((New-RuntimeWitnesses) | Where-Object { -not ($_.device -ceq "tablet" -and $_.latencyMs -eq 150) })
+Expect-Failure "missing-runtime-coordinate-refused" { Assert-StudioCatalogEvidence -Report (New-Report $validResults $validEntries $missingWitness) -Commit $commit -TreeSha $tree -PlaceSha256 ("a" * 64) } "RELEASE_STUDIO_CATALOG_RUNTIME_MATRIX"
+$duplicateWitness = @((New-RuntimeWitnesses) + @([ordered]@{device="desktop";latencyMs=50;status="PASS";runtimeWitnessed=$true;result=[ordered]@{status="FOOD_CHAIN_TESTS_OK";device="desktop";latencyMs=50;runtimeWitnessed=$true;failed=0;testCount=1}}))
+Expect-Failure "duplicate-runtime-coordinate-refused" { Assert-StudioCatalogEvidence -Report (New-Report $validResults $validEntries $duplicateWitness) -Commit $commit -TreeSha $tree -PlaceSha256 ("a" * 64) } "RELEASE_STUDIO_CATALOG_RUNTIME_MATRIX"
+$mislabeledWitness = New-RuntimeWitnesses
+$mislabeledWitness[0].result.device = "phone"
+Expect-Failure "mislabeled-runtime-coordinate-refused" { Assert-StudioCatalogEvidence -Report (New-Report $validResults $validEntries $mislabeledWitness) -Commit $commit -TreeSha $tree -PlaceSha256 ("a" * 64) } "RELEASE_STUDIO_CATALOG_RUNTIME_WITNESS"
+$failedWitness = New-RuntimeWitnesses
+$failedWitness[0].status = "FAIL"
+Expect-Failure "failed-runtime-coordinate-refused" { Assert-StudioCatalogEvidence -Report (New-Report $validResults $validEntries $failedWitness) -Commit $commit -TreeSha $tree -PlaceSha256 ("a" * 64) } "RELEASE_STUDIO_CATALOG_RUNTIME_WITNESS"
 
 $wrongResult = @([ordered]@{suite="not-a-real-category";test="unrelated";class="happy";status="PASS"})
 $wrongEntries = @($catalogNames | ForEach-Object {

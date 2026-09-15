@@ -1,6 +1,6 @@
 [CmdletBinding()]
 param(
-    [ValidateSet("topology", "gadget-transactions", "rewards", "persistence", "receipts", "balance", "adversarial", "release-replay", "studio-catalog")][string]$Suite = "topology",
+    [ValidateSet("topology", "gadget-transactions", "rewards", "persistence", "receipts", "balance", "adversarial", "release-replay", "studio-catalog", "final-compliance", "final-quality", "final-studio", "final-scope")][string]$Suite = "topology",
     [string]$Inject = "",
     [string]$StudioId = "",
     [ValidateSet("local-atomic")][string]$Adapter = "local-atomic",
@@ -14,6 +14,10 @@ param(
     [string]$Latency = "50,150",
     [string]$Devices = "desktop,gamepad,phone,tablet",
     [string]$Commit = "",
+    [string]$Plan = "",
+    [string]$Manifest = "",
+    [ValidateSet("", "full")][string]$Catalog = "",
+    [string]$StudioReport = "",
     [string]$Todos = "",
     [ValidateSet("", "premanifest")][string]$Phase = "",
     [switch]$PositiveAndNegative
@@ -24,6 +28,11 @@ $ErrorActionPreference = "Stop"
 . (Join-Path $PSScriptRoot "Project.Common.ps1")
 
 $root = Get-FoodChainRoot
+$finalSuites = @("final-compliance", "final-quality", "final-studio", "final-scope")
+if ($Suite -in $finalSuites) {
+    & (Join-Path $PSScriptRoot "FinalVerification.ps1") -Suite $Suite -Commit $Commit -Plan $Plan -Manifest $Manifest -Catalog $Catalog -Players $Players -Devices $Devices -Latency $Latency -StudioReport $StudioReport -OutputDir $OutputDir -TimeoutSeconds $TimeoutSeconds
+    exit $LASTEXITCODE
+}
 $outputRoot = Assert-FoodChainDescendant -Root $root -Path $OutputDir -FailureName "FOOD_CHAIN_EVIDENCE_OUTSIDE_ROOT"
 New-Item -ItemType Directory -Path $outputRoot -Force | Out-Null
 
@@ -40,7 +49,7 @@ if ($Suite -ceq "studio-catalog") {
     if (@(Compare-Object @($counts | Sort-Object) @(6,8)).Count -ne 0) { throw "STUDIO_CATALOG_PLAYER_MATRIX_INVALID:$Players" }
     $candidate = Join-Path (Split-Path -Parent $outputRoot) "studio-candidate/food-chain.rbxlx"
     if (-not (Test-Path -LiteralPath $candidate -PathType Leaf)) { throw "STUDIO_CATALOG_CANDIDATE_MISSING:$candidate" }
-    & (Join-Path $PSScriptRoot "run-studio-multiplayer.ps1") -Place $candidate -Commit $Commit -Lane task-23 -Players $counts -OutputDir $outputRoot
+    & (Join-Path $PSScriptRoot "run-studio-multiplayer.ps1") -Place $candidate -Commit $Commit -Lane task-23 -Players $counts -Devices @($Devices -split ',') -Latency @($Latency -split ',' | ForEach-Object { [int]$_.Trim() }) -OutputDir $outputRoot
     exit $LASTEXITCODE
 }
 $checks = [System.Collections.Generic.List[object]]::new()

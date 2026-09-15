@@ -143,6 +143,54 @@ function Assert-StudioCandidateIdentity {
     return $identity
 }
 
+function Assert-FrozenCandidateIdentity {
+    param(
+        [Parameter(Mandatory)][string]$CandidatePath,
+        [Parameter(Mandatory)][string]$Commit,
+        [Parameter(Mandatory)][string]$TreeSha
+    )
+    $candidate = [IO.Path]::GetFullPath($CandidatePath)
+    $directory = Split-Path -Parent $candidate
+    $manifestPath = Join-Path $directory "release-manifest.json"
+    if (-not (Test-Path -LiteralPath $candidate -PathType Leaf)) { throw "RELEASE_FROZEN_CANDIDATE_MISSING:$candidate" }
+    $manifest = Get-ReleaseJson $manifestPath
+    if ((Get-ReleaseProperty $manifest "rcSha") -cne $Commit) { throw "RELEASE_FROZEN_CANDIDATE_STALE_RCSHA" }
+    if ((Get-ReleaseProperty $manifest "treeSha") -cne $TreeSha) { throw "RELEASE_FROZEN_CANDIDATE_STALE_TREE" }
+    if ((Get-ReleaseProperty $manifest "lane") -cne "task-23") { throw "RELEASE_FROZEN_CANDIDATE_WRONG_ORIGIN_LANE" }
+    Assert-ReleaseManifestAcyclic $manifest
+    $actualHash = Get-FoodChainSha256 $candidate
+    if ((Get-ReleaseProperty (Get-ReleaseProperty $manifest "hashDomain") "buildSha256") -cne $actualHash) { throw "RELEASE_FROZEN_CANDIDATE_HASH_MISMATCH" }
+    Assert-ReadOnlyFile $candidate
+    Assert-ReadOnlyFile $manifestPath
+    Assert-ReadOnlyDirectory $directory
+    return [ordered]@{rcSha=$Commit;treeSha=$TreeSha;lane="F3";originLane="task-23";placeSha256=$actualHash;manifest=$manifestPath}
+}
+
+function Assert-FinalLaneContext {
+    param([Parameter(Mandatory)][string]$Lane, [Parameter(Mandatory)][string]$OutputDir)
+    $root = Get-FoodChainRoot
+    $output = [IO.Path]::GetFullPath($OutputDir)
+    $cursor = $output
+    $registryPath = $null
+    while ($cursor) {
+        $probe = Join-Path $cursor "lane-registry.json"
+        if (Test-Path -LiteralPath $probe -PathType Leaf) { $registryPath = $probe; break }
+        $parent = Split-Path -Parent $cursor
+        if (-not $parent -or $parent -ceq $cursor) { break }
+        $cursor = $parent
+    }
+    if (-not $registryPath) { throw "FINAL_LANE_REGISTRY_MISSING:$output" }
+    $registry = Get-ReleaseJson $registryPath
+    $records = @(Get-ReleaseProperty $registry "lanes" | Where-Object { (Get-ReleaseProperty $_ "lane") -ceq $Lane })
+    if ($records.Count -ne 1) { throw "FINAL_LANE_REGISTRY_ENTRY_INVALID:$Lane" }
+    $record = $records[0]
+    if ([IO.Path]::GetFullPath([string](Get-ReleaseProperty $record "worktree")) -cne [IO.Path]::GetFullPath($root)) { throw "FINAL_LANE_WRONG_WORKTREE:$Lane" }
+    $allowedOutput = [IO.Path]::GetFullPath([string](Get-ReleaseProperty $record "output"))
+    $separator = [IO.Path]::DirectorySeparatorChar
+    if ($output -cne $allowedOutput -and -not $output.StartsWith($allowedOutput.TrimEnd($separator) + $separator, [StringComparison]::Ordinal)) { throw "FINAL_LANE_SHARED_WRITE_REFUSED:$output" }
+    return [ordered]@{registry=$registry;record=$record;registryPath=$registryPath;output=$output}
+}
+
 function Assert-ReleaseEvidenceEnvelope {
     param([Parameter(Mandatory)]$Report)
     if ((Get-ReleaseProperty $Report "status") -cne "PASS") { throw "RELEASE_EVIDENCE_TERMINAL_PASS_REQUIRED" }
@@ -237,10 +285,10 @@ function Get-ReleaseStudioEvidencePaths {
     $paths = [System.Collections.Generic.List[string]]::new()
     $paths.Add($StudioPath)
     $children = @(Get-ReleaseProperty $Report "evidenceChildren")
-    if ($children.Count -ne 3) { throw "RELEASE_STUDIO_EVIDENCE_CHILD_COUNT_INVALID:$($children.Count)" }
+    if ($children.Count -ne 10) { throw "RELEASE_STUDIO_EVIDENCE_CHILD_COUNT_INVALID:$($children.Count)" }
     $rawChildren = @($children | Where-Object { (Get-ReleaseProperty $_ "kind") -ceq "raw-catalog" })
     $caseChildren = @($children | Where-Object { (Get-ReleaseProperty $_ "kind") -ceq "studio-case" })
-    if ($rawChildren.Count -ne 1 -or $caseChildren.Count -ne 2) { throw "RELEASE_STUDIO_EVIDENCE_CHILD_KIND_INVALID" }
+    if ($rawChildren.Count -ne 8 -or $caseChildren.Count -ne 2) { throw "RELEASE_STUDIO_EVIDENCE_CHILD_KIND_INVALID" }
     $reportCases = @(Get-ReleaseProperty $Report "cases")
     $reportCounts = @($reportCases | ForEach-Object { [int](Get-ReleaseProperty $_ "expectedPlayers") } | Sort-Object)
     if (@(Compare-Object $reportCounts @(6,8)).Count -ne 0) { throw "RELEASE_STUDIO_EVIDENCE_CHILD_CASE_INVALID" }
@@ -250,7 +298,7 @@ function Get-ReleaseStudioEvidencePaths {
         $child = Get-ReleaseJson $path
         $kind = [string](Get-ReleaseProperty $descriptor "kind")
         $expectedPath = if ($kind -ceq "raw-catalog") {
-            Join-Path (Split-Path -Parent $StudioPath) "studio-catalog-raw.json"
+            Join-Path (Split-Path -Parent $StudioPath) "studio-catalog-raw-$([string](Get-ReleaseProperty $descriptor 'device'))-$([int](Get-ReleaseProperty $descriptor 'latencyMs')).json"
         } else {
             Join-Path (Split-Path -Parent $StudioPath) "studio-$([string](Get-ReleaseProperty $descriptor 'case')).json"
         }
@@ -262,8 +310,14 @@ function Get-ReleaseStudioEvidencePaths {
             throw "RELEASE_STUDIO_EVIDENCE_CHILD_IDENTITY_INVALID:$path"
         }
         if ($kind -ceq "raw-catalog") {
-            if ((Get-ReleaseProperty $child "rawCatalog" | ConvertTo-Json -Depth 100 -Compress) -cne
-                (Get-ReleaseProperty $Report "rawCatalog" | ConvertTo-Json -Depth 100 -Compress)) { throw "RELEASE_STUDIO_EVIDENCE_CHILD_RAW_INVALID:$path" }
+            $device = [string](Get-ReleaseProperty $descriptor "device")
+            $latencyMs = [int](Get-ReleaseProperty $descriptor "latencyMs")
+            $witnesses = @(Get-ReleaseProperty $Report "runtimeWitnesses")
+            $match = @($witnesses | Where-Object { (Get-ReleaseProperty $_ "device") -ceq $device -and [int](Get-ReleaseProperty $_ "latencyMs") -eq $latencyMs })
+            if ($match.Count -ne 1 -or (Get-ReleaseProperty $child "device") -cne $device -or [int](Get-ReleaseProperty $child "latencyMs") -ne $latencyMs -or
+                (Get-ReleaseProperty $child "rawCatalog" | ConvertTo-Json -Depth 100 -Compress) -cne (Get-ReleaseProperty $match[0] "result" | ConvertTo-Json -Depth 100 -Compress)) {
+                throw "RELEASE_STUDIO_EVIDENCE_CHILD_RAW_INVALID:$path"
+            }
         } else {
             $caseName = [string](Get-ReleaseProperty $descriptor "case")
             $players = [int](Get-ReleaseProperty $descriptor "expectedPlayers")
@@ -300,6 +354,24 @@ function Assert-StudioCatalogEvidence {
     if ($null -eq $raw -or (Get-ReleaseProperty $raw "status") -cne "FOOD_CHAIN_TESTS_OK") { throw "RELEASE_STUDIO_CATALOG_RAW_MISSING" }
     if ([int](Get-ReleaseProperty $raw "failed") -ne 0 -or [int](Get-ReleaseProperty $raw "testCount") -le 0) { throw "RELEASE_STUDIO_CATALOG_RAW_FAILED" }
     $rawResults = @(Get-ReleaseProperty $raw "results")
+    $witnesses = @(Get-ReleaseProperty $Report "runtimeWitnesses")
+    if ($witnesses.Count -ne 8) { throw "RELEASE_STUDIO_CATALOG_RUNTIME_MATRIX_COUNT_INVALID:$($witnesses.Count)" }
+    $coordinates = [System.Collections.Generic.List[string]]::new()
+    foreach ($witness in $witnesses) {
+        $device = [string](Get-ReleaseProperty $witness "device")
+        $latencyMs = [int](Get-ReleaseProperty $witness "latencyMs")
+        $coordinate = "$device/$latencyMs"
+        if ($device -notin @("desktop","gamepad","phone","tablet") -or $latencyMs -notin @(50,150) -or $coordinate -in $coordinates) { throw "RELEASE_STUDIO_CATALOG_RUNTIME_MATRIX_INVALID:$coordinate" }
+        $coordinates.Add($coordinate)
+        $result = Get-ReleaseProperty $witness "result"
+        if ((Get-ReleaseProperty $witness "status") -cne "PASS" -or -not [bool](Get-ReleaseProperty $witness "runtimeWitnessed") -or
+            (Get-ReleaseProperty $result "status") -cne "FOOD_CHAIN_TESTS_OK" -or [int](Get-ReleaseProperty $result "failed") -ne 0 -or [int](Get-ReleaseProperty $result "testCount") -le 0 -or
+            (Get-ReleaseProperty $result "device") -cne $device -or [int](Get-ReleaseProperty $result "latencyMs") -ne $latencyMs -or -not [bool](Get-ReleaseProperty $result "runtimeWitnessed")) {
+            throw "RELEASE_STUDIO_CATALOG_RUNTIME_WITNESS_INVALID:$coordinate"
+        }
+    }
+    $expectedCoordinates = @("desktop/50","desktop/150","gamepad/50","gamepad/150","phone/50","phone/150","tablet/50","tablet/150")
+    if (@(Compare-Object @($coordinates | Sort-Object) @($expectedCoordinates | Sort-Object)).Count -ne 0) { throw "RELEASE_STUDIO_CATALOG_RUNTIME_MATRIX_INVALID" }
     $required = @("gadgets","recipes","abilities","utilities","combat_trade_rewind","transition_atomic","ability_pipeline","spawn_fallback","score_ledger","persistence","receipts","reconnect","late-join","localization","accessibility","console","performance","critical-injections")
     $entries = @(Get-ReleaseProperty $Report "catalogEntries")
     if ($entries.Count -ne $required.Count) { throw "RELEASE_STUDIO_CATALOG_ENTRY_COUNT_INVALID" }

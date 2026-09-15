@@ -51,6 +51,8 @@ local nonStudioCraftingMatrix = requestedSuite == "crafting" and requestedTest =
 local nonStudioCombatMatrix = requestedSuite == "combat" and requestedTest == "nonstudio"
 local nonStudioMatchMatrix = requestedSuite == "match" and requestedTest == "nonstudio"
 local releaseCatalogMatrix = requestedSuite == "all" and requestedTest == "catalog"
+local requestedDevice = parts[11]
+local requestedLatencyMs = tonumber(parts[12])
 
 local function selectedByNonStudioMatrix(testName: string): boolean
 	if releaseCatalogMatrix then
@@ -162,6 +164,17 @@ then
 	}, ".")
 	if expectedAttestation ~= buildIdentityAttestation then
 		finishEarly("BUILD_ATTESTATION_MISMATCH")
+		return
+	end
+end
+
+if releaseCatalogMatrix then
+	local validDevice = requestedDevice == "desktop"
+		or requestedDevice == "gamepad"
+		or requestedDevice == "phone"
+		or requestedDevice == "tablet"
+	if not validDevice or (requestedLatencyMs ~= 50 and requestedLatencyMs ~= 150) then
+		finishEarly("RUNTIME_COORDINATE_INVALID")
 		return
 	end
 end
@@ -316,6 +329,9 @@ local report = {
 	passed = passed,
 	failed = failed,
 	results = results,
+	device = requestedDevice,
+	latencyMs = requestedLatencyMs,
+	runtimeWitnessed = releaseCatalogMatrix,
 }
 
 print("FOOD_CHAIN_TEST_RESULT", status, requestedSuite, requestedMode, seed, passed, failed)

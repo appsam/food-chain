@@ -72,24 +72,32 @@ try {
     Remove-Item -LiteralPath $artifacts[0] -Force
     Expect-Failure "premanifest-missing-child-refused" { & (Join-Path $root "scripts/release.ps1") -Action CreateStudioCandidate -Commit $commit -BuildPath $build -PremanifestPath $premanifest -CandidatePath (Join-Path $fixtureRoot "candidate-with-missing-child") | Out-Null } "RELEASE_EVIDENCE_CHILD_MISSING"
 
-    $rawChild = Join-Path $fixtureRoot "studio-catalog-raw.json"
     $sixChild = Join-Path $fixtureRoot "studio-task23-round-6.json"
     $unrelatedChild = Join-Path $fixtureRoot "studio-unrelated-8.json"
     $rawCatalog = [ordered]@{status="FOOD_CHAIN_TESTS_OK";failed=0;passed=1;testCount=1;results=@([ordered]@{suite="config";test="config-happy";class="happy";status="PASS"})}
-    Write-FoodChainJson ([ordered]@{schemaVersion=1;status="PASS";kind="raw-catalog";rcSha=$commit;treeSha=$tree;placeSha256=$placeHash;rawCatalog=$rawCatalog}) $rawChild 30
+    $runtimeWitnesses = [System.Collections.Generic.List[object]]::new()
+    $rawDescriptors = [System.Collections.Generic.List[object]]::new()
+    foreach ($device in @("desktop","gamepad","phone","tablet")) {
+        foreach ($latencyMs in @(50,150)) {
+            $coordinateResult = [ordered]@{status="FOOD_CHAIN_TESTS_OK";device=$device;latencyMs=$latencyMs;runtimeWitnessed=$true;failed=0;testCount=1;results=$rawCatalog.results}
+            $rawChild = Join-Path $fixtureRoot "studio-catalog-raw-$device-$latencyMs.json"
+            Write-FoodChainJson ([ordered]@{schemaVersion=1;status="PASS";kind="raw-catalog";rcSha=$commit;treeSha=$tree;placeSha256=$placeHash;device=$device;latencyMs=$latencyMs;runtimeWitnessed=$true;rawCatalog=$coordinateResult}) $rawChild 30
+            $runtimeWitnesses.Add([ordered]@{device=$device;latencyMs=$latencyMs;status="PASS";runtimeWitnessed=$true;result=$coordinateResult})
+            $rawDescriptors.Add([ordered]@{kind="raw-catalog";device=$device;latencyMs=$latencyMs;path=$rawChild})
+        }
+    }
     $sixCase = [ordered]@{schemaVersion=1;status="PASS";kind="studio-case";rcSha=$commit;treeSha=$tree;placeSha256=$placeHash;case="task23-round-6";expectedPlayers=6;result=[ordered]@{status="FOOD_CHAIN_STUDIO_CASE_OK";projectErrors=0}}
     $eightCase = [ordered]@{schemaVersion=1;status="PASS";kind="studio-case";rcSha=$commit;treeSha=$tree;placeSha256=$placeHash;case="task23-stress-8";expectedPlayers=8;result=[ordered]@{status="FOOD_CHAIN_STUDIO_CASE_OK";projectErrors=0}}
     $unrelatedCase = [ordered]@{schemaVersion=1;status="PASS";kind="studio-case";rcSha=$commit;treeSha=$tree;placeSha256=$placeHash;case="unrelated-stress-8";expectedPlayers=8;result=[ordered]@{status="FOOD_CHAIN_STUDIO_CASE_OK";projectErrors=0}}
     Write-FoodChainJson $sixCase $sixChild 30
     Write-FoodChainJson $unrelatedCase $unrelatedChild 30
     $studioReport = [ordered]@{
-        status="PASS";rcSha=$commit;treeSha=$tree;placeSha256=$placeHash;rawCatalog=$rawCatalog
+        status="PASS";rcSha=$commit;treeSha=$tree;placeSha256=$placeHash;rawCatalog=$rawCatalog;runtimeWitnesses=@($runtimeWitnesses)
         cases=@(
             $sixCase,
             $eightCase
         )
-        evidenceChildren=@(
-            [ordered]@{kind="raw-catalog";path=$rawChild},
+        evidenceChildren=@($rawDescriptors) + @(
             [ordered]@{kind="studio-case";case="task23-round-6";expectedPlayers=6;path=$sixChild},
             [ordered]@{kind="studio-case";case="task23-stress-8";expectedPlayers=8;path=$unrelatedChild}
         )
@@ -97,9 +105,9 @@ try {
     Expect-Failure "valid-unrelated-studio-child-substitution-refused" { Get-ReleaseStudioEvidencePaths -Report $studioReport -StudioPath (Join-Path $fixtureRoot "studio-catalog.json") -Root $root | Out-Null } "RELEASE_STUDIO_EVIDENCE_CHILD_PATH_INVALID"
     $eightChild = Join-Path $fixtureRoot "studio-task23-stress-8.json"
     Write-FoodChainJson $eightCase $eightChild 30
-    $studioReport.evidenceChildren[2].path = $eightChild
+    $studioReport.evidenceChildren[9].path = $eightChild
     $studioPaths = @(Get-ReleaseStudioEvidencePaths -Report $studioReport -StudioPath (Join-Path $fixtureRoot "studio-catalog.json") -Root $root)
-    Add-Check "exact-studio-children-accepted" ($studioPaths.Count -eq 4 -and $studioPaths -contains $rawChild -and $studioPaths -contains $sixChild -and $studioPaths -contains $eightChild) "paths=$($studioPaths -join ',')"
+    Add-Check "exact-studio-children-accepted" ($studioPaths.Count -eq 11 -and $studioPaths -contains $sixChild -and $studioPaths -contains $eightChild) "paths=$($studioPaths -join ',')"
 } finally {
     if (Test-Path -LiteralPath $fixtureRoot) {
         if ($IsWindows) { & icacls.exe $fixtureRoot /reset /T /C | Out-Null } else { & chmod -R u+w $fixtureRoot }
