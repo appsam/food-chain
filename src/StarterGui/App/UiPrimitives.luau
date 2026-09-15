@@ -5,6 +5,8 @@ local Tokens = require(script.Parent.DesignTokens)
 type Rect = { x: number, y: number, width: number, height: number }
 type Track = (RBXScriptConnection) -> ()
 type Tooltip = (boolean, string, Rect) -> ()
+export type ButtonStyle = "objective" | "ability" | "combat"
+export type SlotEmphasis = "collection" | "muted"
 
 local function stable(instance: Instance, id: string)
 	instance.Name = id
@@ -279,9 +281,11 @@ local function button(
 	zIndex: number,
 	track: Track,
 	showTooltip: Tooltip,
-	onActivated: () -> ()
+	onActivated: () -> (),
+	style: ButtonStyle?
 ): TextButton
 	local baseColor = if enabled then toneColor(tone) else Tokens.Colors.surfaceRaised
+	local emphasized = style == "objective" or style == "ability" or style == "combat"
 	local textColor = if enabled
 			and tone ~= "danger"
 			and tone ~= "neutral"
@@ -306,12 +310,45 @@ local function button(
 	corner(value, Tokens.Radii.medium)
 	stroke(
 		value,
-		if enabled then baseColor:Lerp(Tokens.Colors.text, 0.35) else Tokens.Colors.border,
-		1,
-		0.22
+		if enabled
+			then baseColor:Lerp(Tokens.Colors.text, if emphasized then 0.52 else 0.35)
+			else Tokens.Colors.border,
+		if style == "combat" then 2 else 1,
+		if emphasized then 0.08 else 0.22
 	)
 	local focus = stroke(value, Tokens.Colors.focus, Tokens.Controls.focusStroke, 0)
 	focus.Enabled = false
+	if enabled and emphasized then
+		frame(
+			value,
+			`{id}.priority`,
+			{
+				x = 5,
+				y = 3,
+				width = math.max(1, item.width - 10),
+				height = if style == "combat" then 4 else 3,
+			},
+			baseColor:Lerp(Tokens.Colors.text, 0.12),
+			if style == "combat" then 0 else 0.12,
+			zIndex + 2,
+			1
+		)
+		frame(value, `{id}.iconPlate`, {
+			x = math.max(0, (item.width - 30) / 2),
+			y = 4,
+			width = 30,
+			height = 24,
+		}, Tokens.Colors.canvas, 0.72, zIndex + 1, Tokens.Radii.small)
+	end
+	local depthColor = if enabled
+		then baseColor:Lerp(Tokens.Colors.canvas, 0.34)
+		else Tokens.Colors.border
+	frame(value, `{id}.depth`, {
+		x = 4,
+		y = math.max(0, item.height - 4),
+		width = math.max(1, item.width - 8),
+		height = 3,
+	}, depthColor, if enabled then 0.08 else 0.45, zIndex + 1, 1)
 	drawIcon(value, id, iconKind, textColor, zIndex + 1)
 	local captionCopy = copy
 	if iconKind == "compass" or (item.width <= Tokens.Controls.touch and utf8.len(copy) > 6) then
@@ -329,6 +366,20 @@ local function button(
 		true
 	)
 	caption.Font = Enum.Font.GothamBold
+	if style == "combat" then
+		caption.TextSize = Tokens.Typography.label
+	end
+	if enabled and style == "ability" then
+		frame(
+			value,
+			`{id}.ready`,
+			{ x = math.max(0, item.width - 10), y = 7, width = 5, height = 5 },
+			baseColor:Lerp(Tokens.Colors.text, 0.18),
+			0,
+			zIndex + 3,
+			3
+		)
+	end
 
 	local function hover(active: boolean)
 		focus.Enabled = active and enabled
@@ -366,7 +417,8 @@ local function slot(
 	tone: string,
 	zIndex: number,
 	track: Track,
-	showTooltip: Tooltip
+	showTooltip: Tooltip,
+	emphasis: SlotEmphasis?
 ): TextButton
 	local value = button(
 		parent,
@@ -382,13 +434,43 @@ local function slot(
 		showTooltip,
 		function() end
 	)
-	value.BackgroundColor3 = Tokens.Colors.surface
+	value.BackgroundColor3 = if emphasis == "collection"
+		then Tokens.Colors.surfaceRaised
+		elseif emphasis == "muted" then Tokens.Colors.surfaceQuiet
+		else Tokens.Colors.surface
+	value.BackgroundTransparency = if emphasis == "muted" then 0.2 else 0.04
+	local railColor = toneColor(tone)
+	frame(
+		value,
+		`{id}.tone`,
+		{ x = 5, y = 3, width = math.max(1, item.width - 10), height = 3 },
+		railColor,
+		if emphasis == "muted" then 0.58 else 0.04,
+		zIndex + 2,
+		1
+	)
+	stroke(
+		value,
+		railColor,
+		1,
+		if emphasis == "collection" then 0.28 elseif emphasis == "muted" then 0.78 else 0.55
+	)
 	local marker = value:FindFirstChild(`{id}.icon`)
 	if marker ~= nil and marker:IsA("Frame") then
 		for _, descendant in marker:GetDescendants() do
 			if descendant:IsA("Frame") then
-				descendant.BackgroundColor3 = toneColor(tone)
+				descendant.BackgroundColor3 = railColor
 			end
+		end
+	end
+	local slotLabel = value:FindFirstChild(`{id}.label`)
+	if slotLabel ~= nil and slotLabel:IsA("TextLabel") then
+		slotLabel.TextColor3 = if emphasis == "muted"
+			then Tokens.Colors.textMuted
+			else Tokens.Colors.text
+		if count > 0 then
+			slotLabel.Text = `×{count}`
+			slotLabel.TextSize = Tokens.Typography.label
 		end
 	end
 	return value

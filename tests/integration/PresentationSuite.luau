@@ -1,6 +1,7 @@
 --!strict
 
 local CollectionService = game:GetService("CollectionService")
+local GuiService = game:GetService("GuiService")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local StarterGui = game:GetService("StarterGui")
 local Workspace = game:GetService("Workspace")
@@ -48,6 +49,47 @@ local function assertOffsetBounds(instance: Instance, expected: Rect, id: string
 		expect(instance.Size.X.Offset == expected.width, `HUD_WIDTH_MISMATCH:{id}`)
 		expect(instance.Size.Y.Offset == expected.height, `HUD_HEIGHT_MISMATCH:{id}`)
 	end
+end
+
+local function renderedBounds(instance: GuiObject, origin: Vector2, parentSize: Vector2): Rect
+	local width = parentSize.X * instance.Size.X.Scale + instance.Size.X.Offset
+	local height = parentSize.Y * instance.Size.Y.Scale + instance.Size.Y.Offset
+	return {
+		x = origin.X
+			+ parentSize.X * instance.Position.X.Scale
+			+ instance.Position.X.Offset
+			- width * instance.AnchorPoint.X,
+		y = origin.Y
+			+ parentSize.Y * instance.Position.Y.Scale
+			+ instance.Position.Y.Offset
+			- height * instance.AnchorPoint.Y,
+		width = width,
+		height = height,
+	}
+end
+
+local function assertRenderedHudContained(parent: GuiObject, safeRect: Rect)
+	local function visit(container: GuiObject, origin: Vector2, parentSize: Vector2)
+		for _, child in ipairs(container:GetChildren()) do
+			if child:IsA("GuiObject") then
+				local bounds = renderedBounds(child, origin, parentSize)
+				expect(
+					contained(bounds, safeRect),
+					`PHONE_HUD_RENDERED_CHILD_OUTSIDE_SAFE_VIEWPORT:{child.Name}`
+				)
+				visit(
+					child,
+					Vector2.new(bounds.x, bounds.y),
+					Vector2.new(bounds.width, bounds.height)
+				)
+			end
+		end
+	end
+	visit(
+		parent,
+		Vector2.new(parent.Position.X.Offset, parent.Position.Y.Offset),
+		Vector2.new(parent.Size.X.Offset, parent.Size.Y.Offset)
+	)
 end
 
 local function root(): Instance
@@ -592,6 +634,131 @@ local tests = {
 			expect(compactInsets.right == 0, "COMPACT_RIGHT_INSET_REGRESSION")
 			expect(compactInsets.bottom == 0, "COMPACT_BOTTOM_INSET_REGRESSION")
 			return { desktop = insets, compact = compactInsets, safeRect = report.safeRect }
+		end,
+	},
+	{
+		name = "phone-landscape-hud-rendering-remains-contained-and-expresses-phase-priority",
+		class = "happy",
+		run = function(_seed: number): unknown
+			local viewport = Vector2.new(749, 361)
+			local report =
+				Layout.validate(viewport, { left = 0, top = 0, right = 0, bottom = 0 }, 1)
+			expect(report.ok, `PHONE_HUD_LAYOUT_INVALID:{table.concat(report.issues, "|")}`)
+			local screen = Instance.new("ScreenGui")
+			local host = Instance.new("Frame")
+			host.Position = UDim2.fromOffset(-62, -20)
+			host.Size = UDim2.fromOffset(viewport.X, viewport.Y)
+			host.BackgroundTransparency = 1
+			host.Parent = screen
+			local connections: { RBXScriptConnection } = {}
+			local tooltipAnchor: Rect? = nil
+			local function buildPreview(preview: Preview)
+				for _, child in host:GetChildren() do
+					child:Destroy()
+				end
+				HudView.build(host, report, preview, function(key: string): string
+					return key
+				end, function(connection: RBXScriptConnection)
+					table.insert(connections, connection)
+				end, function(visible: boolean, _copy: string, bounds: Rect)
+					if visible then
+						tooltipAnchor = bounds
+					end
+				end, {
+					onModal = function(_modal: string) end,
+					onNotify = function(_id: string, _key: string, _tone: string) end,
+				})
+				assertRenderedHudContained(host, {
+					x = 0,
+					y = 0,
+					width = viewport.X,
+					height = viewport.Y,
+				})
+			end
+
+			buildPreview(PreviewState.phaseOne())
+			local phaseOneProgress = host:FindFirstChild("hud.ingredients.progress.value", true)
+			expect(
+				phaseOneProgress ~= nil
+					and phaseOneProgress:IsA("TextLabel")
+					and phaseOneProgress.Text == "6 / 6",
+				"PHASE_ONE_INGREDIENT_PROGRESS_INVALID"
+			)
+			expect(
+				host:FindFirstChild("hud.control.interact.priority", true) ~= nil,
+				"PHASE_ONE_INTERACT_PRIORITY_MISSING"
+			)
+			expect(
+				host:FindFirstChild("hud.control.context.priority", true) ~= nil,
+				"PHASE_ONE_CONTEXT_PRIORITY_MISSING"
+			)
+			expect(
+				host:FindFirstChild("hud.control.attack.priority", true) == nil,
+				"PHASE_ONE_COMBAT_PRIORITY_VISIBLE"
+			)
+
+			buildPreview(PreviewState.phaseTwo(true))
+			local phaseTwoProgress = host:FindFirstChild("hud.ingredients.progress.value", true)
+			local progressFill = host:FindFirstChild("hud.ingredients.progress.fill", true)
+			expect(
+				phaseTwoProgress ~= nil
+					and phaseTwoProgress:IsA("TextLabel")
+					and phaseTwoProgress.Text == "6 / 6",
+				"PHASE_TWO_INGREDIENT_PROGRESS_INVALID"
+			)
+			expect(
+				progressFill ~= nil
+					and progressFill:IsA("Frame")
+					and progressFill.BackgroundTransparency == 0.55,
+				"PHASE_TWO_INGREDIENT_PROGRESS_NOT_MUTED"
+			)
+			expect(
+				host:FindFirstChild("hud.control.activeOne.ready", true) ~= nil,
+				"PHASE_TWO_ACTIVE_READY_MISSING"
+			)
+			expect(
+				host:FindFirstChild("hud.control.dash.ready", true) ~= nil,
+				"PHASE_TWO_DASH_READY_MISSING"
+			)
+			expect(
+				host:FindFirstChild("hud.control.attack.priority", true) ~= nil,
+				"PHASE_TWO_COMBAT_PRIORITY_MISSING"
+			)
+			expect(
+				host:FindFirstChild("hud.control.interact.priority", true) == nil,
+				"PHASE_TWO_OBJECTIVE_PRIORITY_VISIBLE"
+			)
+			local attack = host:FindFirstChild("hud.control.attack", true)
+			expect(
+				attack ~= nil and attack:IsA("TextButton"),
+				"PHONE_TOOLTIP_ATTACK_CONTROL_MISSING"
+			)
+			if attack ~= nil and attack:IsA("TextButton") then
+				GuiService.SelectedObject = attack
+				local expected = report.controls.attack
+				expect(tooltipAnchor ~= nil, "PHONE_TOOLTIP_CALLBACK_NOT_EMITTED")
+				if tooltipAnchor ~= nil then
+					expect(
+						tooltipAnchor.x == expected.x
+							and tooltipAnchor.y == expected.y
+							and tooltipAnchor.width == expected.width
+							and tooltipAnchor.height == expected.height,
+						"PHONE_TOOLTIP_ANCHOR_NOT_IN_ROOT_COORDINATES"
+					)
+				end
+				GuiService.SelectedObject = nil
+			end
+
+			for _, connection in connections do
+				connection:Disconnect()
+			end
+			screen:Destroy()
+			return {
+				viewport = viewport,
+				offset = Vector2.new(-62, -20),
+				phaseOne = "6 / 6",
+				phaseTwo = "6 / 6",
+			}
 		end,
 	},
 	{

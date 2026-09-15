@@ -14,13 +14,68 @@ type Report = {
 	controls: { [string]: Rect },
 	regions: { [string]: Rect },
 	mode: string,
+	renderOffset: Vector2?,
 }
 type Track = Types.TrackConnection
 type Tooltip = Types.ShowTooltip
 type Translate = Types.Translate
 type Callbacks = Types.HudCallbacks
 
-local function panel(parent: Instance, id: string, item: Rect): Frame
+local function shiftedRect(item: Rect, offset: Vector2): Rect
+	return {
+		x = item.x + offset.X,
+		y = item.y + offset.Y,
+		width = item.width,
+		height = item.height,
+	}
+end
+
+local function renderOffset(parent: Instance, mode: string): Vector2
+	if mode ~= "compact-landscape" or not parent:IsA("GuiObject") then
+		return Vector2.zero
+	end
+	local absolute = parent.AbsolutePosition
+	local x = math.max(0, -absolute.X)
+	local y = math.max(0, -absolute.Y)
+	if x == 0 and y == 0 then
+		x = math.max(0, -parent.Position.X.Offset)
+		y = math.max(0, -parent.Position.Y.Offset)
+	end
+	return Vector2.new(x, y)
+end
+
+local function renderReport(report: Report, offset: Vector2): Report
+	if offset == Vector2.zero then
+		return report
+	end
+	local controls: { [string]: Rect } = {}
+	for id, item in pairs(report.controls) do
+		controls[id] = shiftedRect(item, offset)
+	end
+	local regions: { [string]: Rect } = {}
+	for id, item in pairs(report.regions) do
+		regions[id] = shiftedRect(item, offset)
+	end
+	return {
+		safeRect = shiftedRect(report.safeRect, offset),
+		controls = controls,
+		regions = regions,
+		mode = report.mode,
+		renderOffset = offset,
+	}
+end
+
+local function rootTooltip(showTooltip: Tooltip, offset: Vector2): Tooltip
+	if offset == Vector2.zero then
+		return showTooltip
+	end
+	local rootOffset = Vector2.new(-offset.X, -offset.Y)
+	return function(visible: boolean, copy: string, anchor: Rect)
+		showTooltip(visible, copy, shiftedRect(anchor, rootOffset))
+	end
+end
+
+local function panel(parent: Instance, id: string, item: Rect, tone: string?): Frame
 	local value = Primitives.frame(
 		parent,
 		id,
@@ -31,12 +86,29 @@ local function panel(parent: Instance, id: string, item: Rect): Frame
 		Tokens.Radii.medium
 	)
 	Primitives.stroke(value, Tokens.Colors.border, Tokens.Controls.borderStroke, 0.25)
+	if tone ~= nil then
+		Primitives.frame(
+			value,
+			`{id}.tone`,
+			{ x = 8, y = 0, width = math.max(1, item.width - 16), height = 3 },
+			Primitives.toneColor(tone),
+			0.06,
+			Tokens.Z.hud + 1,
+			1
+		)
+	end
 	return value
 end
 
 local function buildTopStatus(parent: Instance, report: Report, preview: Preview, t: Translate)
 	local healthRect = report.regions.health
-	local health = panel(parent, "hud.health", healthRect)
+	local ratio = math.clamp(preview.health / math.max(1, preview.maxHealth), 0, 1)
+	local healthToneName = if ratio > 0.5
+		then "success"
+		elseif ratio > 0.25 then "warning"
+		else "danger"
+	local healthTone = Primitives.toneColor(healthToneName)
+	local health = panel(parent, "hud.health", healthRect, healthToneName)
 	Primitives.label(
 		health,
 		"hud.health.label",
@@ -56,48 +128,50 @@ local function buildTopStatus(parent: Instance, report: Report, preview: Preview
 		healthValue,
 		{ x = 12, y = 20, width = healthRect.width - 24, height = 22 },
 		Tokens.Typography.body,
-		Tokens.Colors.text,
+		if ratio <= 0.25 then healthTone else Tokens.Colors.text,
 		Tokens.Z.hud + 1,
 		nil,
 		false
 	)
 	valueLabel.Font = Enum.Font.GothamBold
 	local barWidth = math.max(1, healthRect.width - 24)
-	local ratio = math.clamp(preview.health / math.max(1, preview.maxHealth), 0, 1)
 	Primitives.frame(
 		health,
 		"hud.health.track",
-		{ x = 12, y = healthRect.height - 10, width = barWidth, height = 4 },
+		{ x = 12, y = healthRect.height - 13, width = barWidth, height = 7 },
 		Tokens.Colors.border,
-		0.35,
+		0.3,
 		Tokens.Z.hud + 1,
-		2
+		3
 	)
-	local healthTone = if ratio > 0.5
-		then Tokens.Colors.success
-		elseif ratio > 0.25 then Tokens.Colors.warning
-		else Tokens.Colors.danger
 	Primitives.frame(
 		health,
 		"hud.health.fill",
-		{ x = 12, y = healthRect.height - 10, width = math.max(2, barWidth * ratio), height = 4 },
+		{ x = 12, y = healthRect.height - 13, width = math.max(3, barWidth * ratio), height = 7 },
 		healthTone,
 		0,
 		Tokens.Z.hud + 2,
-		2
+		3
 	)
 
 	local phaseRect = table.clone(report.regions.phase)
 	phaseRect.width =
 		math.max(1, math.min(phaseRect.width, report.regions.score.x - phaseRect.x - 12))
-	local phase = panel(parent, "hud.phase", phaseRect)
+	local phaseToneName = if preview.globalPhase == "PHASE_2"
+		then "danger"
+		elseif
+			preview.globalPhase == "INTERMISSION" or preview.globalPhase == "WAITING_FOR_6"
+		then "warning"
+		else "accent"
+	local phaseTone = Primitives.toneColor(phaseToneName)
+	local phase = panel(parent, "hud.phase", phaseRect, phaseToneName)
 	local phaseLabel = Primitives.label(
 		phase,
 		"hud.phase.label",
 		t(preview.phaseKey),
 		{ x = 12, y = 5, width = phaseRect.width * 0.5 - 12, height = 18 },
 		Tokens.Typography.caption,
-		Tokens.Colors.accent,
+		phaseTone,
 		Tokens.Z.hud + 1,
 		nil,
 		false
@@ -142,7 +216,7 @@ local function buildTopStatus(parent: Instance, report: Report, preview: Preview
 		nil,
 		false
 	)
-	Primitives.label(
+	local objective = Primitives.label(
 		phase,
 		"hud.phase.objective",
 		t(preview.objectiveKey or "objective.collect"),
@@ -153,14 +227,16 @@ local function buildTopStatus(parent: Instance, report: Report, preview: Preview
 			height = 12,
 		},
 		Tokens.Typography.caption,
-		Tokens.Colors.textMuted,
+		phaseTone,
 		Tokens.Z.hud + 1,
 		Enum.TextXAlignment.Right,
 		false
 	)
+	objective.Font = Enum.Font.GothamBold
 
 	local scoreRect = report.regions.score
-	local score = panel(parent, "hud.score", scoreRect)
+	local phaseTwo = preview.globalPhase == "PHASE_2"
+	local score = panel(parent, "hud.score", scoreRect, if phaseTwo then "danger" else nil)
 	Primitives.label(
 		score,
 		"hud.score.label",
@@ -178,7 +254,7 @@ local function buildTopStatus(parent: Instance, report: Report, preview: Preview
 		tostring(math.max(0, math.floor(preview.score))),
 		{ x = 10, y = 20, width = scoreRect.width - 20, height = scoreRect.height - 24 },
 		Tokens.Typography.title,
-		Tokens.Colors.text,
+		if phaseTwo then Tokens.Colors.warning else Tokens.Colors.text,
 		Tokens.Z.hud + 1,
 		Enum.TextXAlignment.Right,
 		false
@@ -196,14 +272,25 @@ local function buildTopStatus(parent: Instance, report: Report, preview: Preview
 		t(lifeStatus),
 		{ x = 10, y = scoreRect.height - 16, width = scoreRect.width - 20, height = 12 },
 		Tokens.Typography.caption,
-		Tokens.Colors.textMuted,
+		if preview.combatLife == "ALIVE"
+			then Tokens.Colors.success
+			elseif preview.combatLife == "RESPAWNING" then Tokens.Colors.warning
+			else Tokens.Colors.textMuted,
 		Tokens.Z.hud + 1,
 		Enum.TextXAlignment.Right,
 		false
 	)
 end
 
-local function workflowCopy(parent: Instance, id: string, copy: string, item: Rect)
+local function workflowCopy(
+	parent: Instance,
+	id: string,
+	copy: string,
+	item: Rect,
+	tone: string,
+	emphasized: boolean
+)
+	local toneColor = Primitives.toneColor(tone)
 	local backing = Primitives.frame(
 		parent,
 		`{id}.backing`,
@@ -213,14 +300,28 @@ local function workflowCopy(parent: Instance, id: string, copy: string, item: Re
 		Tokens.Z.hud,
 		Tokens.Radii.small
 	)
-	Primitives.stroke(backing, Tokens.Colors.borderStrong, Tokens.Controls.borderStroke, 0.12)
+	Primitives.stroke(
+		backing,
+		if emphasized then toneColor else Tokens.Colors.border,
+		Tokens.Controls.borderStroke,
+		if emphasized then 0.12 else 0.5
+	)
+	Primitives.frame(
+		backing,
+		`{id}.tone`,
+		{ x = 0, y = 5, width = 3, height = math.max(1, item.height - 10) },
+		toneColor,
+		if emphasized then 0.08 else 0.55,
+		Tokens.Z.hud + 1,
+		1
+	)
 	local label = Primitives.label(
 		parent,
 		id,
 		copy,
 		item,
 		Tokens.Typography.caption,
-		Tokens.Colors.text,
+		if emphasized then Tokens.Colors.text else Tokens.Colors.textMuted,
 		Tokens.Z.hud + 1,
 		nil,
 		true
@@ -251,6 +352,10 @@ local function buildLaunchCard(parent: Instance, report: Report)
 	-- before the layout remount observes its new viewport.
 	card.AnchorPoint = Vector2.new(0.5, 0.5)
 	card.Position = UDim2.fromScale(0.5, 0.5)
+	local offset = report.renderOffset or Vector2.zero
+	if offset ~= Vector2.zero then
+		card.Position = UDim2.new(0.5, offset.X, 0.5, offset.Y)
+	end
 	Primitives.stroke(card, Tokens.Colors.borderStrong, 2, 0.04)
 
 	local barWidth = width / #Presentation.Sectors
@@ -314,6 +419,9 @@ local function build(
 	showTooltip: Tooltip,
 	callbacks: Callbacks
 )
+	local offset = renderOffset(parent, report.mode)
+	report = renderReport(report, offset)
+	showTooltip = rootTooltip(showTooltip, offset)
 	buildTopStatus(parent, report, preview, t)
 	if preview.globalPhase == "WAITING_FOR_6" then
 		buildLaunchCard(parent, report)
@@ -336,14 +444,18 @@ local function build(
 		`{t("hud.gadget")}: {t(preview.gadgetKey or "gadget.seal")} · {gadgetStock} · {t(
 			preview.gadgetCooldown or "status.cooldownReady"
 		)}`,
-		gadgetCopyRect
+		gadgetCopyRect,
+		"warning",
+		not phaseTwo
 	)
 	local utilityCopyRect = report.regions.utilityCopy
 	workflowCopy(
 		parent,
 		"hud.workflow.utility",
 		`{t("hud.utility")}: {t(preview.utilityKey or "utility.free")} · {t(utilityCooldown)}`,
-		utilityCopyRect
+		utilityCopyRect,
+		"accent",
+		phaseTwo
 	)
 
 	local ingredientLabel = Primitives.label(
@@ -352,12 +464,52 @@ local function build(
 		t("hud.ingredients"),
 		report.regions.ingredientLabel,
 		Tokens.Typography.caption,
-		Tokens.Colors.text,
+		if phaseTwo then Tokens.Colors.textMuted else Tokens.Colors.accent,
 		Tokens.Z.hud,
 		nil,
 		false
 	)
 	ingredientLabel.Font = Enum.Font.GothamBold
+	local collectedSlots = 0
+	for index = 1, 6 do
+		local slot = preview.rawSlots[index]
+		if slot ~= nil and slot.count > 0 then
+			collectedSlots += 1
+		end
+	end
+	Primitives.label(
+		parent,
+		"hud.ingredients.progress.value",
+		`{collectedSlots} / 6`,
+		report.regions.ingredientLabel,
+		Tokens.Typography.caption,
+		if phaseTwo then Tokens.Colors.textMuted else Tokens.Colors.accent,
+		Tokens.Z.hud,
+		Enum.TextXAlignment.Right,
+		false
+	).Font =
+		Enum.Font.GothamBold
+	local ingredientTrack = report.regions.ingredientRail
+	Primitives.frame(parent, "hud.ingredients.progress.track", {
+		x = ingredientTrack.x,
+		y = ingredientTrack.y - 5,
+		width = ingredientTrack.width,
+		height = 3,
+	}, Tokens.Colors.border, 0.46, Tokens.Z.hud, 1)
+	Primitives.frame(
+		parent,
+		"hud.ingredients.progress.fill",
+		{
+			x = ingredientTrack.x,
+			y = ingredientTrack.y - 5,
+			width = math.max(3, ingredientTrack.width * collectedSlots / 6),
+			height = 3,
+		},
+		if phaseTwo then Tokens.Colors.disabled else Tokens.Colors.accent,
+		if phaseTwo then 0.55 else 0.05,
+		Tokens.Z.hud + 1,
+		1
+	)
 	for index = 1, 6 do
 		local slot = preview.rawSlots[index]
 		local item = report.controls[`raw{index}`]
@@ -371,7 +523,8 @@ local function build(
 				slot.tone,
 				Tokens.Z.hud,
 				track,
-				showTooltip
+				showTooltip,
+				if phaseTwo then "muted" else "collection"
 			)
 		else
 			Primitives.slot(
@@ -383,7 +536,8 @@ local function build(
 				"disabled",
 				Tokens.Z.hud,
 				track,
-				showTooltip
+				showTooltip,
+				if phaseTwo then "muted" else "collection"
 			)
 		end
 	end
@@ -477,7 +631,8 @@ local function build(
 			showTooltip,
 			function()
 				callbacks.onNotify(`active-{definition.index}`, "toast.error.generic", "danger")
-			end
+			end,
+			if enabled then "ability" else nil
 		)
 	end
 
@@ -495,7 +650,8 @@ local function build(
 		showTooltip,
 		function()
 			callbacks.onNotify("interact-preview", "toast.error.generic", "warning")
-		end
+		end,
+		if not phaseTwo then "objective" else nil
 	)
 	Primitives.button(
 		parent,
@@ -511,7 +667,8 @@ local function build(
 		showTooltip,
 		function()
 			callbacks.onNotify("context-preview", "toast.error.generic", "warning")
-		end
+		end,
+		if preview.phase == "PHASE_1" then "objective" else nil
 	)
 	Primitives.button(
 		parent,
@@ -527,7 +684,8 @@ local function build(
 		showTooltip,
 		function()
 			callbacks.onNotify("dash-preview", "toast.error.generic", "accent")
-		end
+		end,
+		if phaseTwo and canMove then "ability" else nil
 	)
 	Primitives.button(
 		parent,
@@ -543,7 +701,8 @@ local function build(
 		showTooltip,
 		function()
 			callbacks.onNotify("attack-preview", "toast.error.generic", "danger")
-		end
+		end,
+		if phaseTwo and inCombat and not profileBlocked then "combat" else nil
 	)
 
 	return {
