@@ -18,8 +18,33 @@ function Expect-Failure([string]$Name, [scriptblock]$Action, [string]$Token) {
 }
 try {
     New-Item -ItemType Directory -Path $fixtureRoot -Force | Out-Null
+    $zeroAttemptEnvelope = [ordered]@{status="PASS";terminal=$true;interrupted=$false;cleanupClosed=$true;attempts=@()}
+    Expect-Failure "zero-attempt-evidence-refused" { Assert-ReleaseEvidenceEnvelope $zeroAttemptEnvelope } "RELEASE_EVIDENCE_ATTEMPTS_MISSING"
+
+    if (-not $IsWindows) {
+        Expect-Failure "windows-immutability-fails-closed-off-platform" { Set-ReleaseWindowsReadOnlyAcl -Path $fixtureRoot -Directory } "RELEASE_WINDOWS_IMMUTABILITY_UNSUPPORTED"
+    }
+
     $build = Join-Path $fixtureRoot "food-chain.rbxlx"
     [IO.File]::WriteAllText($build, '<roblox version="4"/>', [Text.UTF8Encoding]::new($false))
+    $freezeManifest = Join-Path $fixtureRoot "freeze-manifest.json"
+    $freezeCandidate = Join-Path $fixtureRoot "frozen-candidate"
+    Write-FoodChainJson ([ordered]@{rcSha=$commit;treeSha=$tree;hashDomain=[ordered]@{buildSha256=Get-FoodChainSha256 $build}}) $freezeManifest 20
+    & (Join-Path $root "scripts/release.ps1") -Action Freeze -Commit $commit -BuildPath $build -ManifestPath $freezeManifest -CandidatePath $freezeCandidate | Out-Null
+    if ($IsWindows) {
+        $frozenBuild = Join-Path $freezeCandidate "food-chain.rbxlx"
+        $frozenManifest = Join-Path $freezeCandidate "release-manifest.json"
+        $writeDenied = $false; try { [IO.File]::AppendAllText($frozenBuild, "mutation") } catch { $writeDenied = $true }
+        $createDenied = $false; try { [IO.File]::WriteAllText((Join-Path $freezeCandidate "created.txt"), "mutation") } catch { $createDenied = $true }
+        $deleteDenied = $false; try { [IO.File]::Delete($frozenManifest) } catch { $deleteDenied = $true }
+        Add-Check "windows-freeze-mutations-denied" ($writeDenied -and $createDenied -and $deleteDenied) "writeDenied=$writeDenied createDenied=$createDenied deleteDenied=$deleteDenied"
+        & icacls.exe $freezeCandidate /reset /T /C | Out-Null
+    } else {
+        $frozenBuild = Join-Path $freezeCandidate "food-chain.rbxlx"
+        Add-Check "unix-freeze-remains-enforced" (([IO.File]::GetUnixFileMode($frozenBuild) -band [IO.UnixFileMode]::UserWrite) -eq 0) "frozen build has no user-write bit"
+        & chmod -R u+w $freezeCandidate
+    }
+    Remove-Item -LiteralPath $freezeCandidate -Recurse -Force
     $candidate = Join-Path $fixtureRoot "candidate-without-premanifest"
     Expect-Failure "candidate-before-premanifest-refused" { & (Join-Path $root "scripts/release.ps1") -Action CreateStudioCandidate -Commit $commit -BuildPath $build -CandidatePath $candidate | Out-Null } "RELEASE_ARGUMENT_REQUIRED:PremanifestPath"
     $artifacts = [System.Collections.Generic.List[string]]::new()
@@ -42,12 +67,44 @@ try {
     $validCandidate = Join-Path $fixtureRoot "candidate-with-closed-premanifest"
     $created = & (Join-Path $root "scripts/release.ps1") -Action CreateStudioCandidate -Commit $commit -BuildPath $build -PremanifestPath $premanifest -CandidatePath $validCandidate | ConvertFrom-Json
     Add-Check "closed-premanifest-candidate-accepted" ($created.status -ceq "PASS" -and (Test-Path -LiteralPath (Join-Path $validCandidate "identity.json") -PathType Leaf)) "status=$($created.status) candidate=$validCandidate"
-    if (-not $IsWindows) { & chmod -R u+w $validCandidate }
+    if ($IsWindows) { & icacls.exe $validCandidate /reset /T /C | Out-Null } else { & chmod -R u+w $validCandidate }
     Remove-Item -LiteralPath $validCandidate -Recurse -Force
     Remove-Item -LiteralPath $artifacts[0] -Force
     Expect-Failure "premanifest-missing-child-refused" { & (Join-Path $root "scripts/release.ps1") -Action CreateStudioCandidate -Commit $commit -BuildPath $build -PremanifestPath $premanifest -CandidatePath (Join-Path $fixtureRoot "candidate-with-missing-child") | Out-Null } "RELEASE_EVIDENCE_CHILD_MISSING"
+
+    $rawChild = Join-Path $fixtureRoot "studio-catalog-raw.json"
+    $sixChild = Join-Path $fixtureRoot "studio-task23-round-6.json"
+    $unrelatedChild = Join-Path $fixtureRoot "studio-unrelated-8.json"
+    $rawCatalog = [ordered]@{status="FOOD_CHAIN_TESTS_OK";failed=0;passed=1;testCount=1;results=@([ordered]@{suite="config";test="config-happy";class="happy";status="PASS"})}
+    Write-FoodChainJson ([ordered]@{schemaVersion=1;status="PASS";kind="raw-catalog";rcSha=$commit;treeSha=$tree;placeSha256=$placeHash;rawCatalog=$rawCatalog}) $rawChild 30
+    $sixCase = [ordered]@{schemaVersion=1;status="PASS";kind="studio-case";rcSha=$commit;treeSha=$tree;placeSha256=$placeHash;case="task23-round-6";expectedPlayers=6;result=[ordered]@{status="FOOD_CHAIN_STUDIO_CASE_OK";projectErrors=0}}
+    $eightCase = [ordered]@{schemaVersion=1;status="PASS";kind="studio-case";rcSha=$commit;treeSha=$tree;placeSha256=$placeHash;case="task23-stress-8";expectedPlayers=8;result=[ordered]@{status="FOOD_CHAIN_STUDIO_CASE_OK";projectErrors=0}}
+    $unrelatedCase = [ordered]@{schemaVersion=1;status="PASS";kind="studio-case";rcSha=$commit;treeSha=$tree;placeSha256=$placeHash;case="unrelated-stress-8";expectedPlayers=8;result=[ordered]@{status="FOOD_CHAIN_STUDIO_CASE_OK";projectErrors=0}}
+    Write-FoodChainJson $sixCase $sixChild 30
+    Write-FoodChainJson $unrelatedCase $unrelatedChild 30
+    $studioReport = [ordered]@{
+        status="PASS";rcSha=$commit;treeSha=$tree;placeSha256=$placeHash;rawCatalog=$rawCatalog
+        cases=@(
+            $sixCase,
+            $eightCase
+        )
+        evidenceChildren=@(
+            [ordered]@{kind="raw-catalog";path=$rawChild},
+            [ordered]@{kind="studio-case";case="task23-round-6";expectedPlayers=6;path=$sixChild},
+            [ordered]@{kind="studio-case";case="task23-stress-8";expectedPlayers=8;path=$unrelatedChild}
+        )
+    }
+    Expect-Failure "valid-unrelated-studio-child-substitution-refused" { Get-ReleaseStudioEvidencePaths -Report $studioReport -StudioPath (Join-Path $fixtureRoot "studio-catalog.json") -Root $root | Out-Null } "RELEASE_STUDIO_EVIDENCE_CHILD_PATH_INVALID"
+    $eightChild = Join-Path $fixtureRoot "studio-task23-stress-8.json"
+    Write-FoodChainJson $eightCase $eightChild 30
+    $studioReport.evidenceChildren[2].path = $eightChild
+    $studioPaths = @(Get-ReleaseStudioEvidencePaths -Report $studioReport -StudioPath (Join-Path $fixtureRoot "studio-catalog.json") -Root $root)
+    Add-Check "exact-studio-children-accepted" ($studioPaths.Count -eq 4 -and $studioPaths -contains $rawChild -and $studioPaths -contains $sixChild -and $studioPaths -contains $eightChild) "paths=$($studioPaths -join ',')"
 } finally {
-    if (Test-Path -LiteralPath $fixtureRoot) { if (-not $IsWindows) { & chmod -R u+w $fixtureRoot }; Remove-Item -LiteralPath $fixtureRoot -Recurse -Force }
+    if (Test-Path -LiteralPath $fixtureRoot) {
+        if ($IsWindows) { & icacls.exe $fixtureRoot /reset /T /C | Out-Null } else { & chmod -R u+w $fixtureRoot }
+        Remove-Item -LiteralPath $fixtureRoot -Recurse -Force
+    }
 }
 $failed = @($checks | Where-Object { -not $_.passed })
 $result = [ordered]@{schemaVersion=1;status=if($failed.Count -eq 0){"PASS"}else{"FAIL"};rcSha=$commit;checks=@($checks);failures=@($failed|ForEach-Object name);capturedAt=[DateTimeOffset]::Now.ToString("o")}

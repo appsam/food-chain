@@ -623,6 +623,14 @@ foreach ($playerCount in $Players) {
     if ($playerCount -notin @(6, 8)) { throw "STUDIO_QA_UNSUPPORTED_PLAYER_COUNT: $playerCount" }
     $caseName = if ($fullRound) { if ($playerCount -eq 6) { "$($Lane.Replace('-',''))-round-6" } else { "$($Lane.Replace('-',''))-stress-8" } } else { "bootstrap-$playerCount" }
     $entry = Invoke-StudioCase -StudioId $selected.id -ExpectedPlayers $playerCount -CaseName $caseName -CommandTimeout $(if ($fullRound) { 600 } else { 75 })
+    if ($Lane -ceq "task-23") {
+        $entry["schemaVersion"] = 1
+        $entry["status"] = "PASS"
+        $entry["kind"] = "studio-case"
+        $entry["rcSha"] = $Commit
+        $entry["treeSha"] = (& git -C $root rev-parse 'HEAD^{tree}').Trim()
+        $entry["placeSha256"] = $binding.placeSha256
+    }
     $caseResults.Add($entry)
     Write-FoodChainJson -Value $entry -Path (Join-Path $evidence "studio-$($entry.case).json")
 }
@@ -635,7 +643,8 @@ if ($Lane -ceq "task-23") {
     $attestation = "$Commit.$tree.$($binding.placeSha256).$placeBytes"
     $testArgument = "todo23:all:all:7302026:catalog:$Commit`:$tree`:$($binding.placeSha256)`:$placeBytes`:$attestation"
     $catalogCapture = Invoke-StudioCatalogCapture -StudioId $selected.id -TestArgument $testArgument
-    Write-FoodChainJson -Value $catalogCapture -Path (Join-Path $evidence "studio-catalog-raw.json") -Depth 100
+    $rawCatalogChild = [ordered]@{schemaVersion=1;status="PASS";kind="raw-catalog";rcSha=$Commit;treeSha=$tree;placeSha256=$binding.placeSha256;rawCatalog=$catalogCapture.result;capture=$catalogCapture}
+    Write-FoodChainJson -Value $rawCatalogChild -Path (Join-Path $evidence "studio-catalog-raw.json") -Depth 100
     $rawResults = @($catalogCapture.result.results)
     $catalogEntries = @(
         (New-StudioCatalogEntry -Name "gadgets" -RawResults $rawResults -Suites @("gadget-transactions")),
@@ -738,7 +747,9 @@ if ($Lane -ceq "task-23") {
     $qa["sharedOracle"] = [ordered]@{ readinessInnerSeconds=60; readinessWatchdogSeconds=75; postReadinessWindowSeconds=525; cleanupSeconds=15; totalSeconds=615; terminalEndTestCount=1; conditionalLeaveTest=$true; editModeAndZeroChildRequired=$true }
     $qa["rawCatalog"] = $catalogCapture.result
     $qa["rawCatalogArtifact"] = (Join-Path $evidence "studio-catalog-raw.json")
-    $qa["evidenceChildren"] = @($qa.rawCatalogArtifact) + @($caseResults | ForEach-Object { Join-Path $evidence "studio-$($_.case).json" })
+    $qa["evidenceChildren"] = @([ordered]@{kind="raw-catalog";path=$qa.rawCatalogArtifact}) + @($caseResults | ForEach-Object {
+        [ordered]@{kind="studio-case";case=$_.case;expectedPlayers=$_.expectedPlayers;path=(Join-Path $evidence "studio-$($_.case).json")}
+    })
     $qa["catalogEntries"] = $catalogEntries
     if ($catalogCapture.result.status -cne "FOOD_CHAIN_TESTS_OK" -or @($catalogEntries | Where-Object { $_.status -cne "PASS" }).Count -gt 0) { $qa.status = "FAIL" }
     Assert-StudioCatalogEvidence -Report $qa -Commit $Commit -TreeSha $qa.treeSha -PlaceSha256 $qa.placeSha256

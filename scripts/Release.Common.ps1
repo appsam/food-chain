@@ -76,7 +76,16 @@ function Assert-ReadOnlyFile {
     param([Parameter(Mandatory)][string]$Path)
     if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { throw "RELEASE_CANDIDATE_FILE_MISSING:$Path" }
     if ($IsWindows) {
-        if (-not (Get-Item -LiteralPath $Path -Force).IsReadOnly) { throw "RELEASE_CANDIDATE_WRITABLE:$Path" }
+        $stream = $null
+        $writeAllowed = $false
+        try {
+            $stream = [IO.File]::Open($Path, [IO.FileMode]::Open, [IO.FileAccess]::Write, [IO.FileShare]::ReadWrite)
+            $writeAllowed = $true
+        } catch [UnauthorizedAccessException] {
+        } finally {
+            if ($null -ne $stream) { $stream.Dispose() }
+        }
+        if ($writeAllowed) { throw "RELEASE_CANDIDATE_WRITABLE:$Path" }
         return
     }
     $mode = [IO.File]::GetUnixFileMode($Path)
@@ -88,7 +97,20 @@ function Assert-ReadOnlyDirectory {
     param([Parameter(Mandatory)][string]$Path)
     if (-not (Test-Path -LiteralPath $Path -PathType Container)) { throw "RELEASE_CANDIDATE_DIRECTORY_MISSING:$Path" }
     if ($IsWindows) {
-        if (-not (Get-Item -LiteralPath $Path -Force).IsReadOnly) { throw "RELEASE_CANDIDATE_DIRECTORY_WRITABLE:$Path" }
+        $probe = Join-Path $Path (".release-write-probe-" + [Guid]::NewGuid().ToString("N"))
+        $stream = $null
+        $createAllowed = $false
+        try {
+            $stream = [IO.File]::Open($probe, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
+            $createAllowed = $true
+        } catch [UnauthorizedAccessException] {
+        } finally {
+            if ($null -ne $stream) { $stream.Dispose() }
+        }
+        if ($createAllowed) {
+            Remove-Item -LiteralPath $probe -Force
+            throw "RELEASE_CANDIDATE_DIRECTORY_WRITABLE:$Path"
+        }
         return
     }
     $mode = [IO.File]::GetUnixFileMode($Path)
@@ -128,6 +150,7 @@ function Assert-ReleaseEvidenceEnvelope {
     if ([bool](Get-ReleaseProperty $Report "interrupted")) { throw "RELEASE_EVIDENCE_INTERRUPTED" }
     if (-not [bool](Get-ReleaseProperty $Report "cleanupClosed")) { throw "RELEASE_EVIDENCE_CLEANUP_OPEN" }
     $attempts = @(Get-ReleaseProperty $Report "attempts")
+    if ($attempts.Count -eq 0) { throw "RELEASE_EVIDENCE_ATTEMPTS_MISSING" }
     if (@($attempts | Where-Object { (Get-ReleaseProperty $_ "status") -cne "PASS" }).Count -gt 0) { throw "RELEASE_EVIDENCE_FAILED_ATTEMPT_RETAINED" }
 }
 
@@ -210,13 +233,50 @@ function Get-ReleasePremanifestEvidencePaths {
 }
 
 function Get-ReleaseStudioEvidencePaths {
-    param([Parameter(Mandatory)]$Report, [Parameter(Mandatory)][string]$StudioPath)
+    param([Parameter(Mandatory)]$Report, [Parameter(Mandatory)][string]$StudioPath, [Parameter(Mandatory)][string]$Root)
     $paths = [System.Collections.Generic.List[string]]::new()
     $paths.Add($StudioPath)
-    foreach ($child in @(Get-ReleaseProperty $Report "evidenceChildren")) {
-        $paths.Add([string](Get-ReleaseProperty $child "path"))
+    $children = @(Get-ReleaseProperty $Report "evidenceChildren")
+    if ($children.Count -ne 3) { throw "RELEASE_STUDIO_EVIDENCE_CHILD_COUNT_INVALID:$($children.Count)" }
+    $rawChildren = @($children | Where-Object { (Get-ReleaseProperty $_ "kind") -ceq "raw-catalog" })
+    $caseChildren = @($children | Where-Object { (Get-ReleaseProperty $_ "kind") -ceq "studio-case" })
+    if ($rawChildren.Count -ne 1 -or $caseChildren.Count -ne 2) { throw "RELEASE_STUDIO_EVIDENCE_CHILD_KIND_INVALID" }
+    $reportCases = @(Get-ReleaseProperty $Report "cases")
+    $reportCounts = @($reportCases | ForEach-Object { [int](Get-ReleaseProperty $_ "expectedPlayers") } | Sort-Object)
+    if (@(Compare-Object $reportCounts @(6,8)).Count -ne 0) { throw "RELEASE_STUDIO_EVIDENCE_CHILD_CASE_INVALID" }
+    foreach ($descriptor in $children) {
+        $path = Assert-FoodChainDescendant -Root $Root -Path ([string](Get-ReleaseProperty $descriptor "path")) -FailureName "RELEASE_EVIDENCE_OUTSIDE_ROOT"
+        if ($path -in $paths) { throw "RELEASE_STUDIO_EVIDENCE_CHILD_DUPLICATE:$path" }
+        $child = Get-ReleaseJson $path
+        $kind = [string](Get-ReleaseProperty $descriptor "kind")
+        $expectedPath = if ($kind -ceq "raw-catalog") {
+            Join-Path (Split-Path -Parent $StudioPath) "studio-catalog-raw.json"
+        } else {
+            Join-Path (Split-Path -Parent $StudioPath) "studio-$([string](Get-ReleaseProperty $descriptor 'case')).json"
+        }
+        if ([IO.Path]::GetFullPath($path) -cne [IO.Path]::GetFullPath($expectedPath)) { throw "RELEASE_STUDIO_EVIDENCE_CHILD_PATH_INVALID:$path" }
+        if ((Get-ReleaseProperty $child "status") -cne "PASS" -or (Get-ReleaseProperty $child "kind") -cne $kind -or
+            (Get-ReleaseProperty $child "rcSha") -cne (Get-ReleaseProperty $Report "rcSha") -or
+            (Get-ReleaseProperty $child "treeSha") -cne (Get-ReleaseProperty $Report "treeSha") -or
+            (Get-ReleaseProperty $child "placeSha256") -cne (Get-ReleaseProperty $Report "placeSha256")) {
+            throw "RELEASE_STUDIO_EVIDENCE_CHILD_IDENTITY_INVALID:$path"
+        }
+        if ($kind -ceq "raw-catalog") {
+            if ((Get-ReleaseProperty $child "rawCatalog" | ConvertTo-Json -Depth 100 -Compress) -cne
+                (Get-ReleaseProperty $Report "rawCatalog" | ConvertTo-Json -Depth 100 -Compress)) { throw "RELEASE_STUDIO_EVIDENCE_CHILD_RAW_INVALID:$path" }
+        } else {
+            $caseName = [string](Get-ReleaseProperty $descriptor "case")
+            $players = [int](Get-ReleaseProperty $descriptor "expectedPlayers")
+            $matches = @($reportCases | Where-Object { (Get-ReleaseProperty $_ "case") -ceq $caseName -and [int](Get-ReleaseProperty $_ "expectedPlayers") -eq $players })
+            if ($matches.Count -ne 1 -or (Get-ReleaseProperty $child "case") -cne $caseName -or [int](Get-ReleaseProperty $child "expectedPlayers") -ne $players) {
+                throw "RELEASE_STUDIO_EVIDENCE_CHILD_CASE_INVALID:$path"
+            }
+            if (($child | ConvertTo-Json -Depth 100 -Compress) -cne ($matches[0] | ConvertTo-Json -Depth 100 -Compress)) {
+                throw "RELEASE_STUDIO_EVIDENCE_CHILD_CASE_PAYLOAD_INVALID:$path"
+            }
+        }
+        $paths.Add($path)
     }
-    if ($paths.Count -le 1) { throw "RELEASE_STUDIO_EVIDENCE_CHILDREN_MISSING" }
     return @($paths)
 }
 
@@ -295,12 +355,22 @@ function Test-StudioCatalogRawResultEligibility {
 function Set-ReleaseReadOnly {
     param([Parameter(Mandatory)][string]$Path, [switch]$Directory)
     if ($IsWindows) {
-        (Get-Item -LiteralPath $Path -Force).IsReadOnly = $true
+        Set-ReleaseWindowsReadOnlyAcl -Path $Path -Directory:$Directory
         return
     }
     $mode = if ($Directory) { "555" } else { "444" }
     & chmod $mode $Path
     if ($LASTEXITCODE -ne 0) { throw "RELEASE_CHMOD_FAILED:$Path" }
+}
+
+function Set-ReleaseWindowsReadOnlyAcl {
+    param([Parameter(Mandatory)][string]$Path, [switch]$Directory)
+    if (-not $IsWindows) { throw "RELEASE_WINDOWS_IMMUTABILITY_UNSUPPORTED" }
+    $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+    $grant = if ($Directory) { "*$($sid):(OI)(CI)(RX)" } else { "*$($sid):(R)" }
+    if ($null -eq (Get-Command icacls.exe -ErrorAction SilentlyContinue)) { throw "RELEASE_WINDOWS_IMMUTABILITY_UNSUPPORTED" }
+    & icacls.exe $Path /inheritance:r /grant:r $grant | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "RELEASE_WINDOWS_ACL_FREEZE_FAILED:$Path" }
 }
 
 function Get-ReleaseJson {

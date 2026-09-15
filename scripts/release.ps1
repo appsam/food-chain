@@ -75,7 +75,7 @@ if ($Action -ceq "ValidateConfig") {
     $tree = (& git -C $root rev-parse 'HEAD^{tree}').Trim()
     Assert-ReleaseNegativeReplay -Report (Get-ReleaseJson (Join-Path (Split-Path -Parent $premanifest) "premanifest-negative.json")) -Commit $Commit
     Assert-StudioCatalogEvidence -Report $studioReport -Commit $Commit -TreeSha $tree -PlaceSha256 (Get-FoodChainSha256 $build)
-    $evidenceRecords = @(Get-ReleaseEvidenceHashRecords -Root $root -Paths @((Get-ReleasePremanifestEvidencePaths -Report $pre -PremanifestPath $premanifest) + (Get-ReleaseStudioEvidencePaths -Report $studioReport -StudioPath $studio)))
+    $evidenceRecords = @(Get-ReleaseEvidenceHashRecords -Root $root -Paths @((Get-ReleasePremanifestEvidencePaths -Report $pre -PremanifestPath $premanifest) + (Get-ReleaseStudioEvidencePaths -Report $studioReport -StudioPath $studio -Root $root)))
     $domain = [ordered]@{
         schemaVersion = 1
         exclusions = @("release-manifest.json", "verifier-attestation", "F1", "F2", "F3", "F4")

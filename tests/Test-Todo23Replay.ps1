@@ -16,7 +16,11 @@ function Add-Check([string]$Name, [bool]$Passed, [string]$Observable, [string]$C
 }
 
 function Write-FixtureReport([string]$Path, [string]$Commit, [string]$Tree, [string]$PlaceHash) {
-    $suites = @(Get-ReleaseReplayTaskMap | Where-Object surface -ceq "studio-raw" | ForEach-Object suites | Select-Object -Unique)
+    $suites = @(
+        "config", "decoder", "rng", "profile-store", "world", "ui", "input", "round", "spawn",
+        "inventory", "crafting", "gadget-transactions", "combat", "match", "ability_pipeline",
+        "topology", "purchase-ui", "rewards", "persistence", "receipts", "presentation", "adversarial"
+    )
     $rows = [System.Collections.Generic.List[object]]::new()
     foreach ($suite in $suites) {
         $rows.Add([ordered]@{suite=$suite;test="$suite-happy";class="happy";status="PASS";observable="executed fixture happy"})

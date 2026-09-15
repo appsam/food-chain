@@ -74,17 +74,17 @@ try {
     [IO.File]::WriteAllBytes($candidateBuild, $bytes)
     $identity = [ordered]@{schemaVersion=1;status="PASS";rcSha=$commit;treeSha=$tree;lane="task-23";placeSha256=Get-FoodChainSha256 $candidateBuild;placeBytes=$bytes.Length;manifestPresent=$false;isFrozenCandidate=$false}
     Write-FoodChainJson $identity $identityPath 20
-    if (-not $IsWindows) { & chmod 444 $candidateBuild }
+    Set-ReleaseReadOnly $candidateBuild
     Expect-Failure "mutable-identity-refused" { Assert-StudioCandidateIdentity -CandidatePath $candidateBuild -Commit $commit -TreeSha $tree | Out-Null } "RELEASE_CANDIDATE_WRITABLE"
-    if (-not $IsWindows) { & chmod 444 $identityPath }
+    Set-ReleaseReadOnly $identityPath
     Expect-Failure "mutable-candidate-directory-refused" { Assert-StudioCandidateIdentity -CandidatePath $candidateBuild -Commit $commit -TreeSha $tree | Out-Null } "RELEASE_CANDIDATE_DIRECTORY_WRITABLE"
-    if (-not $IsWindows) { & chmod 555 $candidate }
+    Set-ReleaseReadOnly $candidate -Directory
     $normal = Assert-StudioCandidateIdentity -CandidatePath $candidateBuild -Commit $commit -TreeSha $tree
     $normalPreserved = ([Convert]::ToBase64String([IO.File]::ReadAllBytes($candidateBuild)) -ceq [Convert]::ToBase64String($bytes)) -and $normal.placeSha256 -ceq (Get-FoodChainSha256 $candidateBuild) -and (Test-Path -LiteralPath $identityPath -PathType Leaf)
     Add-Check "immutable-candidate-bytes-identity-path-preserved" $normalPreserved "candidate bytes/hash and identity.json path retained after immutable validation"
 } finally {
     if (Test-Path -LiteralPath $fixtureRoot) {
-        if (-not $IsWindows) { & chmod -R u+w $fixtureRoot }
+        if ($IsWindows) { & icacls.exe $fixtureRoot /reset /T /C | Out-Null } else { & chmod -R u+w $fixtureRoot }
         Remove-Item -LiteralPath $fixtureRoot -Recurse -Force
     }
 }
