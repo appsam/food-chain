@@ -66,7 +66,7 @@ if ($Mode -ceq "compliance") {
         if ([double](Get-ReleaseProperty $entry[0] "threshold") -ne $limit) { throw "FINAL_QUALITY_THRESHOLD_STALE:$name" }
         $value = [double](Get-ReleaseProperty $entry[0] "value")
         if ([double]::IsNaN($value) -or [double]::IsInfinity($value)) { throw "FINAL_QUALITY_METRIC_NON_FINITE:$name" }
-        if ($value -gt $limit) { throw "FINAL_QUALITY_BUDGET_EXCEEDED:$name:value=$value:threshold=$limit" }
+        if ($value -gt $limit) { throw "FINAL_QUALITY_BUDGET_EXCEEDED:${name}:value=${value}:threshold=$limit" }
     }
     $result = [ordered]@{schemaVersion=1;status="PASS";rcSha=$Commit;mode=$Mode;metricCount=$configured.Count;metrics=$observed}
 } elseif ($Mode -ceq "scope") {

@@ -91,7 +91,7 @@ if ($Suite -ceq "final-compliance") {
     $stale = Invoke-FinalAudit @("-Mode","compliance","-Commit",$Commit,"-Plan",$planPath,"-Manifest",$staleManifest) "task16-stale"
     Assert-FinalAuditFailure $stale "FINAL_COMPLIANCE_PREMANIFEST_IDENTITY_INVALID"
     $failure = Join-Path $output "F1-plan-compliance-failure.txt"
-    [IO.File]::WriteAllText($failure, (@($removed,$stale) | ConvertTo-Json -Depth 20), [Text.UTF8Encoding]::new($false))
+    [IO.File]::WriteAllText($failure, "rcSha=$Commit`n" + ([ordered]@{status="EXPECTED_FAILURE";runs=@($removed,$stale)} | ConvertTo-Json -Depth 20), [Text.UTF8Encoding]::new($false))
     $audit = Get-ReleaseJson $auditReport
     $result = [ordered]@{schemaVersion=1;status="PASS";decision="PENDING_INDEPENDENT_REVIEW";rcSha=$Commit;lane=$lane;plan=$planPath;planSha256=Get-FoodChainSha256 $planPath;manifest=$manifestPath;manifestSha256=$beforeManifest;mappedTaskCount=$audit.mappedTaskCount;requirementCount=$audit.requirementCount;mapping=$audit.mapping;negativeFixture=$failure;capturedAt=[DateTimeOffset]::Now.ToString("o")}
     Write-FoodChainJson $result (Join-Path $output "F1-plan-compliance.json") 60
@@ -158,7 +158,7 @@ if ($Suite -ceq "final-compliance") {
         $budgetFixtures.Add([ordered]@{metric=$name;limit=$limits[$name];fixture=$fixturePath;validatorExit=$fixtureRun.exitCode;observable=("$($fixtureRun.stdout)`n$($fixtureRun.stderr)").Trim()})
     }
     $failure = Join-Path $output "F2-code-quality-failure.txt"
-    [IO.File]::WriteAllText($failure, ($budgetFixtures | ConvertTo-Json -Depth 20), [Text.UTF8Encoding]::new($false))
+    [IO.File]::WriteAllText($failure, "rcSha=$Commit`n" + ([ordered]@{status="EXPECTED_FAILURE";fixtures=@($budgetFixtures)} | ConvertTo-Json -Depth 20), [Text.UTF8Encoding]::new($false))
     $detail = Join-Path $output "F2-code-quality.json"
     $result = [ordered]@{schemaVersion=1;status="PASS";decision="PENDING_INDEPENDENT_REVIEW";rcSha=$Commit;lane=$lane;candidateRebuilt=$false;buildSha256=$beforeBuild;manifestSha256=$beforeManifest;checkReport=$checkReport;projectChecks=@($testRuns);projectTestEvidence=$projectTestEvidence;coverage=@("quality","security","receipts","persistence","balance","release","catalog");thresholdValidator=$qualityAudit;thresholdFailureFixtures=@($budgetFixtures);negativeFixture=$failure;capturedAt=[DateTimeOffset]::Now.ToString("o")}
     Write-FoodChainJson $result $detail 30
@@ -180,7 +180,7 @@ if ($Suite -ceq "final-compliance") {
     $missingRun = Invoke-FinalAudit @("-Mode","studio","-Commit",$Commit,"-StudioReport",$missingPath) "missing-runtime-coordinate"
     Assert-FinalAuditFailure $missingRun "RELEASE_STUDIO_CATALOG_RUNTIME_MATRIX_COUNT_INVALID:7"
     $failureText = Join-Path $output "F3-studio-manual-failure.txt"
-    [IO.File]::WriteAllText($failureText, ($missingRun | ConvertTo-Json -Depth 20), [Text.UTF8Encoding]::new($false))
+    [IO.File]::WriteAllText($failureText, "rcSha=$Commit`n" + ([ordered]@{status="EXPECTED_FAILURE";run=$missingRun} | ConvertTo-Json -Depth 20), [Text.UTF8Encoding]::new($false))
     $summary = Join-Path $output "F3-studio-manual.json"
     $result = [ordered]@{schemaVersion=1;status="PASS";decision="PENDING_INDEPENDENT_REVIEW";rcSha=$Commit;lane=$lane;catalog="full";players=@(6,8);devices=@("desktop","gamepad","phone","tablet");latencyMs=@(50,150);runtimeWitnessCount=8;studioReport=$runtimeReport;candidateRebuilt=$false;capturedAt=[DateTimeOffset]::Now.ToString("o")}
     Write-FoodChainJson $result $summary 30
@@ -200,7 +200,7 @@ if ($Suite -ceq "final-compliance") {
     $forbidden = Invoke-FinalAudit @("-Mode","scope","-Commit",$Commit,"-Plan",$planPath,"-Manifest",$manifestPath,"-SourceRoot",$fixtureRoot) "PaidPhase2DamageSku"
     Assert-FinalAuditFailure $forbidden "FINAL_SCOPE_FORBIDDEN_CONTRACT:PaidPhase2DamageSku"
     $failure = Join-Path $output "F4-scope-fidelity-failure.txt"
-    [IO.File]::WriteAllText($failure, ($forbidden | ConvertTo-Json -Depth 20), [Text.UTF8Encoding]::new($false))
+    [IO.File]::WriteAllText($failure, "rcSha=$Commit`n" + ([ordered]@{status="EXPECTED_FAILURE";run=$forbidden} | ConvertTo-Json -Depth 20), [Text.UTF8Encoding]::new($false))
     $scope = Get-ReleaseJson $scopeAudit
     $result = [ordered]@{schemaVersion=1;status="PASS";decision="PENDING_INDEPENDENT_REVIEW";rcSha=$Commit;lane=$lane;plan=$planPath;manifest=$manifestPath;commerceEnabled=$false;phase1IndirectAdvantage=$scope.phase1IndirectAdvantage;directPhase2Power=$scope.directPhase2Power;randomMonetization=$scope.randomMonetization;copiedAssets=$scope.copiedAssets;unapprovedAction=$scope.unapprovedAction;negativeFixture=$failure;capturedAt=[DateTimeOffset]::Now.ToString("o")}
     Write-FoodChainJson $result (Join-Path $output "F4-scope-fidelity.json") 30
