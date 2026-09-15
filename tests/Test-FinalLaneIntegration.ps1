@@ -90,6 +90,9 @@ try {
     foreach ($toolDirectory in Get-ChildItem -LiteralPath $resolvedToolRoot -Directory) {
         New-Item -ItemType SymbolicLink -Path (Join-Path $f2Tools $toolDirectory.Name) -Target $toolDirectory.FullName | Out-Null
     }
+    $f2AdversarialPlace = Join-Path $f2Record.worktree "build/food-chain.rbxlx"
+    Copy-Item -LiteralPath (Join-Path $f2Record.candidate "food-chain.rbxlx") -Destination $f2AdversarialPlace
+    if ((Get-FoodChainSha256 $f2AdversarialPlace) -cne $registry.originalBuildSha256) { throw "FINAL_TEST_F2_PLACE_HASH_MISMATCH" }
     [Environment]::SetEnvironmentVariable("ROBLOX_MCP_PATH", (Join-Path $f2Record.worktree "tests/fixtures/todo21-studio-mcp-fixture"), "Process")
     [Environment]::SetEnvironmentVariable("TODO21_MCP_FIXTURE_STATE", (Join-Path $f2Record.worktree ".tmp/todo21-mcp-state.json"), "Process")
     $observed = @($registry.lanes | ForEach-Object { $head=(& git -C $_.worktree rev-parse HEAD).Trim(); & git -C $_.worktree symbolic-ref -q HEAD *> $null; [ordered]@{lane=$_.lane;exact=$head -ceq $commit;detached=$LASTEXITCODE -ne 0;clean=-not ((& git -C $_.worktree status --porcelain|Out-String).Trim());hash=(Get-FoodChainSha256 (Join-Path $_.candidate "food-chain.rbxlx")) -ceq $registry.originalBuildSha256;readOnly=(([IO.File]::GetUnixFileMode((Join-Path $_.candidate "food-chain.rbxlx")) -band [IO.UnixFileMode]::UserWrite) -eq 0)} })
