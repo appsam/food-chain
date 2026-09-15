@@ -64,12 +64,18 @@ function Invoke-ReleaseReplayProcessTask {
     $pwsh = Get-FoodChainPowerShellPath
     $commandArguments = @("-NoProfile", "-NonInteractive", "-File", (Join-Path $Root $Script)) + $Arguments
     $process = Invoke-FoodChainProcess -FileName $pwsh -Arguments $commandArguments -WorkingDirectory $Root -TimeoutSeconds $TimeoutSeconds
+    $sourceCommit = (& git -C $Root rev-parse HEAD).Trim()
+    $sourceTree = (& git -C $Root rev-parse 'HEAD^{tree}').Trim()
     $envelope = [ordered]@{
-        schemaVersion=1; task=$Task; command=$pwsh; arguments=$commandArguments; exitCode=$process.exitCode
+        schemaVersion=1; task=$Task; rcSha=$sourceCommit; treeSha=$sourceTree; workingDirectory=[IO.Path]::GetFullPath($Root); command=$pwsh; arguments=$commandArguments; exitCode=$process.exitCode
         timedOut=$process.timedOut; stdout=$process.stdout; stderr=$process.stderr
     }
     Write-FoodChainJson $envelope $Artifact 30
-    $report = if ($ReportPath -and (Test-Path -LiteralPath $ReportPath -PathType Leaf)) { Get-Content -LiteralPath $ReportPath -Raw | ConvertFrom-Json -Depth 100 } else { $null }
+    $report = if ($ReportPath -and (Test-Path -LiteralPath $ReportPath -PathType Leaf)) {
+        Get-Content -LiteralPath $ReportPath -Raw | ConvertFrom-Json -Depth 100
+    } elseif (-not $ReportPath) {
+        try { $process.stdout | ConvertFrom-Json -Depth 100 } catch { $null }
+    } else { $null }
     $passed = $process.exitCode -eq 0 -and -not $process.timedOut -and $null -ne $report -and $report.status -ceq "PASS"
     $status = if ($passed) { "PASS" } else { "FAIL" }
     $observable = "exit=$($process.exitCode) timedOut=$($process.timedOut) reportStatus=$(if ($report) { $report.status } else { '<missing>' })"
@@ -81,7 +87,8 @@ function Get-ReleaseReplayRuntimeEntries {
         [string]$RuntimeReportPath,
         [string]$Commit,
         [string]$TreeSha,
-        [string]$PlaceSha256
+        [string]$PlaceSha256,
+        [switch]$NoFailureArtifact
     )
     $specifications = @(Get-ReleaseReplayTaskMap | Where-Object surface -ceq "studio-raw")
     $runtime = $null
@@ -122,13 +129,13 @@ function Get-ReleaseReplayRuntimeEntries {
         }
     }
     $runtimeFailureArtifact = $null
-    if ($null -eq $runtime) {
+    if ($null -eq $runtime -and -not $NoFailureArtifact) {
         $runtimeFailureArtifact = Join-Path (Split-Path -Parent $RuntimeReportPath) "runtime-prerequisite-failure.json"
         Write-FoodChainJson ([ordered]@{schemaVersion=1;status="FAIL";reason=$reason;requiredArtifact=$RuntimeReportPath;rcSha=$Commit;treeSha=$TreeSha;placeSha256=$PlaceSha256}) $runtimeFailureArtifact 20
     }
     foreach ($specification in $specifications) {
         if ($null -eq $runtime) {
-            New-ReleaseReplayTaskEntry -Task $specification.task -Status "INCONCLUSIVE" -Criterion $specification.criterion -Invocation "Studio TestRunner raw catalog bound to rcSha/tree/place" -Observable $reason -Artifact $runtimeFailureArtifact
+            New-ReleaseReplayTaskEntry -Task $specification.task -Status "INCONCLUSIVE" -Criterion $specification.criterion -Invocation "Studio TestRunner raw catalog bound to rcSha/tree/place" -Observable $reason -Artifact $(if ($runtimeFailureArtifact) { $runtimeFailureArtifact } else { $RuntimeReportPath })
             continue
         }
         if ($specification.task -eq 22) {
@@ -182,36 +189,73 @@ function Invoke-ReleaseReplayTasks {
 
     foreach ($entry in @(Get-ReleaseReplayRuntimeEntries -RuntimeReportPath $RuntimeReportPath -Commit $Commit -TreeSha $TreeSha -PlaceSha256 $PlaceSha256)) { $entries.Add($entry) }
 
-    $task20Report = Join-Path $OutputDirectory "task-20-input.json"
-    $task20Status = "INCONCLUSIVE"
-    $task20Observable = "RELEASE_REPLAY_TASK20_EVIDENCE_MISSING:$task20Report"
-    if (Test-Path -LiteralPath $task20Report -PathType Leaf) {
-        try {
-            $task20 = Get-Content -LiteralPath $task20Report -Raw | ConvertFrom-Json -Depth 60
-            $rows = @($task20.results)
-            $identityMatches = $task20.rcSha -ceq $Commit -and $task20.treeSha -ceq $TreeSha -and $task20.placeSha256 -ceq $PlaceSha256
-            $happy = @($rows | Where-Object { $_.class -ceq "happy" -and $_.status -ceq "PASS" })
-            $failure = @($rows | Where-Object { $_.class -ceq "failure" -and $_.status -ceq "PASS" })
-            if ($task20.status -ceq "PASS" -and $identityMatches -and $happy.Count -gt 0 -and $failure.Count -gt 0 -and @($rows | Where-Object status -cne "PASS").Count -eq 0) {
-                $task20Status = "PASS"
-                $task20Observable = "rows=$($rows.Count) happy=$($happy.Count) failure=$($failure.Count) identityMatches=True"
-            } else {
-                $task20Status = "FAIL"
-                $task20Observable = "RELEASE_REPLAY_TASK20_EVIDENCE_FAILED:identityMatches=$identityMatches happy=$($happy.Count) failure=$($failure.Count)"
-            }
-        } catch {
-            $task20Status = "FAIL"
-            $task20Observable = "RELEASE_REPLAY_TASK20_EVIDENCE_MALFORMED:$($_.Exception.Message)"
-        }
-    }
-    $task20Artifact = $task20Report
-    if (-not (Test-Path -LiteralPath $task20Report -PathType Leaf)) {
-        $task20Artifact = Join-Path $OutputDirectory "task-20-prerequisite-failure.json"
-        Write-FoodChainJson ([ordered]@{schemaVersion=1;status="FAIL";reason=$task20Observable;requiredArtifact=$task20Report;rcSha=$Commit;treeSha=$TreeSha;placeSha256=$PlaceSha256}) $task20Artifact 20
-    }
-    $entries.Add((New-ReleaseReplayTaskEntry -Task 20 -Status $task20Status -Criterion $map[19].criterion -Invocation "tests/Test-Todo20Balance.ps1 exact-SHA raw result import" -Observable $task20Observable -Artifact $task20Artifact))
+    $entries.Add((Invoke-ReleaseReplayProcessTask -Root $Root -Task 20 -Criterion $map[19].criterion -Script "tests/Test-Todo20Balance.ps1" -Arguments @() -Artifact (Join-Path $OutputDirectory "task-20-process.json")))
 
     $task23Report = Join-Path $OutputDirectory "task-23-report.json"
     $entries.Add((Invoke-ReleaseReplayProcessTask -Root $Root -Task 23 -Criterion $map[22].criterion -Script "tests/Test-Todo23Release.ps1" -Arguments @("-ReportPath", $task23Report) -Artifact (Join-Path $OutputDirectory "task-23-process.json") -ReportPath $task23Report))
     return @($entries | Sort-Object { [int]$_.task })
+}
+
+function Get-ValidatedReleaseReplayTaskEntry {
+    param(
+        [Parameter(Mandatory)][string]$Root,
+        [Parameter(Mandatory)]$Entry,
+        [Parameter(Mandatory)][string]$Commit,
+        [Parameter(Mandatory)][string]$TreeSha,
+        [Parameter(Mandatory)][string]$PlaceSha256
+    )
+    $task = [int](Get-ReleaseProperty $Entry "task")
+    $artifact = [IO.Path]::GetFullPath([string](Get-ReleaseProperty $Entry "artifact"))
+    $map = @(Get-ReleaseReplayTaskMap)
+    $specification = @($map | Where-Object { [int]$_.task -eq $task })
+    if ($specification.Count -ne 1) { throw "RELEASE_REPLAY_VALIDATOR_TASK_UNKNOWN:$task" }
+
+    if ($task -in @(1,20,23)) {
+        $envelope = Get-ReleaseJson $artifact
+        $expectedScript = @{1="scripts/check.ps1";20="tests/Test-Todo20Balance.ps1";23="tests/Test-Todo23Release.ps1"}[$task]
+        $arguments = @((Get-ReleaseProperty $envelope "arguments") | ForEach-Object { [string]$_ })
+        $workingDirectory = [IO.Path]::GetFullPath([string](Get-ReleaseProperty $envelope "workingDirectory"))
+        if (-not (Test-Path -LiteralPath $workingDirectory -PathType Container)) { throw "RELEASE_REPLAY_PROCESS_SOURCE_MISSING:$task" }
+        $observedCommit = (& git -C $workingDirectory rev-parse HEAD 2>$null | Out-String).Trim()
+        $observedTree = (& git -C $workingDirectory rev-parse 'HEAD^{tree}' 2>$null | Out-String).Trim()
+        $observedStatus = (& git -C $workingDirectory status --porcelain=v1 --untracked-files=all 2>$null | Out-String).Trim()
+        $expectedPrefix = @("-NoProfile","-NonInteractive","-File")
+        $scriptArgument = if ($arguments.Count -ge 4) { [IO.Path]::GetFullPath($arguments[3]) } else { "" }
+        $commandName = [IO.Path]::GetFileName([string](Get-ReleaseProperty $envelope "command"))
+        if ([int](Get-ReleaseProperty $envelope "task") -ne $task -or (Get-ReleaseProperty $envelope "rcSha") -cne $Commit -or (Get-ReleaseProperty $envelope "treeSha") -cne $TreeSha -or
+            $observedCommit -cne $Commit -or $observedTree -cne $TreeSha -or -not [string]::IsNullOrWhiteSpace($observedStatus) -or
+            [int](Get-ReleaseProperty $envelope "exitCode") -ne 0 -or [bool](Get-ReleaseProperty $envelope "timedOut") -or
+            -not [string]::IsNullOrWhiteSpace([string](Get-ReleaseProperty $envelope "stderr")) -or $commandName -notin @("pwsh","pwsh.exe") -or
+            $arguments.Count -lt 4 -or @(Compare-Object $arguments[0..2] $expectedPrefix -SyncWindow 0).Count -ne 0 -or
+            $scriptArgument -cne [IO.Path]::GetFullPath((Join-Path $workingDirectory $expectedScript))) {
+            throw "RELEASE_REPLAY_PROCESS_ENVELOPE_INVALID:$task"
+        }
+        if ($task -eq 20 -and $arguments.Count -ne 4) { throw "RELEASE_REPLAY_PROCESS_ARGUMENTS_INVALID:$task" }
+        if ($task -in @(1,23)) {
+            if ($arguments.Count -ne 6 -or $arguments[4] -cne "-ReportPath") { throw "RELEASE_REPLAY_PROCESS_ARGUMENTS_INVALID:$task" }
+        }
+        try { $report = [string](Get-ReleaseProperty $envelope "stdout") | ConvertFrom-Json -Depth 100 } catch { throw "RELEASE_REPLAY_PROCESS_STDOUT_INVALID:$task" }
+        $passed = (Get-ReleaseProperty $report "status") -ceq "PASS"
+        if ($task -in @(1,23)) {
+            $checks = @(Get-ReleaseProperty $report "checks")
+            $passed = $passed -and $checks.Count -gt 0 -and @($checks | Where-Object { -not [bool](Get-ReleaseProperty $_ "passed") }).Count -eq 0
+        } else {
+            $passed = $passed -and [int](Get-ReleaseProperty $report "activePairs") -eq 45 -and [int](Get-ReleaseProperty $report "utilitiesPerPair") -eq 5 -and
+                [int](Get-ReleaseProperty $report "gadgets") -eq 4 -and [int](Get-ReleaseProperty $report "seedsPerGadget") -eq 10000 -and [int](Get-ReleaseProperty $report "failureDiagnostics") -eq 3
+        }
+        if (-not $passed) { throw "RELEASE_REPLAY_PROCESS_REPORT_INVALID:$task" }
+        $observable = "exit=$([int](Get-ReleaseProperty $envelope 'exitCode')) timedOut=$([bool](Get-ReleaseProperty $envelope 'timedOut')) reportStatus=$([string](Get-ReleaseProperty $report 'status'))"
+        return New-ReleaseReplayTaskEntry -Task $task -Status "PASS" -Criterion $specification[0].criterion -Invocation "$([string](Get-ReleaseProperty $envelope 'command')) $($arguments -join ' ')" -Observable $observable -Artifact $artifact
+    }
+
+    if ($task -eq 2) {
+        $build = Get-ReleaseJson $artifact
+        $passed = (Get-ReleaseProperty $build "status") -ceq "PASS" -and (Get-ReleaseProperty $build "outputSha256") -ceq $PlaceSha256 -and (Get-ReleaseProperty (Get-ReleaseProperty $build "topology") "status") -ceq "PASS"
+        if (-not $passed) { throw "RELEASE_REPLAY_BUILD_REPORT_INVALID" }
+        return New-ReleaseReplayTaskEntry -Task 2 -Status "PASS" -Criterion $specification[0].criterion -Invocation "scripts/build.ps1 -Lane task-23" -Observable "status=PASS hashMatches=True topology=PASS" -Artifact $artifact
+    }
+
+    $validated = @(Get-ReleaseReplayRuntimeEntries -RuntimeReportPath $artifact -Commit $Commit -TreeSha $TreeSha -PlaceSha256 $PlaceSha256 -NoFailureArtifact | Where-Object { [int]$_.task -eq $task })
+    if ($validated.Count -ne 1 -or $validated[0].status -cne "PASS") { throw "RELEASE_REPLAY_STUDIO_RAW_INVALID:$task" }
+    return $validated[0]
 }

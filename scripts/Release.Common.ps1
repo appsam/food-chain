@@ -274,7 +274,10 @@ function Get-ReleasePremanifestEvidencePaths {
     $paths = [System.Collections.Generic.List[string]]::new()
     $paths.Add($PremanifestPath)
     $paths.Add((Join-Path (Split-Path -Parent $PremanifestPath) "premanifest-negative.json"))
-    foreach ($entry in @(Get-ReleaseProperty $Report "entries")) { $paths.Add([string](Get-ReleaseProperty $entry "artifact")) }
+    foreach ($entry in @(Get-ReleaseProperty $Report "entries")) {
+        $artifact = [string](Get-ReleaseProperty $entry "artifact")
+        if ($artifact -notin $paths) { $paths.Add($artifact) }
+    }
     $negative = Get-ReleaseJson (Join-Path (Split-Path -Parent $PremanifestPath) "premanifest-negative.json")
     foreach ($entry in @(Get-ReleaseProperty $negative "entries")) { $paths.Add([string](Get-ReleaseProperty $entry "artifact")) }
     return @($paths)

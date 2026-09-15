@@ -8,6 +8,7 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
 . (Join-Path $PSScriptRoot "..\scripts\Project.Common.ps1")
 . (Join-Path $PSScriptRoot "..\scripts\Release.Common.ps1")
+. (Join-Path $PSScriptRoot "..\scripts\ReleaseReplay.Tasks.ps1")
 
 $sourceRoot = Get-FoodChainRoot
 $pwsh = Get-FoodChainPowerShellPath
@@ -25,11 +26,16 @@ try {
     & git clone --quiet --no-hardlinks $sourceRoot $fixture
     if ($LASTEXITCODE -ne 0) { throw "FINAL_TEST_CLONE_FAILED" }
     New-Item -ItemType Directory -Path (Join-Path $fixture "tests/fixtures") -Force | Out-Null
-    foreach ($path in @("scripts/qa.ps1","scripts/check.ps1","scripts/FinalAudit.ps1","scripts/FinalVerification.ps1","scripts/prepare-final-lanes.ps1","scripts/run-final-lanes.ps1","scripts/open-studio.ps1","scripts/run-studio-multiplayer.ps1","scripts/Release.Common.ps1","tests/TestRunner.server.luau","tests/fixtures/Todo21StudioMcpFixture.ps1","tests/fixtures/todo21-studio-mcp-fixture")) {
+    foreach ($path in @("scripts/qa.ps1","scripts/check.ps1","scripts/FinalAudit.ps1","scripts/FinalVerification.ps1","scripts/prepare-final-lanes.ps1","scripts/run-final-lanes.ps1","scripts/open-studio.ps1","scripts/run-studio-multiplayer.ps1","scripts/Release.Common.ps1","scripts/ReleaseReplay.Tasks.ps1","tests/TestRunner.server.luau","tests/fixtures/Todo21StudioMcpFixture.ps1","tests/fixtures/todo21-studio-mcp-fixture")) {
         Copy-Item -LiteralPath (Join-Path $sourceRoot $path) -Destination (Join-Path $fixture $path)
     }
-    if (Test-Path (Join-Path $sourceRoot ".tools")) { New-Item -ItemType SymbolicLink -Path (Join-Path $fixture ".tools") -Target (Join-Path $sourceRoot ".tools") | Out-Null }
-    if (Test-Path (Join-Path $sourceRoot ".cache")) { New-Item -ItemType SymbolicLink -Path (Join-Path $fixture ".cache") -Target (Join-Path $sourceRoot ".cache") | Out-Null }
+    $resolvedToolRoot = [IO.Path]::GetFullPath($ToolRoot)
+    if (-not (Test-Path -LiteralPath $resolvedToolRoot -PathType Container)) { throw "FINAL_TEST_TOOL_ROOT_MISSING:$resolvedToolRoot" }
+    $fixtureTools = Join-Path $fixture ".tools"
+    New-Item -ItemType Directory -Path $fixtureTools | Out-Null
+    foreach ($toolDirectory in Get-ChildItem -LiteralPath $resolvedToolRoot -Directory) {
+        New-Item -ItemType SymbolicLink -Path (Join-Path $fixtureTools $toolDirectory.Name) -Target $toolDirectory.FullName | Out-Null
+    }
     $standardLibrary = Join-Path (Split-Path -Parent ([IO.Path]::GetFullPath($ToolRoot))) "roblox.yml"
     if (-not (Test-Path -LiteralPath $standardLibrary -PathType Leaf)) { throw "FINAL_TEST_STANDARD_LIBRARY_MISSING:$standardLibrary" }
     Copy-Item -LiteralPath $standardLibrary -Destination (Join-Path $fixture "roblox.yml")
@@ -46,24 +52,72 @@ try {
 
     $sourceEvidence = Join-Path $fixture ".omo/evidence/source"
     New-Item -ItemType Directory -Path $sourceEvidence -Force | Out-Null
-    $positive = @(1..23 | ForEach-Object {
-        $artifact = Join-Path $sourceEvidence "task-$_.txt"
-        [IO.File]::WriteAllText($artifact, "task=$_ status=PASS rcSha=$commit", [Text.UTF8Encoding]::new($false))
-        [ordered]@{task=$_;status="PASS";criterion="task-$_ contract";invocation="fixture-task-$_";observable="task $_ passed";artifact=$artifact}
-    })
-    $premanifest = Join-Path $sourceEvidence "premanifest-positive.json"
-    $pre = [ordered]@{schemaVersion=1;status="PASS";rcSha=$commit;treeSha=$tree;mappedTaskCount=23;positiveCount=23;entries=$positive}
-    Write-FoodChainJson $pre $premanifest 30
     $candidate = Join-Path $fixture ".omo/evidence/source/frozen-candidate"
     New-Item -ItemType Directory -Path $candidate -Force | Out-Null
     $build = Join-Path $candidate "food-chain.rbxlx"
-    [IO.File]::WriteAllBytes($build,[byte[]](1,3,3,7,23))
+    $buildReport = Join-Path $sourceEvidence "task-02-build.json"
+    $buildRun = Invoke-Script $fixture @("-NoProfile","-NonInteractive","-File",(Join-Path $fixture "scripts/build.ps1"),"-Lane","task-23","-OutputPath",$build,"-SourcemapPath",(Join-Path $sourceEvidence "task-02-sourcemap.json"),"-ReportPath",$buildReport)
+    if ($buildRun.exitCode -ne 0 -or $buildRun.timedOut) { throw "FINAL_TEST_SEMANTIC_BUILD_FAILED:$($buildRun.stdout)$($buildRun.stderr)" }
+    $placeHash = Get-FoodChainSha256 $build
+    $studioSuites = @(Get-ReleaseReplayTaskMap | Where-Object surface -ceq "studio-raw" | ForEach-Object { @($_.suites) } | Select-Object -Unique)
+    $runtimeRows = @($studioSuites | ForEach-Object {
+        $suite = $_
+        [ordered]@{suite=$suite;test="$suite-happy";class="happy";status="PASS"}
+        [ordered]@{suite=$suite;test="$suite-rejection";class="failure";status="PASS"}
+    })
+    $runtimeReport = Join-Path $sourceEvidence "studio-catalog-input.json"
+    Write-FoodChainJson ([ordered]@{
+        schemaVersion=1;status="PASS";rcSha=$commit;treeSha=$tree;placeSha256=$placeHash;terminal=$true;interrupted=$false;cleanupClosed=$true
+        attempts=@([ordered]@{status="PASS"})
+        cases=@(
+            [ordered]@{expectedPlayers=6;endTestCount=1;editModeActive=$true;childProcessCount=0;result=[ordered]@{status="FOOD_CHAIN_STUDIO_CASE_OK";projectErrors=0}},
+            [ordered]@{expectedPlayers=8;endTestCount=1;editModeActive=$true;childProcessCount=0;result=[ordered]@{status="FOOD_CHAIN_STUDIO_CASE_OK";projectErrors=0}}
+        )
+        rawCatalog=[ordered]@{status="FOOD_CHAIN_TESTS_OK";failed=0;passed=$runtimeRows.Count;testCount=$runtimeRows.Count;results=$runtimeRows}
+    }) $runtimeReport 100
+    . (Join-Path $fixture "scripts/Project.Common.ps1")
+    . (Join-Path $fixture "scripts/Release.Common.ps1")
+    . (Join-Path $fixture "scripts/ReleaseReplay.Tasks.ps1")
+    $positive = @(Invoke-ReleaseReplayTasks -Root $fixture -Commit $commit -TreeSha $tree -PlaceSha256 $placeHash -OutputDirectory $sourceEvidence -BuildReportPath $buildReport -RuntimeReportPath $runtimeReport)
+    . (Join-Path $PSScriptRoot "..\scripts\Project.Common.ps1")
+    . (Join-Path $PSScriptRoot "..\scripts\Release.Common.ps1")
+    . (Join-Path $PSScriptRoot "..\scripts\ReleaseReplay.Tasks.ps1")
+    if ($positive.Count -ne 23 -or @($positive | Where-Object status -cne "PASS").Count -ne 0) { throw "FINAL_TEST_SEMANTIC_PREMANIFEST_INVALID" }
+    $premanifest = Join-Path $sourceEvidence "premanifest-positive.json"
+    $pre = [ordered]@{schemaVersion=1;status="PASS";rcSha=$commit;treeSha=$tree;placeSha256=$placeHash;mappedTaskCount=23;positiveCount=23;entries=$positive}
+    Write-FoodChainJson $pre $premanifest 100
     $manifest = Join-Path $candidate "release-manifest.json"
     $release = Get-Content (Join-Path $fixture "config/release.json") -Raw | ConvertFrom-Json -Depth 20
-    $children = @($positive | ForEach-Object { [ordered]@{path=$_.artifact;sha256=Get-FoodChainSha256 $_.artifact} })
+    $children = @($positive.artifact | Select-Object -Unique | ForEach-Object { [ordered]@{path=$_;sha256=Get-FoodChainSha256 $_} })
     $manifestValue = [ordered]@{schemaVersion=1;status="UNPUBLISHED_RELEASE_CANDIDATE";rcSha=$commit;treeSha=$tree;lane="task-23";hashDomain=[ordered]@{exclusions=@("release-manifest.json","verifier-attestation","F1","F2","F3","F4");buildSha256=Get-FoodChainSha256 $build;evidence=[ordered]@{premanifest=[ordered]@{path=$premanifest;sha256=Get-FoodChainSha256 $premanifest};children=$children};release=$release}}
     Write-FoodChainJson $manifestValue $manifest 40
     Set-FixtureReadOnly $build; Set-FixtureReadOnly $manifest; Set-FixtureReadOnly $candidate -Directory
+
+    $selfReportArtifact = Join-Path $sourceEvidence "task-1-self-report.txt"
+    [IO.File]::WriteAllText($selfReportArtifact, "task=1 status=PASS rcSha=$commit", [Text.UTF8Encoding]::new($false))
+    $selfReportPre = Get-Content -LiteralPath $premanifest -Raw | ConvertFrom-Json -Depth 100
+    $selfReportPre.entries[0].artifact = $selfReportArtifact
+    $selfReportPath = Join-Path $sourceEvidence "premanifest-self-report-only.json"
+    Write-FoodChainJson $selfReportPre $selfReportPath 100
+    $selfReportManifest = Get-Content -LiteralPath $manifest -Raw | ConvertFrom-Json -Depth 100
+    $selfReportManifest.hashDomain.evidence.premanifest.path = $selfReportPath
+    $selfReportManifest.hashDomain.evidence.premanifest.sha256 = Get-FoodChainSha256 $selfReportPath
+    $selfReportManifest.hashDomain.evidence.children += [pscustomobject]@{path=$selfReportArtifact;sha256=Get-FoodChainSha256 $selfReportArtifact}
+    $selfReportManifestPath = Join-Path $sourceEvidence "release-manifest-self-report-only.json"
+    Write-FoodChainJson $selfReportManifest $selfReportManifestPath 100
+    $selfReportRun = Invoke-Script $fixture @("-NoProfile","-NonInteractive","-File",(Join-Path $fixture "scripts/FinalAudit.ps1"),"-Mode","compliance","-Commit",$commit,"-Plan",(Join-Path $fixture ".omo/plans/roblox-food-chain.md"),"-Manifest",$selfReportManifestPath)
+    Add-Check "f1-self-report-only-evidence-refused" ($selfReportRun.exitCode -ne 0 -and ($selfReportRun.stdout+$selfReportRun.stderr).Contains("FINAL_COMPLIANCE_TASK_ARTIFACT_SEMANTICS_INVALID:1")) "exit=$($selfReportRun.exitCode) output=$($selfReportRun.stdout)$($selfReportRun.stderr)"
+    $contradictoryPre = Get-Content -LiteralPath $premanifest -Raw | ConvertFrom-Json -Depth 100
+    $contradictoryPre.entries[0].observable = "contradicts independently validated artifact"
+    $contradictoryPath = Join-Path $sourceEvidence "premanifest-contradictory.json"
+    Write-FoodChainJson $contradictoryPre $contradictoryPath 100
+    $contradictoryManifest = Get-Content -LiteralPath $manifest -Raw | ConvertFrom-Json -Depth 100
+    $contradictoryManifest.hashDomain.evidence.premanifest.path = $contradictoryPath
+    $contradictoryManifest.hashDomain.evidence.premanifest.sha256 = Get-FoodChainSha256 $contradictoryPath
+    $contradictoryManifestPath = Join-Path $sourceEvidence "release-manifest-contradictory.json"
+    Write-FoodChainJson $contradictoryManifest $contradictoryManifestPath 100
+    $contradictoryRun = Invoke-Script $fixture @("-NoProfile","-NonInteractive","-File",(Join-Path $fixture "scripts/FinalAudit.ps1"),"-Mode","compliance","-Commit",$commit,"-Plan",(Join-Path $fixture ".omo/plans/roblox-food-chain.md"),"-Manifest",$contradictoryManifestPath)
+    Add-Check "f1-contradictory-entry-refused" ($contradictoryRun.exitCode -ne 0 -and ($contradictoryRun.stdout+$contradictoryRun.stderr).Contains("FINAL_COMPLIANCE_TASK_EVIDENCE_CONTRADICTORY:1:observable")) "exit=$($contradictoryRun.exitCode) output=$($contradictoryRun.stdout)$($contradictoryRun.stderr)"
 
     $dirtyFile = Join-Path $fixture "README.md"
     [IO.File]::AppendAllText($dirtyFile,"dirty")
@@ -126,6 +180,15 @@ try {
         $laneRun = Invoke-Script $record.worktree $arguments 420
         Add-Check "dispatcher-$lane-writes-contract-artifacts" ($laneRun.exitCode -eq 0 -and -not $laneRun.timedOut) "exit=$($laneRun.exitCode) stderr=$($laneRun.stderr)"
     }
+    $f1Report = Get-Content -LiteralPath (Join-Path $attempt "F1/F1-plan-compliance.json") -Raw | ConvertFrom-Json -Depth 100
+    $boundClauses = @($f1Report.mapping | ForEach-Object { @($_.requirements) })
+    Add-Check "f1-all-plan-clauses-bind-validated-semantics" ($boundClauses.Count -eq 69 -and @($boundClauses | Where-Object {
+        $_.independentValidator -cne "Get-ValidatedReleaseReplayTaskEntry" -or $_.planClauseSha256 -cnotmatch '^[0-9a-f]{64}$' -or
+        [string]::IsNullOrWhiteSpace([string]$_.validatedCriterion) -or [string]::IsNullOrWhiteSpace([string]$_.validatedObservable) -or
+        $_.artifactSha256 -cnotmatch '^[0-9a-f]{64}$'
+    }).Count -eq 0) "boundClauses=$($boundClauses.Count) mappedTasks=$($f1Report.mappedTaskCount)"
+    $f1Failures = Get-Content -LiteralPath (Join-Path $attempt "F1/F1-plan-compliance-failure.txt") -Raw
+    Add-Check "f1-production-negative-artifact-captures-real-rejections" ($f1Failures.Contains("self-report-only") -and $f1Failures.Contains("FINAL_COMPLIANCE_TASK_ARTIFACT_SEMANTICS_INVALID:1") -and $f1Failures.Contains("contradictory-entry") -and $f1Failures.Contains("FINAL_COMPLIANCE_TASK_EVIDENCE_CONTRADICTORY:1:observable")) "selfReport=$($f1Failures.Contains('self-report-only')) contradictory=$($f1Failures.Contains('contradictory-entry'))"
     $f3Bypass = Invoke-Script $f3Record.worktree @("-NoProfile","-NonInteractive","-File",(Join-Path $f3Record.worktree "scripts/qa.ps1"),"-Suite","final-studio","-Commit",$commit,"-OutputDir",$f3Record.output,"-StudioReport",$studioReport)
     Add-Check "f3-arbitrary-report-parameter-refused" ($f3Bypass.exitCode -ne 0 -and ($f3Bypass.stdout+$f3Bypass.stderr).Contains("StudioReport")) "exit=$($f3Bypass.exitCode)"
     $missingReport = Get-Content -LiteralPath $studioReport -Raw | ConvertFrom-Json -Depth 100

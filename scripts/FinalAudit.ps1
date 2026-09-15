@@ -14,6 +14,7 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
 . (Join-Path $PSScriptRoot "Project.Common.ps1")
 . (Join-Path $PSScriptRoot "Release.Common.ps1")
+. (Join-Path $PSScriptRoot "ReleaseReplay.Tasks.ps1")
 
 Assert-ReleaseSha $Commit
 
@@ -33,6 +34,8 @@ if ($Mode -ceq "compliance") {
     $tasks = @($entries | ForEach-Object { [int](Get-ReleaseProperty $_ "task") })
     if ($entries.Count -ne 23 -or @($tasks | Select-Object -Unique).Count -ne 23 -or @(Compare-Object @($tasks | Sort-Object) @(1..23)).Count -ne 0) { throw "FINAL_COMPLIANCE_TASK_MAPPING_INVALID" }
     $children = @(Get-ReleaseProperty $evidence "children")
+    $treeSha = [string](Get-ReleaseProperty $manifestValue "treeSha")
+    $placeSha256 = [string](Get-ReleaseProperty $domain "buildSha256")
     $mapping = [System.Collections.Generic.List[object]]::new()
     foreach ($task in 1..23) {
         $section = [regex]::Match($planText, "(?ms)^- \[ \] $task\. .*?(?=^- \[ \] |^## Final verification wave)").Value
@@ -45,7 +48,23 @@ if ($Mode -ceq "compliance") {
         if (-not (Test-Path -LiteralPath $artifact -PathType Leaf)) { throw "FINAL_COMPLIANCE_TASK_ARTIFACT_MISSING:$task" }
         $child = @($children | Where-Object { [IO.Path]::GetFullPath([string](Get-ReleaseProperty $_ "path")) -ceq $artifact })
         if ($child.Count -ne 1 -or (Get-FoodChainSha256 $artifact) -cne (Get-ReleaseProperty $child[0] "sha256")) { throw "FINAL_COMPLIANCE_TASK_ARTIFACT_UNBOUND:$task" }
-        $mapping.Add([ordered]@{task=$task;requirements=$requirements;criterion=$entry[0].criterion;invocation=$entry[0].invocation;observable=$entry[0].observable;artifact=$artifact;artifactSha256=(Get-FoodChainSha256 $artifact)})
+        try {
+            $validated = Get-ValidatedReleaseReplayTaskEntry -Root (Get-FoodChainRoot) -Entry $entry[0] -Commit $Commit -TreeSha $treeSha -PlaceSha256 $placeSha256
+        } catch {
+            throw "FINAL_COMPLIANCE_TASK_ARTIFACT_SEMANTICS_INVALID:${task}:$($_.Exception.Message)"
+        }
+        foreach ($field in @("status","criterion","invocation","observable")) {
+            if ([string](Get-ReleaseProperty $entry[0] $field) -cne [string](Get-ReleaseProperty $validated $field)) { throw "FINAL_COMPLIANCE_TASK_EVIDENCE_CONTRADICTORY:${task}:$field" }
+        }
+        $entryReferences = @((Get-ReleaseProperty $entry[0] "rawResultReferences")) | ConvertTo-Json -Depth 30 -Compress
+        $validatedReferences = @((Get-ReleaseProperty $validated "rawResultReferences")) | ConvertTo-Json -Depth 30 -Compress
+        if ($entryReferences -cne $validatedReferences) { throw "FINAL_COMPLIANCE_TASK_EVIDENCE_CONTRADICTORY:${task}:rawResultReferences" }
+        $artifactSha256 = Get-FoodChainSha256 $artifact
+        $boundRequirements = @($requirements | ForEach-Object {
+            $clauseHash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes([string]$_.text))).ToLowerInvariant()
+            [ordered]@{kind=$_.kind;text=$_.text;planClauseSha256=$clauseHash;independentValidator="Get-ValidatedReleaseReplayTaskEntry";validatedCriterion=$validated.criterion;validatedObservable=$validated.observable;artifact=$artifact;artifactSha256=$artifactSha256}
+        })
+        $mapping.Add([ordered]@{task=$task;requirements=$boundRequirements;criterion=$validated.criterion;invocation=$validated.invocation;observable=$validated.observable;artifact=$artifact;artifactSha256=$artifactSha256})
     }
     $result = [ordered]@{schemaVersion=1;status="PASS";rcSha=$Commit;mode=$Mode;mappedTaskCount=23;requirementCount=69;mapping=@($mapping)}
 } elseif ($Mode -ceq "quality") {
