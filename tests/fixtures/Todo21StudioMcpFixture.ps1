@@ -76,6 +76,8 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
         } elseif ($code.Contains('transport = "todo21.chunk"')) {
             $encoded=[IO.File]::ReadAllText($statePath)
             $text=([ordered]@{schemaVersion=1;transport="todo21.chunk";reportId="fixture-report";index=0;totalChunks=1;totalBytes=[Text.Encoding]::UTF8.GetByteCount($encoded);chunkBytes=[Text.Encoding]::UTF8.GetByteCount($encoded);chunkDigest=Get-Digest $encoded;payload=$encoded}|ConvertTo-Json -Compress -Depth 100)
+        } elseif ($code.Contains("TODO21_REPORT_CLEANUP_OK")) {
+            $text=([ordered]@{status="TODO21_REPORT_CLEANUP_OK";reportId="fixture-report";removed=$true}|ConvertTo-Json -Compress)
         } else { $text="true" }
     }
     Write-Result $request.id ([ordered]@{content=@([ordered]@{type="text";text=$text});isError=$false})
