@@ -49,7 +49,7 @@ if ($Mode -ceq "compliance") {
         $child = @($children | Where-Object { [IO.Path]::GetFullPath([string](Get-ReleaseProperty $_ "path")) -ceq $artifact })
         if ($child.Count -ne 1 -or (Get-FoodChainSha256 $artifact) -cne (Get-ReleaseProperty $child[0] "sha256")) { throw "FINAL_COMPLIANCE_TASK_ARTIFACT_UNBOUND:$task" }
         try {
-            $validated = Get-ValidatedReleaseReplayTaskEntry -Root (Get-FoodChainRoot) -Entry $entry[0] -Commit $Commit -TreeSha $treeSha -PlaceSha256 $placeSha256
+            $validated = Get-ValidatedReleaseReplayTaskEntry -Root (Get-FoodChainRoot) -Entry $entry[0] -Commit $Commit -TreeSha $treeSha -PlaceSha256 $placeSha256 -EvidenceChildren $children
         } catch {
             throw "FINAL_COMPLIANCE_TASK_ARTIFACT_SEMANTICS_INVALID:${task}:$($_.Exception.Message)"
         }
@@ -116,18 +116,10 @@ if ($Mode -ceq "compliance") {
 } else {
     if (-not $StudioReport) { throw "FINAL_STUDIO_REPORT_REQUIRED" }
     $report = Get-ReleaseJson $StudioReport
-    if ((Get-ReleaseProperty $report "producer") -cne "scripts/run-studio-multiplayer.ps1" -or -not [bool](Get-ReleaseProperty $report "studioProduced")) { throw "FINAL_STUDIO_PROVENANCE_INVALID" }
     $tree = (& git -C (Get-FoodChainRoot) rev-parse 'HEAD^{tree}').Trim()
     $placeHash = [string](Get-ReleaseProperty $report "placeSha256")
-    Assert-StudioCatalogEvidence -Report $report -Commit $Commit -TreeSha $tree -PlaceSha256 $placeHash
-    $paths = @(Get-ReleaseStudioEvidencePaths -Report $report -StudioPath $StudioReport -Root (Split-Path -Parent $StudioReport))
+    try { $paths = @(Get-ValidatedStudioProducedEvidencePaths -Report $report -StudioPath $StudioReport -Commit $Commit -TreeSha $tree -PlaceSha256 $placeHash) } catch { throw "FINAL_STUDIO_PROVENANCE_INVALID:$($_.Exception.Message)" }
     if ($paths.Count -ne 11) { throw "FINAL_STUDIO_PROVENANCE_CHILD_COUNT_INVALID:$($paths.Count)" }
-    foreach ($witness in @(Get-ReleaseProperty $report "runtimeWitnesses")) {
-        $device = Get-ReleaseProperty $witness "deviceProfile"
-        $network = Get-ReleaseProperty $witness "networkProfile"
-        if ((Get-ReleaseProperty $device "source") -cne "StudioDeviceSimulatorService" -or -not [bool](Get-ReleaseProperty $device "readbackMatched")) { throw "FINAL_STUDIO_DEVICE_PROFILE_NOT_OBSERVED" }
-        if ((Get-ReleaseProperty $network "source") -cne "StudioNetworkSettings" -or -not [bool](Get-ReleaseProperty $network "readbackMatched")) { throw "FINAL_STUDIO_NETWORK_PROFILE_NOT_OBSERVED" }
-    }
     $result = [ordered]@{schemaVersion=1;status="PASS";rcSha=$Commit;mode=$Mode;runtimeWitnessCount=8;evidenceChildren=$paths}
 }
 

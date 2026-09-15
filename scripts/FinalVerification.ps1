@@ -74,6 +74,20 @@ if ($Suite -ceq "final-compliance") {
     $manifestFixture = Get-ReleaseJson $manifestPath | ConvertTo-Json -Depth 100 | ConvertFrom-Json -Depth 100
     $preRecord = Get-ReleaseProperty (Get-ReleaseProperty (Get-ReleaseProperty $manifestFixture "hashDomain") "evidence") "premanifest"
     $basePre = Get-ReleaseJson ([string](Get-ReleaseProperty $preRecord "path")) | ConvertTo-Json -Depth 100 | ConvertFrom-Json -Depth 100
+    function Invoke-TaskArtifactFixture {
+        param([int]$Task, [string]$Artifact, [string]$Name)
+        $fixturePre = $basePre | ConvertTo-Json -Depth 100 | ConvertFrom-Json -Depth 100
+        @($fixturePre.entries | Where-Object { [int]$_.task -eq $Task })[0].artifact = $Artifact
+        $fixturePrePath = Join-Path $fixtureRoot "premanifest-$Name.json"
+        Write-FoodChainJson $fixturePre $fixturePrePath 100
+        $fixtureManifest = Get-ReleaseJson $manifestPath | ConvertTo-Json -Depth 100 | ConvertFrom-Json -Depth 100
+        $fixturePreRecord = Get-ReleaseProperty (Get-ReleaseProperty (Get-ReleaseProperty $fixtureManifest "hashDomain") "evidence") "premanifest"
+        $fixturePreRecord.path = $fixturePrePath; $fixturePreRecord.sha256 = Get-FoodChainSha256 $fixturePrePath
+        $fixtureManifest.hashDomain.evidence.children += [pscustomobject]@{path=$Artifact;sha256=Get-FoodChainSha256 $Artifact}
+        $fixtureManifestPath = Join-Path $fixtureRoot "release-manifest-$Name.json"
+        Write-FoodChainJson $fixtureManifest $fixtureManifestPath 100
+        return Invoke-FinalAudit @("-Mode","compliance","-Commit",$Commit,"-Plan",$planPath,"-Manifest",$fixtureManifestPath) $Name
+    }
     $pre = $basePre | ConvertTo-Json -Depth 100 | ConvertFrom-Json -Depth 100
     $pre.entries = @($pre.entries | Where-Object { [int]$_.task -ne 16 })
     $removedPre = Join-Path $fixtureRoot "premanifest-task16-removed.json"
@@ -105,6 +119,35 @@ if ($Suite -ceq "final-compliance") {
     Write-FoodChainJson $selfReportManifestValue $selfReportManifest 100
     $selfReport = Invoke-FinalAudit @("-Mode","compliance","-Commit",$Commit,"-Plan",$planPath,"-Manifest",$selfReportManifest) "self-report-only"
     Assert-FinalAuditFailure $selfReport "FINAL_COMPLIANCE_TASK_ARTIFACT_SEMANTICS_INVALID:1"
+    $buildSelfReportArtifact = Join-Path $fixtureRoot "task-02-self-report.json"
+    Write-FoodChainJson ([ordered]@{status="PASS";outputSha256=$beforeBuild;topology=[ordered]@{status="PASS"}}) $buildSelfReportArtifact 20
+    $buildSelfReport = Invoke-TaskArtifactFixture 2 $buildSelfReportArtifact "task02-self-report-only"
+    Assert-FinalAuditFailure $buildSelfReport "FINAL_COMPLIANCE_TASK_ARTIFACT_SEMANTICS_INVALID:2:RELEASE_REPLAY_BUILD_PROVENANCE_INVALID"
+    $studioSource = [string](@($basePre.entries | Where-Object { [int]$_.task -eq 3 })[0].artifact)
+    $studioSelfReportValue = Get-ReleaseJson $studioSource | ConvertTo-Json -Depth 100 | ConvertFrom-Json -Depth 100
+    $studioSelfReportValue.PSObject.Properties.Remove("producer")
+    $studioSelfReportValue.PSObject.Properties.Remove("studioProduced")
+    $studioSelfReportArtifact = Join-Path $fixtureRoot "task-03-self-report.json"
+    Write-FoodChainJson $studioSelfReportValue $studioSelfReportArtifact 100
+    $studioSelfReport = Invoke-TaskArtifactFixture 3 $studioSelfReportArtifact "task03-self-report-only"
+    Assert-FinalAuditFailure $studioSelfReport "FINAL_COMPLIANCE_TASK_ARTIFACT_SEMANTICS_INVALID:3:RELEASE_STUDIO_PROVENANCE_INVALID"
+    $externalSelfReportArtifact = Join-Path $fixtureRoot "task-20-self-report.json"
+    $externalSelfReportValue = [ordered]@{status="PASS";activePairs=45;utilitiesPerPair=5;gadgets=4;seedsPerGadget=10000;failureDiagnostics=3}
+    Write-FoodChainJson ([ordered]@{schemaVersion=1;task=20;rcSha=$Commit;treeSha=$tree;workingDirectory=$root;command=(Get-FoodChainPowerShellPath);arguments=@();exitCode=0;timedOut=$false;stdout=($externalSelfReportValue|ConvertTo-Json -Compress);stderr=""}) $externalSelfReportArtifact 30
+    $externalSelfReport = Invoke-TaskArtifactFixture 20 $externalSelfReportArtifact "task20-self-report-only"
+    Assert-FinalAuditFailure $externalSelfReport "FINAL_COMPLIANCE_TASK_ARTIFACT_SEMANTICS_INVALID:20:RELEASE_REPLAY_PROCESS_ENVELOPE_INVALID:20"
+    $producerOnlyValue = Get-ReleaseJson $studioSource | ConvertTo-Json -Depth 100 | ConvertFrom-Json -Depth 100
+    $producerOnlyValue.evidenceChildren = @()
+    $producerOnlyArtifact = Join-Path $fixtureRoot "task-22-producer-only.json"
+    Write-FoodChainJson $producerOnlyValue $producerOnlyArtifact 100
+    $producerOnly = Invoke-TaskArtifactFixture 22 $producerOnlyArtifact "task22-producer-only"
+    Assert-FinalAuditFailure $producerOnly "FINAL_COMPLIANCE_TASK_ARTIFACT_SEMANTICS_INVALID:22:RELEASE_STUDIO_EVIDENCE_CHILD_COUNT_INVALID:0"
+    $contradictoryStudioValue = Get-ReleaseJson $studioSource | ConvertTo-Json -Depth 100 | ConvertFrom-Json -Depth 100
+    $contradictoryStudioValue.rawCatalog.failed = 1
+    $contradictoryStudioArtifact = Join-Path $fixtureRoot "task-12-contradictory.json"
+    Write-FoodChainJson $contradictoryStudioValue $contradictoryStudioArtifact 100
+    $contradictoryStudio = Invoke-TaskArtifactFixture 12 $contradictoryStudioArtifact "task12-contradictory"
+    Assert-FinalAuditFailure $contradictoryStudio "FINAL_COMPLIANCE_TASK_ARTIFACT_SEMANTICS_INVALID:12:RELEASE_STUDIO_CATALOG_RAW_FAILED"
     $contradictoryPre = $basePre | ConvertTo-Json -Depth 100 | ConvertFrom-Json -Depth 100
     $contradictoryPre.entries[0].observable = "contradicts independently validated artifact"
     $contradictoryPath = Join-Path $fixtureRoot "premanifest-contradictory.json"
@@ -117,7 +160,7 @@ if ($Suite -ceq "final-compliance") {
     $contradictory = Invoke-FinalAudit @("-Mode","compliance","-Commit",$Commit,"-Plan",$planPath,"-Manifest",$contradictoryManifest) "contradictory-entry"
     Assert-FinalAuditFailure $contradictory "FINAL_COMPLIANCE_TASK_EVIDENCE_CONTRADICTORY:1:observable"
     $failure = Join-Path $output "F1-plan-compliance-failure.txt"
-    [IO.File]::WriteAllText($failure, "rcSha=$Commit`n" + ([ordered]@{status="EXPECTED_FAILURE";runs=@($removed,$stale,$selfReport,$contradictory)} | ConvertTo-Json -Depth 20), [Text.UTF8Encoding]::new($false))
+    [IO.File]::WriteAllText($failure, "rcSha=$Commit`n" + ([ordered]@{status="EXPECTED_FAILURE";runs=@($removed,$stale,$selfReport,$buildSelfReport,$studioSelfReport,$externalSelfReport,$producerOnly,$contradictoryStudio,$contradictory)} | ConvertTo-Json -Depth 20), [Text.UTF8Encoding]::new($false))
     $audit = Get-ReleaseJson $auditReport
     $result = [ordered]@{schemaVersion=1;status="PASS";decision="PENDING_INDEPENDENT_REVIEW";rcSha=$Commit;lane=$lane;plan=$planPath;planSha256=Get-FoodChainSha256 $planPath;manifest=$manifestPath;manifestSha256=$beforeManifest;mappedTaskCount=$audit.mappedTaskCount;requirementCount=$audit.requirementCount;mapping=$audit.mapping;negativeFixture=$failure;capturedAt=[DateTimeOffset]::Now.ToString("o")}
     Write-FoodChainJson $result (Join-Path $output "F1-plan-compliance.json") 60

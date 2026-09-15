@@ -394,6 +394,26 @@ function Assert-StudioCatalogEvidence {
     }
 }
 
+function Get-ValidatedStudioProducedEvidencePaths {
+    param(
+        [Parameter(Mandatory)]$Report,
+        [Parameter(Mandatory)][string]$StudioPath,
+        [Parameter(Mandatory)][string]$Commit,
+        [Parameter(Mandatory)][string]$TreeSha,
+        [Parameter(Mandatory)][string]$PlaceSha256
+    )
+    $properties = @($Report.PSObject.Properties.Name)
+    if ($properties -notcontains "producer" -or $properties -notcontains "studioProduced" -or (Get-ReleaseProperty $Report "producer") -cne "scripts/run-studio-multiplayer.ps1" -or -not [bool](Get-ReleaseProperty $Report "studioProduced")) { throw "RELEASE_STUDIO_PROVENANCE_INVALID" }
+    Assert-StudioCatalogEvidence -Report $Report -Commit $Commit -TreeSha $TreeSha -PlaceSha256 $PlaceSha256
+    foreach ($witness in @(Get-ReleaseProperty $Report "runtimeWitnesses")) {
+        $device = Get-ReleaseProperty $witness "deviceProfile"
+        $network = Get-ReleaseProperty $witness "networkProfile"
+        if ((Get-ReleaseProperty $device "source") -cne "StudioDeviceSimulatorService" -or -not [bool](Get-ReleaseProperty $device "readbackMatched")) { throw "RELEASE_STUDIO_DEVICE_PROFILE_NOT_OBSERVED" }
+        if ((Get-ReleaseProperty $network "source") -cne "StudioNetworkSettings" -or -not [bool](Get-ReleaseProperty $network "readbackMatched")) { throw "RELEASE_STUDIO_NETWORK_PROFILE_NOT_OBSERVED" }
+    }
+    return @(Get-ReleaseStudioEvidencePaths -Report $Report -StudioPath $StudioPath -Root (Split-Path -Parent $StudioPath))
+}
+
 function Test-StudioCatalogRawResultEligibility {
     param([Parameter(Mandatory)][string]$Category, [Parameter(Mandatory)]$Result)
     $rules = [ordered]@{
