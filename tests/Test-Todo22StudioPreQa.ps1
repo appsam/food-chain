@@ -98,14 +98,14 @@ try {
                     uniqueUserIds = 6
                     projectErrors = 0
                     readinessSeconds = 4.5
-                    warmupSeconds = 20
+                    warmupSeconds = 60
                     lifecycleSeconds = 440
                     observedLifecycleSeconds = 440
                     phaseTrace = $trace
                     scenarioStatus = "OK"
                     cleanupStatus = "OK"
                 }
-                processSeconds = 440.5
+                processSeconds = 504.5
                 watchdogSeconds = 600
                 endTestCount = 1
                 cleanupSeconds = 15
@@ -126,14 +126,14 @@ try {
                     uniqueUserIds = 6
                     projectErrors = 0
                     readinessSeconds = 4.5
-                    warmupSeconds = 20
+                    warmupSeconds = 60
                     lifecycleSeconds = 420
                     observedLifecycleSeconds = 420
                     phaseTrace = @($trace | Where-Object { $_.phase -ne "WAITING_FOR_6" })
                     scenarioStatus = "OK"
                     cleanupStatus = "OK"
                 }
-                processSeconds = 420.5
+                processSeconds = 484.5
                 watchdogSeconds = 600
                 endTestCount = 1
                 cleanupSeconds = 15
@@ -182,14 +182,14 @@ try {
                     uniqueUserIds = 6
                     projectErrors = 0
                     readinessSeconds = 60.1
-                    warmupSeconds = 20
+                    warmupSeconds = 60
                     lifecycleSeconds = 440
                     observedLifecycleSeconds = 440
                     phaseTrace = $trace
                     scenarioStatus = "OK"
                     cleanupStatus = "OK"
                 }
-                processSeconds = 440.5
+                processSeconds = 560.1
                 watchdogSeconds = 600
                 endTestCount = 1
                 cleanupSeconds = 15
@@ -210,7 +210,7 @@ try {
                     uniqueUserIds = 6
                     projectErrors = 0
                     readinessSeconds = 4.5
-                    warmupSeconds = 20
+                    warmupSeconds = 60
                     lifecycleSeconds = 440
                     observedLifecycleSeconds = 440
                     phaseTrace = $trace

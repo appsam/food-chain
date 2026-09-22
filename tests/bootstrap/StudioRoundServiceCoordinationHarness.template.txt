@@ -1,0 +1,264 @@
+--!strict
+
+type Signal = {
+	Connect: (self: Signal, callback: (...unknown) -> ()) -> { Disconnect: (self: unknown) -> () },
+	Fire: (self: Signal, ...unknown) -> (),
+}
+
+local function newSignal(): Signal
+	local callbacks: { (...unknown) -> () } = {}
+	local signal = {} :: Signal
+	function signal:Connect(callback: (...unknown) -> ())
+		table.insert(callbacks, callback)
+		local connected = true
+		return {
+			Disconnect = function()
+				connected = false
+			end,
+		}
+	end
+	function signal:Fire(...: unknown)
+		for _, callback in callbacks do
+			callback(...)
+		end
+	end
+	return signal
+end
+
+local services: { [string]: unknown } = {}
+local scheduled: { thread } = {}
+
+local function schedule(callback: () -> ())
+	local thread = coroutine.create(callback)
+	local ok, message = coroutine.resume(thread)
+	if not ok then
+		error(message)
+	end
+	if coroutine.status(thread) == "suspended" then
+		table.insert(scheduled, thread)
+	end
+end
+
+task = {
+	spawn = schedule,
+	defer = schedule,
+	wait = function()
+		coroutine.yield()
+	end,
+}
+
+local function runScheduledOnce()
+	local current = scheduled
+	scheduled = {}
+	for _, thread in current do
+		local ok, message = coroutine.resume(thread)
+		if not ok then
+			error(message)
+		end
+		if coroutine.status(thread) == "suspended" then
+			table.insert(scheduled, thread)
+		end
+	end
+end
+
+game = {
+	GetService = function(_self: unknown, name: string): unknown
+		local service = services[name]
+		if service == nil then
+			error("missing fake service: " .. name)
+		end
+		return service
+	end,
+}
+
+Instance = {
+	new = function(className: string)
+		local remote = {
+			Name = "",
+			Parent = nil,
+			attributes = {},
+			OnServerEvent = newSignal(),
+		}
+		function remote:IsA(expected: string): boolean
+			return expected == className
+		end
+		function remote:SetAttribute(name: string, value: unknown)
+			self.attributes[name] = value
+		end
+		function remote:FireAllClients(_payload: unknown) end
+		function remote:FireClient(_player: unknown, _payload: unknown) end
+		function remote:Destroy()
+			self.Parent = nil
+		end
+		return remote
+	end,
+}
+
+local studio = true
+local testArgs = ""
+local workspaceNow = 0
+local replicatedAttributes: { [string]: unknown } = {}
+local players: { { UserId: number } } = {}
+local heartbeat: Signal
+
+local function resetEnvironment(isStudio: boolean, args: string, userIds: { number })
+	studio = isStudio
+	testArgs = args
+	workspaceNow = 0
+	replicatedAttributes = {}
+	players = {}
+	for _, userId in userIds do
+		table.insert(players, { UserId = userId })
+	end
+	heartbeat = newSignal()
+	scheduled = {}
+	local replicatedStorage = {
+		Shared = {},
+	}
+	function replicatedStorage:GetAttribute(name: string): unknown
+		return replicatedAttributes[name]
+	end
+	function replicatedStorage:SetAttribute(name: string, value: unknown)
+		replicatedAttributes[name] = value
+	end
+	function replicatedStorage:FindFirstChild(_name: string): unknown
+		return nil
+	end
+	local playerAdded = newSignal()
+	local playerRemoving = newSignal()
+	local playersService = {
+		PlayerAdded = playerAdded,
+		PlayerRemoving = playerRemoving,
+	}
+	function playersService:GetPlayers()
+		return table.clone(players)
+	end
+	services = {
+		Players = playersService,
+		ReplicatedStorage = replicatedStorage,
+		RunService = {
+			Heartbeat = heartbeat,
+			IsStudio = function(): boolean
+				return studio
+			end,
+		},
+		StudioTestService = {
+			GetTestArgs = function(): string
+				return testArgs
+			end,
+		},
+		Workspace = {
+			GetServerTimeNow = function(): number
+				return workspaceNow
+			end,
+		},
+	}
+end
+
+local function expectEqual(actual: unknown, expected: unknown, label: string)
+	if actual ~= expected then
+		error(`{label}: expected={tostring(expected)} actual={tostring(actual)}`)
+	end
+end
+
+type RoundServiceApi = {
+	observe: ((snapshot: { phase: string }) -> ()) -> (() -> ()),
+	start: () -> (),
+	stop: () -> (),
+}
+
+local function phases(service: RoundServiceApi): { string }
+	local observed: { string } = {}
+	service.observe(function(snapshot: { phase: string })
+		local phase = snapshot.phase
+		if observed[#observed] ~= phase then
+			table.insert(observed, phase)
+		end
+	end)
+	return observed
+end
+
+local function loadRoundService()
+	-- __ROUND_SERVICE_SOURCE__
+end
+
+resetEnvironment(true, "task23-stress-8", {})
+local canonical = loadRoundService()
+local canonicalPhases = phases(canonical)
+canonical.start()
+expectEqual(#canonicalPhases, 0, "canonical held before release")
+runScheduledOnce()
+expectEqual(#canonicalPhases, 0, "canonical remains held without release")
+services.ReplicatedStorage:SetAttribute("FoodChainStudioFullRoundRelease", "task23-stress-8")
+runScheduledOnce()
+expectEqual(#canonicalPhases, 1, "canonical mounts once after release")
+canonical.start()
+expectEqual(#canonicalPhases, 1, "repeat start does not remount")
+
+resetEnvironment(true, "task23-round-6", {})
+local canceled = loadRoundService()
+local canceledPhases = phases(canceled)
+canceled.start()
+canceled.stop()
+services.ReplicatedStorage:SetAttribute("FoodChainStudioFullRoundRelease", "task23-round-6")
+runScheduledOnce()
+runScheduledOnce()
+expectEqual(#canceledPhases, 0, "stopped waiter cannot mount")
+
+resetEnvironment(true, "task23-round-6", {})
+local restarted = loadRoundService()
+local restartedPhases = phases(restarted)
+restarted.start()
+restarted.stop()
+services.ReplicatedStorage:SetAttribute("FoodChainStudioFullRoundRelease", "task23-round-6")
+restarted.start()
+expectEqual(
+	services.ReplicatedStorage:GetAttribute("FoodChainStudioFullRoundRelease"),
+	nil,
+	"restart clears stale release"
+)
+runScheduledOnce()
+expectEqual(#restartedPhases, 0, "old waiter cannot mount replacement")
+services.ReplicatedStorage:SetAttribute("FoodChainStudioFullRoundRelease", "task23-round-6")
+runScheduledOnce()
+expectEqual(#restartedPhases, 1, "replacement mounts once from fresh release")
+
+resetEnvironment(true, "bootstrap-6", {})
+local ordinaryStudio = loadRoundService()
+local ordinaryStudioPhases = phases(ordinaryStudio)
+ordinaryStudio.start()
+expectEqual(#ordinaryStudioPhases, 1, "ordinary Studio start remains immediate")
+
+resetEnvironment(false, "task23-round-6", { 101, 102, 103, 104, 105 })
+local fivePlayerProduction = loadRoundService()
+local fivePlayerPhases = phases(fivePlayerProduction)
+fivePlayerProduction.start()
+expectEqual(fivePlayerPhases[1], "WAITING_FOR_6", "production five players wait")
+
+resetEnvironment(false, "task23-round-6", { 101, 102, 103, 104, 105, 106 })
+local production = loadRoundService()
+local productionPhases = phases(production)
+production.start()
+expectEqual(productionPhases[1], "Intermission", "non-Studio six-player start remains immediate")
+for _, now in { 20, 50, 200, 230, 240, 420, 440 } do
+	workspaceNow = now
+	heartbeat:Fire(1 / 60)
+end
+expectEqual(
+	table.concat(productionPhases, ","),
+	"Intermission,Phase1Opening,Phase1Main,Phase1Frenzy,Transition,Phase2,Results,WAITING_FOR_6",
+	"production full 440 lifecycle"
+)
+
+print(
+	"STUDIO_ROUND_SERVICE_COORDINATION_GREEN",
+	"preReleaseMounts=0",
+	"releasedMounts=1",
+	"stoppedMounts=0",
+	"restartMounts=1",
+	"staleRelease=cleared",
+	"oldWaiterMounts=0",
+	"ordinaryStudio=immediate",
+	"productionMinimum=6",
+	"productionLifecycle=440"
+)

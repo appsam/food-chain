@@ -520,6 +520,21 @@ function Get-ContractProperty {
     return $property.Value
 }
 
+function Convert-FiniteContractNumber {
+    param($Value)
+    $numeric = $Value -is [byte] -or $Value -is [sbyte] -or
+        $Value -is [int16] -or $Value -is [uint16] -or
+        $Value -is [int32] -or $Value -is [uint32] -or
+        $Value -is [int64] -or $Value -is [uint64] -or
+        $Value -is [single] -or $Value -is [double] -or $Value -is [decimal]
+    if (-not $numeric) { return [ordered]@{ ok = $false; value = 0.0 } }
+    $number = [double]$Value
+    return [ordered]@{
+        ok = -not [double]::IsNaN($number) -and -not [double]::IsInfinity($number)
+        value = $number
+    }
+}
+
 function New-StudioFullRoundCaseName {
     param(
         [Parameter(Mandatory)][string]$Lane,
@@ -580,9 +595,19 @@ function Test-Task22CaseContract {
     if ((Get-ContractProperty $result "scenarioStatus") -cne "OK" -or (Get-ContractProperty $result "cleanupStatus") -cne "OK") {
         return [ordered]@{ passed = $false; reason = "scenario-status" }
     }
-    $lifecycleSeconds = [double](Get-ContractProperty $result "lifecycleSeconds")
-    $observedLifecycleSeconds = [double](Get-ContractProperty $result "observedLifecycleSeconds")
-    if ($lifecycleSeconds -lt 435 -or $lifecycleSeconds -gt 525 -or $observedLifecycleSeconds -lt 435 -or $observedLifecycleSeconds -gt 525 -or [Math]::Abs($lifecycleSeconds - $observedLifecycleSeconds) -gt 1) {
+    $warmupTiming = Convert-FiniteContractNumber (Get-ContractProperty $result "warmupSeconds")
+    $lifecycleTiming = Convert-FiniteContractNumber (Get-ContractProperty $result "lifecycleSeconds")
+    $observedLifecycleTiming = Convert-FiniteContractNumber (Get-ContractProperty $result "observedLifecycleSeconds")
+    if (-not $warmupTiming.ok -or -not $lifecycleTiming.ok -or -not $observedLifecycleTiming.ok) {
+        return [ordered]@{ passed = $false; reason = "timing-value" }
+    }
+    $warmupSeconds = [double]$warmupTiming.value
+    if ($warmupSeconds -lt 60 -or $warmupSeconds -gt 65) {
+        return [ordered]@{ passed = $false; reason = "warmup-duration" }
+    }
+    $lifecycleSeconds = [double]$lifecycleTiming.value
+    $observedLifecycleSeconds = [double]$observedLifecycleTiming.value
+    if ($lifecycleSeconds -lt 435 -or $lifecycleSeconds -gt 445 -or $observedLifecycleSeconds -lt 435 -or $observedLifecycleSeconds -gt 445 -or [Math]::Abs($lifecycleSeconds - $observedLifecycleSeconds) -gt 1 -or $warmupSeconds + $lifecycleSeconds -gt 525) {
         return [ordered]@{ passed = $false; reason = "scenario-duration" }
     }
     $trace = @(Get-ContractProperty $result "phaseTrace")

@@ -9,6 +9,7 @@ local Workspace = game:GetService("Workspace")
 local RoundConfig = require(ReplicatedStorage.Shared.Config.Round)
 local RoundIntentContract = require(ReplicatedStorage.Shared.Net.RoundIntentContract)
 local SecurityBoundary = require(ReplicatedStorage.Shared.Net.SecurityBoundary)
+local StudioFullRoundGate = require(ReplicatedStorage.Shared.Net.StudioFullRoundGate)
 local Todo13RoundRoute = require(ReplicatedStorage.Shared.Net.Todo13RoundRoute)
 local DeterministicRng = require(ReplicatedStorage.Shared.Random.DeterministicRng)
 local Types = require(ReplicatedStorage.Shared.Types)
@@ -116,6 +117,7 @@ local nextFixedStepObserverId = 0
 local heartbeatObservers: { [number]: HeartbeatObserver } = {}
 local nextHeartbeatObserverId = 0
 local latestFixedTick = 0
+local productionStartPending: StudioFullRoundGate.PendingStart? = nil
 
 local function finite(value: number): boolean
 	return value == value and value ~= math.huge and value ~= -math.huge
@@ -918,6 +920,12 @@ local function mountRuntime(
 end
 
 local function stop()
+	local pendingStart = productionStartPending
+	productionStartPending = nil
+	if pendingStart ~= nil then
+		pendingStart.cancel()
+		ReplicatedStorage:SetAttribute(StudioFullRoundGate.ReleaseAttribute, nil)
+	end
 	local runtime = activeRuntime
 	local priorSnapshot = if runtime == nil then nil else runtime.harness.snapshot()
 	activeRuntime = nil
@@ -1003,7 +1011,34 @@ local function getFixedTick(): number
 end
 
 local function start()
-	if activeRuntime ~= nil then
+	if activeRuntime ~= nil or productionStartPending ~= nil then
+		return
+	end
+	local pendingStart = if RunService:IsStudio()
+		then StudioFullRoundGate.newPendingStart(StudioTestService:GetTestArgs())
+		else nil
+	if pendingStart ~= nil then
+		ReplicatedStorage:SetAttribute(StudioFullRoundGate.ReleaseAttribute, nil)
+		productionStartPending = pendingStart
+		task.spawn(function()
+			while
+				pendingStart.isPending()
+				and not pendingStart.accepts(
+					ReplicatedStorage:GetAttribute(StudioFullRoundGate.ReleaseAttribute)
+				)
+			do
+				task.wait(0.05)
+			end
+			if pendingStart.isPending() and productionStartPending == pendingStart then
+				productionStartPending = nil
+				mountRuntime(
+					RoundConfig.ProductionMinimumPlayers,
+					RoundConfig.DurationSeconds,
+					7302026,
+					false
+				)
+			end
+		end)
 		return
 	end
 	mountRuntime(RoundConfig.ProductionMinimumPlayers, RoundConfig.DurationSeconds, 7302026, false)

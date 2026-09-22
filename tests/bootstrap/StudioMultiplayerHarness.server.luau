@@ -4,6 +4,7 @@ local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local ScriptContext = game:GetService("ScriptContext")
 local StudioTestService = game:GetService("StudioTestService")
+local StudioFullRoundGate = require(ReplicatedStorage.Shared.Net.StudioFullRoundGate)
 local Task22ReadinessContract = require(script.Parent:WaitForChild("Task22ReadinessContract"))
 local Task22ReadinessContractSuite =
 	require(script.Parent:WaitForChild("Task22ReadinessContractSuite"))
@@ -158,7 +159,50 @@ while not terminal do
 				projectErrors = projectErrors,
 			})
 		else
-			local scenarioStartedAt = os.clock()
+			local warmupStartedAt = os.clock()
+			local warmupGate = StudioFullRoundGate.new(baseCase, os.clock)
+			if warmupGate == nil then
+				finishOnce({
+					status = "FOOD_CHAIN_STUDIO_CASE_FAIL",
+					case = baseCase,
+					reason = "unsupported-full-round-case",
+				})
+				continue
+			end
+			local warmupSeconds = 0
+			while not terminal do
+				local livePlayers = #Players:GetPlayers()
+				local warmupReady, warmupFailure, elapsedWarmup =
+					warmupGate.step(livePlayers, readiness.readyCount(), readiness.violation())
+				warmupSeconds = elapsedWarmup
+				local liveReadinessFailure =
+					readiness.checkLifecycle(os.clock() - warmupStartedAt, livePlayers, false)
+				if warmupFailure ~= nil or liveReadinessFailure ~= nil then
+					finishOnce({
+						status = "FOOD_CHAIN_STUDIO_CASE_FAIL",
+						case = baseCase,
+						reason = warmupFailure or liveReadinessFailure,
+					})
+					break
+				end
+				if projectErrors > 0 then
+					finishOnce({
+						status = "FOOD_CHAIN_STUDIO_CASE_FAIL",
+						case = baseCase,
+						reason = "project-error",
+					})
+					break
+				end
+				if warmupReady then
+					ReplicatedStorage:SetAttribute(StudioFullRoundGate.ReleaseAttribute, baseCase)
+					break
+				end
+				task.wait(0.1)
+			end
+			if terminal then
+				continue
+			end
+			local lifecycleStartedAt = os.clock()
 			local phaseTrace: { { [string]: any } } = {}
 			local expectedPhaseIndex = 1
 			local lastObservedPhase: string? = nil
@@ -166,7 +210,7 @@ while not terminal do
 			while not terminal and not completedLifecycle do
 				local livePlayers = #Players:GetPlayers()
 				local liveReadinessFailure = readiness.checkLifecycle(
-					os.clock() - scenarioStartedAt,
+					os.clock() - warmupStartedAt,
 					livePlayers,
 					completedLifecycle
 				)
@@ -200,7 +244,7 @@ while not terminal do
 							})
 							break
 						end
-						local elapsed = os.clock() - scenarioStartedAt
+						local elapsed = os.clock() - lifecycleStartedAt
 						local previous = phaseTrace[#phaseTrace]
 						if previous ~= nil then
 							local previousStartedAt = previous.startedAtSeconds :: number
@@ -221,8 +265,7 @@ while not terminal do
 				task.wait(0.1)
 			end
 			if not terminal then
-				local lifecycleSeconds = os.clock() - scenarioStartedAt
-				local firstActivePhase = phaseTrace[2]
+				local lifecycleSeconds = os.clock() - lifecycleStartedAt
 				local finalPhase = phaseTrace[#phaseTrace]
 				finishOnce({
 					status = "FOOD_CHAIN_STUDIO_CASE_OK",
@@ -232,8 +275,8 @@ while not terminal do
 					readyClients = readiness.readyCount(),
 					uniqueUserIds = readiness.readyCount(),
 					projectErrors = projectErrors,
-					readinessSeconds = scenarioStartedAt - startedAt,
-					warmupSeconds = firstActivePhase.startedAtSeconds,
+					readinessSeconds = warmupStartedAt - startedAt,
+					warmupSeconds = warmupSeconds,
 					lifecycleSeconds = lifecycleSeconds,
 					observedLifecycleSeconds = finalPhase.startedAtSeconds,
 					phaseTrace = phaseTrace,
