@@ -520,6 +520,23 @@ function Get-ContractProperty {
     return $property.Value
 }
 
+function New-StudioFullRoundCaseName {
+    param(
+        [Parameter(Mandatory)][string]$Lane,
+        [Parameter(Mandatory)][int]$Players
+    )
+    if ($Players -notin @(6, 8)) { throw "STUDIO_QA_UNSUPPORTED_PLAYER_COUNT: $Players" }
+    $namespace = switch ($Lane) {
+        "task-22" { "task22"; break }
+        "task-23-bootstrap" { "task23"; break }
+        "task-23" { "task23"; break }
+        "F3" { "task23"; break }
+        default { throw "STUDIO_QA_WRONG_LANE: expected=task-22|task-23-bootstrap|task-23|F3 actual=$Lane" }
+    }
+    $role = if ($Players -eq 6) { "round" } else { "stress" }
+    return "$namespace-$role-$Players"
+}
+
 function Test-BootstrapCaseContract {
     param(
         [Parameter(Mandatory)]$Case,
@@ -597,12 +614,29 @@ if ($PSCmdlet.ParameterSetName -ceq "ContractProbe") {
         $passed = $evaluation.passed -eq [bool]$probeCase.expectedPass -and (($evaluation.passed) -or $evaluation.reason -ceq [string]$probeCase.expectedReason)
         $cases.Add([ordered]@{ name = $probeCase.name; passed = $passed; observable = "task22:$($evaluation.reason)" })
     }
+    $routingCases = [System.Collections.Generic.List[object]]::new()
+    foreach ($routingProbeCase in @(
+        @{ name = "task22-round-6"; lane = "task-22"; players = 6 },
+        @{ name = "task22-stress-8"; lane = "task-22"; players = 8 },
+        @{ name = "task23-round-6"; lane = "task-23"; players = 6 },
+        @{ name = "task23-stress-8"; lane = "task-23"; players = 8 },
+        @{ name = "task23-bootstrap-round-6"; lane = "task-23-bootstrap"; players = 6 },
+        @{ name = "task23-bootstrap-stress-8"; lane = "task-23-bootstrap"; players = 8 },
+        @{ name = "F3-round-6"; lane = "F3"; players = 6 },
+        @{ name = "F3-stress-8"; lane = "F3"; players = 8 }
+    )) {
+        $routingCases.Add([ordered]@{
+            name = $routingProbeCase.name
+            case = New-StudioFullRoundCaseName -Lane $routingProbeCase.lane -Players $routingProbeCase.players
+        })
+    }
     $failed = @($cases | Where-Object { -not $_.passed })
     $contractResult = [ordered]@{
         schemaVersion = 1
         status = if ($failed.Count -eq 0) { "PASS" } else { "FAIL" }
         studioCompletion = "NOT_CLAIMED"
         cases = @($cases)
+        routingCases = @($routingCases)
     }
     $contractResult | ConvertTo-Json -Depth 30
     if ($failed.Count -gt 0) { exit 1 }
@@ -905,7 +939,7 @@ if ($ReadinessContractOnly) {
 }
 foreach ($playerCount in $Players) {
     if ($playerCount -notin @(6, 8)) { throw "STUDIO_QA_UNSUPPORTED_PLAYER_COUNT: $playerCount" }
-    $caseName = if ($fullRound) { if ($playerCount -eq 6) { "$($Lane.Replace('-',''))-round-6" } else { "$($Lane.Replace('-',''))-stress-8" } } else { "bootstrap-$playerCount" }
+    $caseName = if ($fullRound) { New-StudioFullRoundCaseName -Lane $Lane -Players $playerCount } else { "bootstrap-$playerCount" }
     $entry = Invoke-StudioCase -StudioId $selected.id -ExpectedPlayers $playerCount -CaseName $caseName -CommandTimeout $(if ($fullRound) { 600 } else { 75 })
     if ($Lane -in @("task-23-bootstrap", "task-23", "F3")) {
         $casePassed = $entry.result.status -ceq "FOOD_CHAIN_STUDIO_CASE_OK" -and
