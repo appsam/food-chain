@@ -116,7 +116,7 @@ function Invoke-McpOperation {
         [double[]]$CameraPosition,
         [double[]]$LookAtPosition,
         [Parameter(Mandatory)][ref]$NextRequestId,
-        [Parameter(Mandatory)][ValidateRange(5, 300)][int]$TimeoutSeconds
+        [Parameter(Mandatory)][ValidateRange(5, 600)][int]$TimeoutSeconds
     )
     if ($Operation -ceq "ListTools") {
         return $Tools
@@ -278,7 +278,7 @@ try {
                 $requestedCameraPosition = if ("cameraPosition" -in $commandProperties) { [double[]]$command.cameraPosition } else { $null }
                 $requestedLookAtPosition = if ("lookAtPosition" -in $commandProperties) { [double[]]$command.lookAtPosition } else { $null }
                 $requestedTimeout = if ("timeoutSeconds" -in $commandProperties) { [int]$command.timeoutSeconds } else { $TimeoutSeconds }
-                if ($requestedTimeout -lt 5 -or $requestedTimeout -gt 300) {
+                if ($requestedTimeout -lt 5 -or $requestedTimeout -gt 600) {
                     throw "ROBLOX_MCP_SESSION_TIMEOUT_INVALID: $requestedTimeout"
                 }
                 if ($requestedOperation -notin @("ListStudios")) {
