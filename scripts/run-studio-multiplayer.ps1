@@ -118,6 +118,7 @@ function Invoke-McpJson {
         [Parameter(Mandatory)][string]$Operation,
         [string]$StudioId,
         [string]$Code,
+        [ValidateSet("Edit", "Client", "Server")][string]$DataModelType = "Edit",
         [int]$TimeoutSeconds = 30
     )
     Start-McpSession
@@ -130,6 +131,7 @@ function Invoke-McpJson {
     }
     if ($StudioId) { $request["studioId"] = $StudioId }
     if ($Code) { $request["code"] = $Code }
+    $request["dataModelType"] = $DataModelType
     $script:mcpSession.StandardInput.WriteLine(($request | ConvertTo-Json -Compress -Depth 30))
     $script:mcpSession.StandardInput.Flush()
     $readTask = $script:mcpSession.StandardOutput.ReadLineAsync()
@@ -153,6 +155,217 @@ function Invoke-McpJson {
         throw "STUDIO_QA_MCP_CALL_FAILED: operation=$Operation error=$($response.error)"
     }
     return $response
+}
+
+function Remove-StudioAsyncState {
+    param(
+        [Parameter(Mandatory)][string]$StudioId,
+        [Parameter(Mandatory)][string]$Token,
+        [ValidateRange(5, 10)][int]$TimeoutSeconds = 10
+    )
+    $code = @"
+local HttpService = game:GetService("HttpService")
+local token = "$Token"
+local state = game:GetService("ServerStorage"):FindFirstChild("FoodChainAsync_" .. token)
+if state and state:GetAttribute("Token") == token then
+    state:Destroy()
+end
+return HttpService:JSONEncode({token = token, state = "FOOD_CHAIN_ASYNC_STATE_REMOVED"})
+"@
+    return Invoke-McpJson -Operation "RunCode" -StudioId $StudioId -Code $code -DataModelType "Edit" -TimeoutSeconds $TimeoutSeconds
+}
+
+function Stop-StudioAsyncTest {
+    param(
+        [Parameter(Mandatory)][string]$StudioId,
+        [Parameter(Mandatory)][string]$Token,
+        [Parameter(Mandatory)][int]$ClientCount
+    )
+    $leaveCode = @"
+local HttpService = game:GetService("HttpService")
+local StudioTestService = game:GetService("StudioTestService")
+local token = "$Token"
+local canLeave = StudioTestService:CanLeaveTest()
+if canLeave then
+    StudioTestService:LeaveTest()
+end
+return HttpService:JSONEncode({token = token, state = "FOOD_CHAIN_ASYNC_CANCEL", canLeave = canLeave})
+"@
+    try {
+        $clientLeave = Invoke-McpJson -Operation "RunCode" -StudioId $StudioId -Code $leaveCode -DataModelType "Client" -TimeoutSeconds 5
+    } catch {
+        $clientLeave = [ordered]@{status="UNAVAILABLE";error=$_.Exception.Message}
+    }
+    return [ordered]@{
+        token = $Token
+        requestedClients = $ClientCount
+        clientLeave = $clientLeave
+        termination = Invoke-McpJson -Operation "StopPlay" -StudioId $StudioId -TimeoutSeconds 5
+    }
+}
+
+function Invoke-StudioAsyncTest {
+    param(
+        [Parameter(Mandatory)][string]$StudioId,
+        [Parameter(Mandatory)][int]$LaunchedPlayers,
+        [Parameter(Mandatory)][string]$TestArgument,
+        [Parameter(Mandatory)][int]$CommandTimeout,
+        [int]$PollIntervalMilliseconds = 1000
+    )
+    if ($CommandTimeout -lt 5) { throw "STUDIO_QA_ASYNC_TIMEOUT_INVALID: $CommandTimeout" }
+    $token = [Guid]::NewGuid().ToString("N")
+    $argument = $TestArgument | ConvertTo-Json -Compress
+    $startCode = @"
+local HttpService = game:GetService("HttpService")
+local ServerStorage = game:GetService("ServerStorage")
+local StudioTestService = game:GetService("StudioTestService")
+local token = "$token"
+local testArgument = $argument
+local now = os.time()
+for _, child in ServerStorage:GetChildren() do
+    if child.Name:sub(1, 15) == "FoodChainAsync_" then
+        local createdAt = child:GetAttribute("CreatedAt")
+        if type(createdAt) == "number" and createdAt < now - 900 then
+            child:Destroy()
+        elseif child:GetAttribute("State") == "RUNNING" then
+            error("STUDIO_QA_ASYNC_ACTIVE:" .. tostring(child:GetAttribute("Token")))
+        end
+    end
+end
+local state = Instance.new("Folder")
+state.Name = "FoodChainAsync_" .. token
+state:SetAttribute("Token", token)
+state:SetAttribute("TestArgument", testArgument)
+state:SetAttribute("CreatedAt", now)
+state:SetAttribute("State", "RUNNING")
+local resultValue = Instance.new("StringValue")
+resultValue.Name = "Result"
+resultValue.Parent = state
+local errorValue = Instance.new("StringValue")
+errorValue.Name = "Error"
+errorValue.Parent = state
+state.Parent = ServerStorage
+task.spawn(function()
+    local ok, value = pcall(function()
+        return StudioTestService:ExecuteMultiplayerTestAsync($LaunchedPlayers, testArgument)
+    end)
+    if state.Parent then
+        if ok then
+            resultValue.Value = HttpService:JSONEncode(value)
+            state:SetAttribute("State", "PASS")
+        else
+            errorValue.Value = tostring(value)
+            state:SetAttribute("State", "FAIL")
+        end
+    end
+end)
+return HttpService:JSONEncode({token = token, state = "RUNNING", marker = "FOOD_CHAIN_ASYNC_START_ACCEPTED"})
+"@
+    $pollCode = @"
+local HttpService = game:GetService("HttpService")
+local token = "$token"
+local testArgument = $argument
+local state = game:GetService("ServerStorage"):FindFirstChild("FoodChainAsync_" .. token)
+if not state then
+    return HttpService:JSONEncode({token = token, state = "MISSING", marker = "FOOD_CHAIN_ASYNC_POLL"})
+end
+if state:GetAttribute("Token") ~= token or state:GetAttribute("TestArgument") ~= testArgument then
+    return HttpService:JSONEncode({token = tostring(state:GetAttribute("Token")), state = "MISMATCH", marker = "FOOD_CHAIN_ASYNC_POLL"})
+end
+local current = tostring(state:GetAttribute("State"))
+local payload = {token = token, state = current, marker = "FOOD_CHAIN_ASYNC_POLL"}
+if current == "PASS" then
+    payload.result = state.Result.Value
+    state:Destroy()
+elseif current == "FAIL" then
+    payload.error = state.Error.Value
+    state:Destroy()
+end
+return HttpService:JSONEncode(payload)
+"@
+    $operationStartedAt = [DateTimeOffset]::UtcNow
+    $watch = [Diagnostics.Stopwatch]::StartNew()
+    $startAccepted = $false
+    try {
+        $startTimeout = [Math]::Min(30, $CommandTimeout)
+        $start = Invoke-McpJson -Operation "RunCode" -StudioId $StudioId -Code $startCode -DataModelType "Edit" -TimeoutSeconds $startTimeout
+        if ($watch.Elapsed.TotalSeconds -ge $CommandTimeout) {
+            throw "STUDIO_QA_ASYNC_DEADLINE: token=$token timeoutSeconds=$CommandTimeout"
+        }
+        $accepted = Convert-EmbeddedJson -Value $start.payload.parsed
+        if ([string]$accepted.token -cne $token -or [string]$accepted.state -cne "RUNNING") {
+            throw "STUDIO_QA_ASYNC_START_INVALID: expected=$token actual=$($accepted | ConvertTo-Json -Compress -Depth 10)"
+        }
+        $startAccepted = $true
+        while ($watch.Elapsed.TotalSeconds -lt $CommandTimeout) {
+            $remainingSeconds = $CommandTimeout - $watch.Elapsed.TotalSeconds
+            if ($remainingSeconds -lt 5) { break }
+            $sleepMilliseconds = [Math]::Min($PollIntervalMilliseconds, [Math]::Max(0, [int](($remainingSeconds - 5) * 1000)))
+            if ($sleepMilliseconds -gt 0) { Start-Sleep -Milliseconds $sleepMilliseconds }
+            $remainingSeconds = $CommandTimeout - $watch.Elapsed.TotalSeconds
+            if ($remainingSeconds -lt 5) { break }
+            $pollTimeout = [Math]::Min(30, [int][Math]::Floor($remainingSeconds))
+            $pollEnvelope = Invoke-McpJson -Operation "RunCode" -StudioId $StudioId -Code $pollCode -DataModelType "Edit" -TimeoutSeconds $pollTimeout
+            if ($watch.Elapsed.TotalSeconds -ge $CommandTimeout) {
+                throw "STUDIO_QA_ASYNC_DEADLINE: token=$token timeoutSeconds=$CommandTimeout"
+            }
+            $poll = Convert-EmbeddedJson -Value $pollEnvelope.payload.parsed
+            if ([string]$poll.token -cne $token) { throw "STUDIO_QA_ASYNC_TOKEN_MISMATCH: expected=$token actual=$($poll.token)" }
+            switch ([string]$poll.state) {
+                "RUNNING" { continue }
+                "PASS" { return Convert-EmbeddedJson -Value $poll.result }
+                "FAIL" { throw "STUDIO_QA_ASYNC_REMOTE_FAILURE: $($poll.error)" }
+                "MISSING" { throw "STUDIO_QA_ASYNC_STATE_MISSING: token=$token" }
+                "MISMATCH" { throw "STUDIO_QA_ASYNC_STATE_MISMATCH: token=$token" }
+                default { throw "STUDIO_QA_ASYNC_STATE_INVALID: token=$token state=$($poll.state)" }
+            }
+        }
+        throw "STUDIO_QA_ASYNC_DEADLINE: token=$token timeoutSeconds=$CommandTimeout"
+    } catch {
+        $failure = $_.Exception.Message
+        $cleanupWatch = [Diagnostics.Stopwatch]::StartNew()
+        try {
+            $cancel = Stop-StudioAsyncTest -StudioId $StudioId -Token $token -ClientCount $LaunchedPlayers
+        } catch {
+            $cancel = [ordered]@{status="FAIL";error=$_.Exception.Message}
+        }
+        $cleanup = Wait-TestCleanup -BaselinePids $script:baselineProcessIds -TimeoutSeconds 2 -StabilizationSeconds 0.5
+        $forcedProcessIds = [System.Collections.Generic.List[int]]::new()
+        $ownedProcesses = if ($startAccepted) {
+            @(Get-OwnedStudioTestProcesses -Candidates @($cleanup.remaining) -BaselinePids $script:baselineProcessIds `
+                -PlacePath $script:studioQaPlacePath -StartedAt $operationStartedAt)
+        } else { @() }
+        foreach ($ownedRecord in $ownedProcesses) {
+            $currentCandidates = @(Get-NewTestProcesses -BaselinePids $script:baselineProcessIds)
+            $currentOwned = @(Get-OwnedStudioTestProcesses -Candidates $currentCandidates -BaselinePids $script:baselineProcessIds `
+                -PlacePath $script:studioQaPlacePath -StartedAt $operationStartedAt)
+            $currentRecord = @($currentOwned | Where-Object { $_.Id -eq $ownedRecord.Id -and $_.StartTime -eq $ownedRecord.StartTime })
+            if ($currentRecord.Count -eq 1) {
+                $ownedProcess = Get-Process -Id ([int]$ownedRecord.Id) -ErrorAction SilentlyContinue
+                if ($null -ne $ownedProcess) {
+                    $ownedProcess.Kill($true)
+                    $forcedProcessIds.Add([int]$ownedRecord.Id)
+                }
+            }
+        }
+        $remainingBudget = [Math]::Max(1, [int][Math]::Floor(14 - $cleanupWatch.Elapsed.TotalSeconds))
+        $cleanup = Wait-TestCleanup -BaselinePids $script:baselineProcessIds -TimeoutSeconds $remainingBudget -StabilizationSeconds 1
+        $cleanup["forcedProcessIds"] = @($forcedProcessIds)
+        $removed = $null
+        if (@($cleanup.remaining).Count -eq 0) {
+            $removalBudget = [int][Math]::Floor(15 - $cleanupWatch.Elapsed.TotalSeconds)
+            if ($removalBudget -ge 5) {
+                try { $removed = Remove-StudioAsyncState -StudioId $StudioId -Token $token -TimeoutSeconds ([Math]::Min(10, $removalBudget)) } catch { $removed = [ordered]@{status="FAIL";error=$_.Exception.Message} }
+            } else {
+                $removed = [ordered]@{status="FAIL";error="STUDIO_QA_ASYNC_STATE_REMOVAL_BUDGET_EXHAUSTED"}
+            }
+        }
+        $cleanupWatch.Stop()
+        $cleanup["cancellationSeconds"] = [Math]::Round($cleanupWatch.Elapsed.TotalSeconds, 3)
+        throw "${failure}; cancel=$($cancel | ConvertTo-Json -Compress -Depth 10); cleanup=$($cleanup | ConvertTo-Json -Compress -Depth 10); stateRemoval=$($removed | ConvertTo-Json -Compress -Depth 10)"
+    } finally {
+        $watch.Stop()
+    }
 }
 
 function Get-StudioCandidates {
@@ -189,13 +402,61 @@ function Get-StudioCandidates {
 function Get-NewTestProcesses {
     param([Parameter(Mandatory)][int[]]$BaselinePids)
     $names = @($script:studioQaRuntime.processNames)
-    return @(Get-Process -ErrorAction SilentlyContinue |
-        Where-Object { $_.ProcessName -in $names -and $_.Id -notin $BaselinePids } |
-        Select-Object Id, ProcessName, StartTime)
+    $result = [System.Collections.Generic.List[object]]::new()
+    foreach ($process in @(Get-Process -ErrorAction SilentlyContinue |
+        Where-Object { $_.ProcessName -in $names -and $_.Id -notin $BaselinePids })) {
+        $commandLine = if ($IsWindows) {
+            [string](Get-CimInstance Win32_Process -Filter "ProcessId = $($process.Id)" -ErrorAction SilentlyContinue).CommandLine
+        } else {
+            [string](& /bin/ps -p $process.Id -o command= 2>$null | Out-String).Trim()
+        }
+        $result.Add([ordered]@{Id=$process.Id;ProcessName=$process.ProcessName;StartTime=$process.StartTime;CommandLine=$commandLine})
+    }
+    return @($result)
+}
+
+function Get-OwnedStudioTestProcesses {
+    param(
+        [Parameter(Mandatory)][AllowEmptyCollection()]$Candidates,
+        [Parameter(Mandatory)][AllowEmptyCollection()][int[]]$BaselinePids,
+        [Parameter(Mandatory)][string]$PlacePath,
+        [Parameter(Mandatory)][DateTimeOffset]$StartedAt
+    )
+    function Get-ExactArgument {
+        param([string]$CommandLine, [string]$Name)
+        $pattern = '(?:^|\s)' + [regex]::Escape($Name) + '\s+(?:"([^"]*)"|''([^'']*)''|([^\s"'']+))(?=\s|$)'
+        $matches = @([regex]::Matches($CommandLine, $pattern))
+        if ($matches.Count -ne 1) { return $null }
+        foreach ($index in 1..3) {
+            if ($matches[0].Groups[$index].Success) { return $matches[0].Groups[$index].Value }
+        }
+        return $null
+    }
+
+    $servers = @($Candidates | Where-Object {
+        (Get-ExactArgument -CommandLine $_.CommandLine -Name "-task") -ceq "StartServer" -and
+        (Get-ExactArgument -CommandLine $_.CommandLine -Name "-localProjectFile") -ceq $PlacePath -and
+        $_.StartTime.ToUniversalTime() -ge $StartedAt.UtcDateTime.AddSeconds(-2) -and
+        [int](Get-ExactArgument -CommandLine $_.CommandLine -Name "-editpid") -in $BaselinePids
+    })
+    if ($servers.Count -ne 1) { return @() }
+    $sessionGuid = Get-ExactArgument -CommandLine $servers[0].CommandLine -Name "-playTestSessionGuid"
+    if ([string]::IsNullOrWhiteSpace($sessionGuid)) { return @() }
+    return @($Candidates | Where-Object {
+        $task = Get-ExactArgument -CommandLine $_.CommandLine -Name "-task"
+        (Get-ExactArgument -CommandLine $_.CommandLine -Name "-localProjectFile") -ceq $PlacePath -and
+        (Get-ExactArgument -CommandLine $_.CommandLine -Name "-playTestSessionGuid") -ceq $sessionGuid -and
+        $_.StartTime.ToUniversalTime() -ge $StartedAt.UtcDateTime.AddSeconds(-2) -and
+        $task -in @("StartServer", "StartClient")
+    })
 }
 
 function Wait-TestCleanup {
-    param([Parameter(Mandatory)][int[]]$BaselinePids)
+    param(
+        [Parameter(Mandatory)][int[]]$BaselinePids,
+        [int]$TimeoutSeconds = 15,
+        [double]$StabilizationSeconds = 2
+    )
     $watch = [Diagnostics.Stopwatch]::StartNew()
     $remaining = @()
     $zeroSince = $null
@@ -207,13 +468,13 @@ function Wait-TestCleanup {
                 $zeroSince = [DateTimeOffset]::UtcNow
                 $zeroObservedSeconds = $watch.Elapsed.TotalSeconds
             }
-            if (([DateTimeOffset]::UtcNow - $zeroSince).TotalSeconds -ge 2) { break }
+            if (([DateTimeOffset]::UtcNow - $zeroSince).TotalSeconds -ge $StabilizationSeconds) { break }
         } else {
             $zeroSince = $null
             $zeroObservedSeconds = $null
         }
         Start-Sleep -Milliseconds 250
-    } while ($watch.Elapsed.TotalSeconds -lt 15)
+    } while ($watch.Elapsed.TotalSeconds -lt $TimeoutSeconds)
     $watch.Stop()
     $deadlineSeconds = if ($null -ne $zeroObservedSeconds) {
         [Math]::Round($zeroObservedSeconds, 3)
@@ -364,33 +625,14 @@ function Invoke-StudioCase {
     $testName = if ($Fixture) { "${CaseName}:$Fixture" } else { $CaseName }
     $startedAt = [DateTimeOffset]::UtcNow
     $watch = [Diagnostics.Stopwatch]::StartNew()
-    $code = @"
-local HttpService = game:GetService("HttpService")
-local StudioTestService = game:GetService("StudioTestService")
-local result = StudioTestService:ExecuteMultiplayerTestAsync($LaunchedPlayers, "$testName")
-return HttpService:JSONEncode(result)
-"@
     try {
-        $envelope = Invoke-McpJson -Operation "RunCode" -StudioId $StudioId -Code $code -TimeoutSeconds $CommandTimeout
+        $result = Invoke-StudioAsyncTest -StudioId $StudioId -LaunchedPlayers $LaunchedPlayers `
+            -TestArgument $testName -CommandTimeout $CommandTimeout
     } catch {
         $watch.Stop()
-        $leaveCode = @'
-local StudioTestService = game:GetService("StudioTestService")
-if StudioTestService:CanLeaveTest() then
-    StudioTestService:LeaveTest()
-end
-return "FOOD_CHAIN_BOUNDED_LEAVE_COMPLETE"
-'@
-        $leaveResult = $null
-        try { $leaveResult = Invoke-McpJson -Operation "RunCode" -StudioId $StudioId -Code $leaveCode -TimeoutSeconds 10 } catch {}
-        $cleanup = Wait-TestCleanup -BaselinePids $script:baselineProcessIds
-        throw "STUDIO_QA_WATCHDOG_FAILURE: case=$testName elapsed=$([Math]::Round($watch.Elapsed.TotalSeconds, 3)) leave=$($leaveResult | ConvertTo-Json -Compress -Depth 10) cleanup=$($cleanup | ConvertTo-Json -Compress -Depth 10) error=$($_.Exception.Message)"
+        throw "STUDIO_QA_WATCHDOG_FAILURE: case=$testName elapsed=$([Math]::Round($watch.Elapsed.TotalSeconds, 3)) error=$($_.Exception.Message)"
     }
     $watch.Stop()
-    if ($envelope.payload.isError) {
-        throw "STUDIO_QA_TOOL_RESULT_ERROR: case=$testName text=$($envelope.payload.text)"
-    }
-    $result = Convert-EmbeddedJson -Value $envelope.payload.parsed
 
     $cleanupCode = @'
 local HttpService = game:GetService("HttpService")
@@ -422,7 +664,7 @@ return HttpService:JSONEncode({
         editModeActive = [bool]$cleanupState.editModeActive
         childProcessCount = @($cleanup.remaining).Count
         remainingChildProcesses = $cleanup.remaining
-        mcpResult = $envelope.payload.text
+        mcpResult = $result | ConvertTo-Json -Compress -Depth 50
     }
 }
 
@@ -432,26 +674,15 @@ function Invoke-StudioCatalogCapture {
         [Parameter(Mandatory)][string]$TestArgument,
         [int]$CommandTimeout = 600
     )
-    $escaped = $TestArgument.Replace('\\', '\\\\').Replace('"', '\\"')
-    $code = @"
-local HttpService = game:GetService("HttpService")
-local StudioTestService = game:GetService("StudioTestService")
-local result = StudioTestService:ExecuteMultiplayerTestAsync(1, "$escaped")
-return HttpService:JSONEncode(result)
-"@
     $watch = [Diagnostics.Stopwatch]::StartNew()
     try {
-        $envelope = Invoke-McpJson -Operation "RunCode" -StudioId $StudioId -Code $code -TimeoutSeconds $CommandTimeout
+        $result = Invoke-StudioAsyncTest -StudioId $StudioId -LaunchedPlayers 1 `
+            -TestArgument $TestArgument -CommandTimeout $CommandTimeout
     } catch {
         $watch.Stop()
-        $leaveCode = 'local s=game:GetService("StudioTestService"); if s:CanLeaveTest() then s:LeaveTest() end; return "FOOD_CHAIN_CATALOG_LEAVE_COMPLETE"'
-        try { Invoke-McpJson -Operation "RunCode" -StudioId $StudioId -Code $leaveCode -TimeoutSeconds 10 | Out-Null } catch {}
-        $cleanup = Wait-TestCleanup -BaselinePids $script:baselineProcessIds
-        throw "STUDIO_QA_CATALOG_WATCHDOG_FAILURE: elapsed=$([Math]::Round($watch.Elapsed.TotalSeconds,3)) cleanup=$($cleanup | ConvertTo-Json -Compress -Depth 10) error=$($_.Exception.Message)"
+        throw "STUDIO_QA_CATALOG_WATCHDOG_FAILURE: elapsed=$([Math]::Round($watch.Elapsed.TotalSeconds,3)) error=$($_.Exception.Message)"
     }
     $watch.Stop()
-    if ($envelope.payload.isError) { throw "STUDIO_QA_CATALOG_TOOL_RESULT_ERROR:$($envelope.payload.text)" }
-    $result = Convert-EmbeddedJson -Value $envelope.payload.parsed
     $cleanupCode = 'local h=game:GetService("HttpService"); local r=game:GetService("RunService"); return h:JSONEncode({editModeActive=r:IsEdit(),running=r:IsRunning()})'
     $cleanupEnvelope = Invoke-McpJson -Operation "RunCode" -StudioId $StudioId -Code $cleanupCode -TimeoutSeconds 15
     $cleanupState = Convert-EmbeddedJson -Value $cleanupEnvelope.payload.parsed
@@ -532,6 +763,7 @@ $evidence = if ($OutputDir) {
     if ($Lane -ceq "F3") { (Assert-FinalLaneContext -Lane F3 -OutputDir $OutputDir).output } else { Assert-FoodChainDescendant -Root $root -Path $OutputDir -FailureName "STUDIO_QA_OUTPUT_OUTSIDE_ROOT" }
 } else { Join-Path $root $(if ($fullRound) { ".omo\evidence\todo22-final\positive\raw" } else { ".omo\start-work\artifacts\todo-1" }) }
 $expectedPlace = [IO.Path]::GetFullPath($(if ($Lane -in @("task-23-bootstrap", "task-23", "F3")) { $Place } else { Join-Path $root $(if ($fullRound) { "build\food-chain.rbxlx" } else { "build\bootstrap-smoke.rbxlx" }) }))
+$script:studioQaPlacePath = $expectedPlace
 $requestedPlace = [IO.Path]::GetFullPath($Place)
 if ($requestedPlace -cne $expectedPlace) { throw "STUDIO_QA_WRONG_PLACE: expected=$expectedPlace actual=$requestedPlace" }
 & (Join-Path $PSScriptRoot "open-studio.ps1") -Place $requestedPlace -Commit $Commit -Lane $Lane -ValidateOnly | Out-Null

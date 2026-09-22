@@ -77,7 +77,7 @@ while IFS= read -r line; do
             ;;
         *'"method":"tools/list"'*)
             if [[ "${ROBLOX_MCP_STUB_RUN_CODE:-0}" == "1" ]]; then
-                printf '{"jsonrpc":"2.0","id":%s,"result":{"tools":[{"name":"execute_luau","inputSchema":{"type":"object","properties":{"command":{"type":"string"},"datamodel_type":{"type":"string"},"studio_id":{"type":"string"}},"required":["command","datamodel_type","studio_id"]}}]}}\n' "$next_response_id"
+                printf '{"jsonrpc":"2.0","id":%s,"result":{"tools":[{"name":"execute_luau","inputSchema":{"type":"object","properties":{"command":{"type":"string"},"datamodel_type":{"type":"string"},"studio_id":{"type":"string"}},"required":["command","datamodel_type","studio_id"]}},{"name":"start_stop_play","inputSchema":{"type":"object","properties":{"is_start":{"type":"boolean"},"studio_id":{"type":"string"}},"required":["is_start","studio_id"]}}]}}\n' "$next_response_id"
             else
                 printf '{"jsonrpc":"2.0","id":%s,"result":{"tools":[]}}\n' "$next_response_id"
             fi
@@ -94,9 +94,14 @@ while IFS= read -r line; do
         *'"name":"execute_luau"'*)
             sentinel="FOOD_CHAIN_MCP_OK"
             if [[ "$line" == *"FOOD_CHAIN_SESSION_300_OK"* ]]; then sentinel="FOOD_CHAIN_SESSION_300_OK"; fi
+            if [[ "$line" == *"FOOD_CHAIN_SESSION_CLIENT_OK"* ]]; then sentinel="FOOD_CHAIN_SESSION_CLIENT_OK"; fi
             if [[ "$line" == *"FOOD_CHAIN_SESSION_600_OK"* ]]; then sentinel="FOOD_CHAIN_SESSION_600_OK"; fi
             if [[ "$line" == *"FOOD_CHAIN_SESSION_AFTER_INVALID_OK"* ]]; then sentinel="FOOD_CHAIN_SESSION_AFTER_INVALID_OK"; fi
             printf '{"jsonrpc":"2.0","id":%s,"result":{"content":[{"type":"text","text":"%s"}],"isError":false}}\n' "$next_response_id" "$sentinel"
+            next_response_id=$((next_response_id + 1))
+            ;;
+        *'"name":"start_stop_play"'*)
+            printf '{"jsonrpc":"2.0","id":%s,"result":{"content":[{"type":"text","text":"Game Stopped"}],"isError":false}}\n' "$next_response_id"
             next_response_id=$((next_response_id + 1))
             ;;
         *)
@@ -160,6 +165,27 @@ done
             throw "MAC_MCP_OBSOLETE_SET_ACTIVE_CALLED"
         }
 
+        [IO.File]::WriteAllText($requestLog, "", [Text.UTF8Encoding]::new($false))
+        $clientOutput = (& $pwsh -NoProfile -File $wrapper -Operation RunCode -StudioId "current-studio" `
+            -DataModelType Client -Code 'return "FOOD_CHAIN_MCP_OK"' -TimeoutSeconds 5 | Out-String)
+        if ($LASTEXITCODE -ne 0) { throw "MAC_MCP_CLIENT_RUN_CODE_EXIT: $LASTEXITCODE output=$clientOutput" }
+        $clientEnvelope = $clientOutput | ConvertFrom-Json -Depth 50
+        $clientRequests = @(Get-Content -LiteralPath $requestLog)
+        if ($clientEnvelope.payload.text -cne "FOOD_CHAIN_MCP_OK" -or
+            @($clientRequests | Where-Object { $_ -like '*"name":"execute_luau"*' -and $_ -like '*"datamodel_type":"Client"*' }).Count -ne 1) {
+            throw "MAC_MCP_CLIENT_DATAMODEL_NOT_ROUTED: $clientOutput"
+        }
+
+        [IO.File]::WriteAllText($requestLog, "", [Text.UTF8Encoding]::new($false))
+        $stopOutput = (& $pwsh -NoProfile -File $wrapper -Operation StopPlay -StudioId "current-studio" -TimeoutSeconds 5 | Out-String)
+        if ($LASTEXITCODE -ne 0) { throw "MAC_MCP_STOP_PLAY_EXIT: $LASTEXITCODE output=$stopOutput" }
+        $stopEnvelope = $stopOutput | ConvertFrom-Json -Depth 50
+        $stopRequests = @(Get-Content -LiteralPath $requestLog)
+        if ($stopEnvelope.payload.text -cne "Game Stopped" -or
+            @($stopRequests | Where-Object { $_ -like '*"name":"start_stop_play"*' -and $_ -like '*"is_start":false*' }).Count -ne 1) {
+            throw "MAC_MCP_STOP_PLAY_NOT_ROUTED: $stopOutput"
+        }
+
         $session = Start-McpSession -Pwsh $pwsh -Wrapper $wrapper
         try {
             $roundTrip300 = Send-McpSessionCommand -Session $session -Command ([ordered]@{
@@ -168,6 +194,23 @@ done
             })
             if ($roundTrip300.status -cne "PASS" -or $roundTrip300.payload.text -cne "FOOD_CHAIN_SESSION_300_OK") {
                 throw "MAC_MCP_SESSION_300_REGRESSED: $($roundTrip300 | ConvertTo-Json -Compress -Depth 50)"
+            }
+
+            $roundTripClient = Send-McpSessionCommand -Session $session -Command ([ordered]@{
+                sessionRequestId = "session-client"; operation = "RunCode"; studioId = "current-studio"
+                dataModelType = "Client"; code = 'return "FOOD_CHAIN_SESSION_CLIENT_OK"'; timeoutSeconds = 5
+            })
+            $sessionClientRequests = @(Get-Content -LiteralPath $requestLog)
+            if ($roundTripClient.status -cne "PASS" -or $roundTripClient.payload.text -cne "FOOD_CHAIN_SESSION_CLIENT_OK" -or
+                @($sessionClientRequests | Where-Object { $_ -like '*FOOD_CHAIN_SESSION_CLIENT_OK*' -and $_ -like '*"datamodel_type":"Client"*' }).Count -ne 1) {
+                throw "MAC_MCP_SESSION_CLIENT_DATAMODEL_NOT_ROUTED: $($roundTripClient | ConvertTo-Json -Compress -Depth 50)"
+            }
+
+            $roundTripStop = Send-McpSessionCommand -Session $session -Command ([ordered]@{
+                sessionRequestId = "session-stop"; operation = "StopPlay"; studioId = "current-studio"; timeoutSeconds = 5
+            })
+            if ($roundTripStop.status -cne "PASS" -or $roundTripStop.payload.text -cne "Game Stopped") {
+                throw "MAC_MCP_SESSION_STOP_PLAY_NOT_ROUTED: $($roundTripStop | ConvertTo-Json -Compress -Depth 50)"
             }
 
             $malformed = Send-McpSessionCommand -Session $session -Command ([ordered]@{
