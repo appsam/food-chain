@@ -210,26 +210,29 @@ if ($Suite -ceq "final-compliance") {
     if ($limits.Count -ne 12) { throw "FINAL_QUALITY_METRIC_CONFIG_INVALID:$($limits.Count)" }
     $metricFixtureRoot = Join-Path $output "fixtures/F2-thresholds"
     New-Item -ItemType Directory -Path $metricFixtureRoot -Force | Out-Null
-    $happyMetrics = @($limits.Keys | ForEach-Object { [ordered]@{name=$_;threshold=[double]$limits[$_];value=[double]$limits[$_]} })
-    $happyPath = Join-Path $metricFixtureRoot "all-at-limit.json"
-    Write-FoodChainJson ([ordered]@{metrics=$happyMetrics}) $happyPath 20
+    $manifestValue = Get-ReleaseJson $manifestPath
+    $studioRecord = Get-ReleaseProperty (Get-ReleaseProperty (Get-ReleaseProperty $manifestValue "hashDomain") "evidence") "studio"
+    $studioEvidence = [string](Get-ReleaseProperty $studioRecord "path")
     $qualityAudit = Join-Path $output "F2-threshold-audit.json"
-    $qualityPass = Invoke-FinalAudit @("-Mode","quality","-Commit",$Commit,"-SourceRoot",$root,"-Metrics",$happyPath,"-ReportPath",$qualityAudit) "quality-at-limit"
+    $qualityPass = Invoke-FinalAudit @("-Mode","quality","-Commit",$Commit,"-SourceRoot",$root,"-Metrics",$studioEvidence,"-Manifest",$manifestPath,"-ReportPath",$qualityAudit) "quality-bound-studio-runtime"
     Assert-FinalAuditPass $qualityPass
     $budgetFixtures = [System.Collections.Generic.List[object]]::new()
     foreach ($name in $limits.Keys) {
-        $fixtureMetrics = @($happyMetrics | ForEach-Object { [ordered]@{name=$_.name;threshold=$_.threshold;value=$_.value} })
-        @($fixtureMetrics | Where-Object name -ceq $name)[0].value = [double]$limits[$name] + 1
+        $fixtureMetrics = @($limits.Keys | ForEach-Object {
+            $value = [double]$limits[$_]
+            if ($_ -ceq $name) { $value += 1 }
+            [ordered]@{name=$_;statistic=$(if ($_ -like "*_p99") { "p99" } elseif ($_ -in @("fixed_step_backlog","lua_memory_growth","total_memory_growth","instance_cleanup","combined_burst")) { "max" } else { "p95" });unit=$(if ($_ -in @("server_frame_p95","server_frame_p99","ack_50_p95","ack_150_p95","convergence_150_p99")){"ms"}elseif($_ -ceq "fixed_step_backlog"){"ticks"}elseif($_ -in @("lua_memory_growth","total_memory_growth")){"MiB"}elseif($_ -ceq "instance_cleanup"){"percent_over_warm_baseline_at_10s"}else{"KiB/s/player"});threshold=[double]$limits[$_];value=$value;samples=1800;minimumSamples=1000;passed=$true;diagnostic=$null;raw=@(1..1800|ForEach-Object{$value})}
+        })
         $fixturePath = Join-Path $metricFixtureRoot "$name-over.json"
-        Write-FoodChainJson ([ordered]@{metrics=$fixtureMetrics}) $fixturePath 20
-        $fixtureRun = Invoke-FinalAudit @("-Mode","quality","-Commit",$Commit,"-SourceRoot",$root,"-Metrics",$fixturePath) "threshold-$name"
-        Assert-FinalAuditFailure $fixtureRun "FINAL_QUALITY_BUDGET_EXCEEDED:$name"
+        Write-FoodChainJson ([ordered]@{fixturePurpose="validator-only; never candidate QA";status="PASS";injection="";configuration=[ordered]@{players=12;warmupSeconds=60;minutes=30;latencyMs=@(50,150)};workload=[ordered]@{postWarmupSeconds=1800};metrics=$fixtureMetrics;failures=@()}) $fixturePath 100
+        $fixtureRun = Invoke-FinalAudit @("-Mode","quality","-Commit",$Commit,"-SourceRoot",$root,"-Metrics",$fixturePath,"-ValidatorFixture") "threshold-$name"
+        Assert-FinalAuditFailure $fixtureRun "FINAL_QUALITY_BUDGET_EXCEEDED:validator-only:$name"
         $budgetFixtures.Add([ordered]@{metric=$name;limit=$limits[$name];fixture=$fixturePath;validatorExit=$fixtureRun.exitCode;observable=("$($fixtureRun.stdout)`n$($fixtureRun.stderr)").Trim()})
     }
     $failure = Join-Path $output "F2-code-quality-failure.txt"
     [IO.File]::WriteAllText($failure, "rcSha=$Commit`n" + ([ordered]@{status="EXPECTED_FAILURE";fixtures=@($budgetFixtures)} | ConvertTo-Json -Depth 20), [Text.UTF8Encoding]::new($false))
     $detail = Join-Path $output "F2-code-quality.json"
-    $result = [ordered]@{schemaVersion=1;status="PASS";decision="PENDING_INDEPENDENT_REVIEW";rcSha=$Commit;lane=$lane;candidateRebuilt=$false;buildSha256=$beforeBuild;manifestSha256=$beforeManifest;checkReport=$checkReport;projectChecks=@($testRuns);projectTestEvidence=$projectTestEvidence;coverage=@("quality","security","receipts","persistence","balance","release","catalog");thresholdValidator=$qualityAudit;thresholdFailureFixtures=@($budgetFixtures);negativeFixture=$failure;capturedAt=[DateTimeOffset]::Now.ToString("o")}
+    $result = [ordered]@{schemaVersion=2;status="PASS";decision="PENDING_INDEPENDENT_REVIEW";rcSha=$Commit;lane=$lane;candidateRebuilt=$false;buildSha256=$beforeBuild;manifestSha256=$beforeManifest;checkReport=$checkReport;projectChecks=@($testRuns);projectTestEvidence=$projectTestEvidence;coverage=@("quality","security","receipts","persistence","balance","release","catalog");realPerformanceEvidence=$studioEvidence;thresholdValidator=$qualityAudit;thresholdFailureFixtures=@($budgetFixtures);negativeFixture=$failure;capturedAt=[DateTimeOffset]::Now.ToString("o")}
     Write-FoodChainJson $result $detail 30
     Compress-Archive -LiteralPath @($detail,$checkReport,$failure) -DestinationPath (Join-Path $output "F2-code-quality.zip") -CompressionLevel Optimal
 } elseif ($Suite -ceq "final-studio") {

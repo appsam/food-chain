@@ -6,6 +6,7 @@ param(
     [string]$Manifest,
     [string]$SourceRoot,
     [string]$Metrics,
+    [switch]$ValidatorFixture,
     [string]$StudioReport,
     [string]$ReportPath
 )
@@ -38,7 +39,7 @@ if ($Mode -ceq "compliance") {
     $placeSha256 = [string](Get-ReleaseProperty $domain "buildSha256")
     $mapping = [System.Collections.Generic.List[object]]::new()
     foreach ($task in 1..23) {
-        $section = [regex]::Match($planText, "(?ms)^- \[ \] $task\. .*?(?=^- \[ \] |^## Final verification wave)").Value
+        $section = [regex]::Match($planText, "(?ms)^- \[[ xX]\] $task\. .*?(?=^- \[[ xX]\] |^## Final verification wave)").Value
         $requirements = @([regex]::Matches($section, '(?m)^  (What to do|Must NOT do|Acceptance criteria \(agent-executable\)): (.+)$') | ForEach-Object { [ordered]@{kind=$_.Groups[1].Value;text=$_.Groups[2].Value} })
         if ($requirements.Count -ne 3) { throw "FINAL_COMPLIANCE_PLAN_CONTRACT_MISSING:$task" }
         $entry = @($entries | Where-Object { [int](Get-ReleaseProperty $_ "task") -eq $task })
@@ -72,22 +73,92 @@ if ($Mode -ceq "compliance") {
     $metricSource = Get-Content -LiteralPath (Join-Path $SourceRoot "tests/security/AdversarialSuite.luau") -Raw
     $configured = [ordered]@{}
     foreach ($match in [regex]::Matches($metricSource, '(?s)\{\s*name\s*=\s*"([^"]+)"\s*,\s*statistic\s*=\s*"([^"]+)"\s*,\s*unit\s*=\s*"([^"]+)"\s*,\s*threshold\s*=\s*([0-9.]+)\s*,?\s*\}')) {
-        $configured[$match.Groups[1].Value] = [double]$match.Groups[4].Value
+        $configured[$match.Groups[1].Value] = [ordered]@{statistic=$match.Groups[2].Value;unit=$match.Groups[3].Value;threshold=[double]$match.Groups[4].Value}
     }
     if ($configured.Count -ne 12) { throw "FINAL_QUALITY_METRIC_CONFIG_INVALID:$($configured.Count)" }
-    $report = Get-ReleaseJson $Metrics
-    $observed = @(Get-ReleaseProperty $report "metrics")
-    if ($observed.Count -ne $configured.Count) { throw "FINAL_QUALITY_METRIC_COUNT_INVALID:$($observed.Count)" }
-    foreach ($name in $configured.Keys) {
-        $entry = @($observed | Where-Object { (Get-ReleaseProperty $_ "name") -ceq $name })
-        if ($entry.Count -ne 1) { throw "FINAL_QUALITY_METRIC_MISSING:$name" }
-        $limit = [double]$configured[$name]
-        if ([double](Get-ReleaseProperty $entry[0] "threshold") -ne $limit) { throw "FINAL_QUALITY_THRESHOLD_STALE:$name" }
-        $value = [double](Get-ReleaseProperty $entry[0] "value")
-        if ([double]::IsNaN($value) -or [double]::IsInfinity($value)) { throw "FINAL_QUALITY_METRIC_NON_FINITE:$name" }
-        if ($value -gt $limit) { throw "FINAL_QUALITY_BUDGET_EXCEEDED:${name}:value=${value}:threshold=$limit" }
+
+    $metricCases = [System.Collections.Generic.List[object]]::new()
+    if ($ValidatorFixture) {
+        $fixture = Get-ReleaseJson $Metrics
+        if ((Get-ReleaseProperty $fixture "fixturePurpose") -cne "validator-only; never candidate QA") { throw "FINAL_QUALITY_VALIDATOR_FIXTURE_LABEL_REQUIRED" }
+        $metricCases.Add([ordered]@{coordinate="validator-only";report=$fixture})
+    } else {
+        if (-not $Manifest) { throw "FINAL_QUALITY_MANIFEST_REQUIRED" }
+        $manifestValue = Get-ReleaseJson $Manifest
+        $domain = Get-ReleaseProperty $manifestValue "hashDomain"
+        $identity = Get-ReleaseProperty $domain "identity"
+        $treeSha = (& git -C $SourceRoot rev-parse 'HEAD^{tree}').Trim()
+        $headSha = (& git -C $SourceRoot rev-parse HEAD).Trim()
+        $placeSha256 = [string](Get-ReleaseProperty $domain "buildSha256")
+        if ($headSha -cne $Commit -or (Get-ReleaseProperty $identity "rcSha") -cne $Commit -or (Get-ReleaseProperty $identity "treeSha") -cne $treeSha) { throw "FINAL_QUALITY_SOURCE_IDENTITY_STALE" }
+        $studioRecord = Get-ReleaseProperty (Get-ReleaseProperty $domain "evidence") "studio"
+        $studioPath = [IO.Path]::GetFullPath([string](Get-ReleaseProperty $studioRecord "path"))
+        if ($studioPath -cne [IO.Path]::GetFullPath($Metrics) -or (Get-FoodChainSha256 $studioPath) -cne (Get-ReleaseProperty $studioRecord "sha256")) { throw "FINAL_QUALITY_STUDIO_HASH_MISMATCH" }
+        $studio = Get-ReleaseJson $studioPath
+        try { $producerPaths = @(Get-ValidatedStudioProducedEvidencePaths -Report $studio -StudioPath $studioPath -Commit $Commit -TreeSha $treeSha -PlaceSha256 $placeSha256) } catch { throw "FINAL_QUALITY_STUDIO_PROVENANCE_INVALID:$($_.Exception.Message)" }
+        $children = @(Get-ReleaseProperty (Get-ReleaseProperty $domain "evidence") "children")
+        foreach ($path in $producerPaths) {
+            $absolute = [IO.Path]::GetFullPath($path)
+            $record = @($children | Where-Object { [IO.Path]::GetFullPath([string](Get-ReleaseProperty $_ "path")) -ceq $absolute })
+            if ($record.Count -ne 1 -or (Get-FoodChainSha256 $absolute) -cne (Get-ReleaseProperty $record[0] "sha256")) { throw "FINAL_QUALITY_STUDIO_CHILD_HASH_MISMATCH:$absolute" }
+        }
+        foreach ($witness in @(Get-ReleaseProperty $studio "runtimeWitnesses")) {
+            $coordinate = "$(Get-ReleaseProperty $witness 'device')/$(Get-ReleaseProperty $witness 'latencyMs')"
+            $rows = @(Get-ReleaseProperty (Get-ReleaseProperty $witness "result") "results")
+            $match = @($rows | Where-Object { (Get-ReleaseProperty $_ "suite") -ceq "adversarial" -and (Get-ReleaseProperty $_ "test") -ceq "production-coupled-twelve-principal-load" -and (Get-ReleaseProperty $_ "class") -ceq "happy" -and (Get-ReleaseProperty $_ "status") -ceq "PASS" })
+            if ($match.Count -ne 1) { throw "FINAL_QUALITY_RUNTIME_CASE_MISSING:$coordinate" }
+            $metricCases.Add([ordered]@{coordinate=$coordinate;report=(Get-ReleaseProperty $match[0] "observable")})
+        }
+        if ($metricCases.Count -ne 8) { throw "FINAL_QUALITY_RUNTIME_CASE_COUNT_INVALID:$($metricCases.Count)" }
     }
-    $result = [ordered]@{schemaVersion=1;status="PASS";rcSha=$Commit;mode=$Mode;metricCount=$configured.Count;metrics=$observed}
+
+    $validatedMetrics = [System.Collections.Generic.List[object]]::new()
+    foreach ($case in $metricCases) {
+        $report = $case.report
+        $configuration = Get-ReleaseProperty $report "configuration"
+        $workload = Get-ReleaseProperty $report "workload"
+        if ((Get-ReleaseProperty $report "status") -cne "PASS" -or -not [string]::IsNullOrEmpty([string](Get-ReleaseProperty $report "injection")) -or
+            [int](Get-ReleaseProperty $configuration "players") -ne 12 -or [int](Get-ReleaseProperty $configuration "warmupSeconds") -ne 60 -or [int](Get-ReleaseProperty $configuration "minutes") -ne 30 -or
+            @((Get-ReleaseProperty $configuration "latencyMs")) -join ',' -cne "50,150" -or [int](Get-ReleaseProperty $workload "postWarmupSeconds") -ne 1800 -or
+            @((Get-ReleaseProperty $report "failures")).Count -ne 0) { throw "FINAL_QUALITY_RUNTIME_SHAPE_INVALID:$($case.coordinate)" }
+        $observed = @(Get-ReleaseProperty $report "metrics")
+        if ($observed.Count -ne $configured.Count) { throw "FINAL_QUALITY_METRIC_COUNT_INVALID:$($case.coordinate):$($observed.Count)" }
+        foreach ($name in $configured.Keys) {
+            $entry = @($observed | Where-Object { (Get-ReleaseProperty $_ "name") -ceq $name })
+            if ($entry.Count -ne 1) { throw "FINAL_QUALITY_METRIC_MISSING:$($case.coordinate):$name" }
+            $definition = $configured[$name]
+            $metric = $entry[0]
+            $limit = [double]$definition.threshold
+            if ((Get-ReleaseProperty $metric "statistic") -cne $definition.statistic -or (Get-ReleaseProperty $metric "unit") -cne $definition.unit -or [double](Get-ReleaseProperty $metric "threshold") -ne $limit) { throw "FINAL_QUALITY_METRIC_CONTRACT_STALE:$($case.coordinate):$name" }
+            $samples = @(Get-ReleaseProperty $metric "raw")
+            $minimum = [int](Get-ReleaseProperty $metric "minimumSamples")
+            if ($minimum -lt 1000 -or $samples.Count -lt $minimum -or $samples.Count -ne [int](Get-ReleaseProperty $workload "postWarmupSeconds") -or [int](Get-ReleaseProperty $metric "samples") -ne $samples.Count) { throw "FINAL_QUALITY_SAMPLE_COUNT_INVALID:$($case.coordinate):${name}:actual=$($samples.Count):minimum=$minimum" }
+            $numeric = [System.Collections.Generic.List[double]]::new()
+            foreach ($sample in $samples) {
+                if ($sample -is [string] -or $sample -is [bool] -or $null -eq $sample) { throw "FINAL_QUALITY_METRIC_NON_FINITE:$($case.coordinate):$name" }
+                $number = [double]$sample
+                if ([double]::IsNaN($number) -or [double]::IsInfinity($number)) { throw "FINAL_QUALITY_METRIC_NON_FINITE:$($case.coordinate):$name" }
+                $numeric.Add($number)
+            }
+            $sorted = @($numeric | Sort-Object)
+            $computed = if ($definition.statistic -ceq "max") {
+                [double]($numeric | Measure-Object -Maximum).Maximum
+            } else {
+                $fraction = if ($definition.statistic -ceq "p99") { 0.99 } else { 0.95 }
+                [double]$sorted[[Math]::Max(0, [Math]::Ceiling($sorted.Count * $fraction) - 1)]
+            }
+            $reported = Get-ReleaseProperty $metric "value"
+            if ($reported -is [string] -or $reported -is [bool] -or $null -eq $reported) { throw "FINAL_QUALITY_METRIC_NON_FINITE:$($case.coordinate):$name" }
+            $reportedNumber = [double]$reported
+            if ([double]::IsNaN($reportedNumber) -or [double]::IsInfinity($reportedNumber)) { throw "FINAL_QUALITY_METRIC_NON_FINITE:$($case.coordinate):$name" }
+            if ([Math]::Abs($computed - $reportedNumber) -gt 0.000001) { throw "FINAL_QUALITY_RAW_PARSED_MISMATCH:$($case.coordinate):${name}:reported=$reportedNumber`:recomputed=$computed" }
+            if ($computed -gt $limit) { throw "FINAL_QUALITY_BUDGET_EXCEEDED:$($case.coordinate):${name}:value=${computed}:threshold=$limit" }
+            if (-not [bool](Get-ReleaseProperty $metric "passed") -or $null -ne (Get-ReleaseProperty $metric "diagnostic")) { throw "FINAL_QUALITY_METRIC_VERDICT_INVALID:$($case.coordinate):$name" }
+            $validatedMetrics.Add([ordered]@{coordinate=$case.coordinate;name=$name;statistic=$definition.statistic;unit=$definition.unit;threshold=$limit;recomputed=$computed;samples=$samples.Count})
+        }
+    }
+    if ($ValidatorFixture) { throw "FINAL_QUALITY_VALIDATOR_FIXTURE_NON_GATING" }
+    $result = [ordered]@{schemaVersion=2;status="PASS";rcSha=$Commit;mode=$Mode;runtimeCaseCount=$metricCases.Count;metricCount=$configured.Count;validatedMetricCount=$validatedMetrics.Count;metrics=@($validatedMetrics)}
 } elseif ($Mode -ceq "scope") {
     if (-not $Plan -or -not $Manifest -or -not $SourceRoot) { throw "FINAL_SCOPE_INPUT_REQUIRED" }
     $manifestValue = Get-ReleaseJson $Manifest

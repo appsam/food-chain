@@ -1,6 +1,6 @@
 [CmdletBinding()]
 param(
-    [ValidateSet("topology", "gadget-transactions", "rewards", "persistence", "receipts", "balance", "adversarial", "release-replay", "studio-catalog", "final-compliance", "final-quality", "final-studio", "final-scope")][string]$Suite = "topology",
+    [ValidateSet("topology", "gadget-transactions", "rewards", "persistence", "receipts", "balance", "adversarial", "release-bootstrap", "release-replay", "studio-catalog", "final-compliance", "final-quality", "final-studio", "final-scope")][string]$Suite = "topology",
     [string]$Inject = "",
     [string]$StudioId = "",
     [ValidateSet("local-atomic")][string]$Adapter = "local-atomic",
@@ -19,7 +19,10 @@ param(
     [ValidateSet("", "full")][string]$Catalog = "",
     [string]$Todos = "",
     [ValidateSet("", "premanifest")][string]$Phase = "",
-    [switch]$PositiveAndNegative
+    [switch]$PositiveAndNegative,
+    [string]$BuildReportPath = "",
+    [string]$RuntimeReportPath = "",
+    [switch]$ValidateOnly
 )
 
 Set-StrictMode -Version Latest
@@ -36,7 +39,27 @@ $outputRoot = Assert-FoodChainDescendant -Root $root -Path $OutputDir -FailureNa
 New-Item -ItemType Directory -Path $outputRoot -Force | Out-Null
 
 if ($Suite -ceq "release-replay") {
-    & (Join-Path $PSScriptRoot "Invoke-ReleaseReplay.ps1") -Commit $Commit -Todos $Todos -Phase $Phase -PositiveAndNegative:$PositiveAndNegative -OutputDir $outputRoot
+    & (Join-Path $PSScriptRoot "Invoke-ReleaseReplay.ps1") -Commit $Commit -Todos $Todos -Phase $Phase -PositiveAndNegative:$PositiveAndNegative -OutputDir $outputRoot -RuntimeReportPath $RuntimeReportPath
+    exit $LASTEXITCODE
+}
+
+if ($Suite -ceq "release-bootstrap") {
+    . (Join-Path $PSScriptRoot "Release.Common.ps1")
+    . (Join-Path $PSScriptRoot "ReleaseBootstrap.Common.ps1")
+    if ([string]::IsNullOrWhiteSpace($BuildReportPath)) { throw "RELEASE_BOOTSTRAP_BUILD_REPORT_REQUIRED" }
+    $build = Join-Path $root "build/food-chain.rbxlx"
+    $validated = Assert-ReleaseBootstrapBuild -Root $root -Commit $Commit -BuildPath $build -BuildReportPath $BuildReportPath
+    $expectedRuntime = Join-Path $outputRoot "studio-bootstrap-runtime.json"
+    if ($RuntimeReportPath) {
+        $requestedRuntime = Assert-FoodChainDescendant -Root $root -Path $RuntimeReportPath -FailureName "RELEASE_BOOTSTRAP_RUNTIME_OUTSIDE_ROOT"
+        if ($requestedRuntime -cne $expectedRuntime) { throw "RELEASE_BOOTSTRAP_RUNTIME_PATH_INVALID:expected=$expectedRuntime actual=$requestedRuntime" }
+    }
+    if ($ValidateOnly) {
+        & (Join-Path $PSScriptRoot "open-studio.ps1") -Place $build -Commit $Commit -Lane task-23-bootstrap -ValidateOnly | Out-Null
+        $validated | ConvertTo-Json -Depth 20
+        exit 0
+    }
+    & (Join-Path $PSScriptRoot "run-studio-multiplayer.ps1") -Place $build -Commit $Commit -Lane task-23-bootstrap -Players @(6,8) -Devices @("desktop","gamepad","phone","tablet") -Latency @(50,150) -OutputDir $outputRoot
     exit $LASTEXITCODE
 }
 

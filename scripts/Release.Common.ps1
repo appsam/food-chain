@@ -342,8 +342,11 @@ function Assert-StudioCatalogEvidence {
         [Parameter(Mandatory)]$Report,
         [Parameter(Mandatory)][string]$Commit,
         [Parameter(Mandatory)][string]$TreeSha,
-        [Parameter(Mandatory)][string]$PlaceSha256
+        [Parameter(Mandatory)][string]$PlaceSha256,
+        [switch]$AllowPremanifestBootstrap
     )
+    if (@($Report.PSObject.Properties.Name) -notcontains "rawCatalog") { throw "RELEASE_STUDIO_CATALOG_RAW_MISSING" }
+    if ((Get-ReleaseProperty $Report "evidenceRole") -ceq "premanifest-bootstrap" -and -not $AllowPremanifestBootstrap) { throw "RELEASE_STUDIO_BOOTSTRAP_NOT_FINAL_CATALOG" }
     if ((Get-ReleaseProperty $Report "status") -cne "PASS" -or (Get-ReleaseProperty $Report "rcSha") -cne $Commit -or (Get-ReleaseProperty $Report "treeSha") -cne $TreeSha -or (Get-ReleaseProperty $Report "placeSha256") -cne $PlaceSha256) { throw "RELEASE_STUDIO_CATALOG_IDENTITY_INVALID" }
     $cases = @(Get-ReleaseProperty $Report "cases")
     $counts = @($cases | ForEach-Object { [int](Get-ReleaseProperty $_ "expectedPlayers") } | Sort-Object)
@@ -352,7 +355,6 @@ function Assert-StudioCatalogEvidence {
         if ([double](Get-ReleaseProperty $case "processSeconds") -gt 615) { throw "RELEASE_STUDIO_PROCESS_BUDGET_EXCEEDED" }
         if ([int](Get-ReleaseProperty (Get-ReleaseProperty $case "result") "projectErrors") -ne 0) { throw "RELEASE_STUDIO_PROJECT_ERROR" }
     }
-    if (@($Report.PSObject.Properties.Name) -notcontains "rawCatalog") { throw "RELEASE_STUDIO_CATALOG_RAW_MISSING" }
     $raw = Get-ReleaseProperty $Report "rawCatalog"
     if ($null -eq $raw -or (Get-ReleaseProperty $raw "status") -cne "FOOD_CHAIN_TESTS_OK") { throw "RELEASE_STUDIO_CATALOG_RAW_MISSING" }
     if ([int](Get-ReleaseProperty $raw "failed") -ne 0 -or [int](Get-ReleaseProperty $raw "testCount") -le 0) { throw "RELEASE_STUDIO_CATALOG_RAW_FAILED" }
@@ -400,11 +402,13 @@ function Get-ValidatedStudioProducedEvidencePaths {
         [Parameter(Mandatory)][string]$StudioPath,
         [Parameter(Mandatory)][string]$Commit,
         [Parameter(Mandatory)][string]$TreeSha,
-        [Parameter(Mandatory)][string]$PlaceSha256
+        [Parameter(Mandatory)][string]$PlaceSha256,
+        [switch]$AllowPremanifestBootstrap
     )
     $properties = @($Report.PSObject.Properties.Name)
     if ($properties -notcontains "producer" -or $properties -notcontains "studioProduced" -or (Get-ReleaseProperty $Report "producer") -cne "scripts/run-studio-multiplayer.ps1" -or -not [bool](Get-ReleaseProperty $Report "studioProduced")) { throw "RELEASE_STUDIO_PROVENANCE_INVALID" }
-    Assert-StudioCatalogEvidence -Report $Report -Commit $Commit -TreeSha $TreeSha -PlaceSha256 $PlaceSha256
+    if ((Get-ReleaseProperty $Report "evidenceRole") -ceq "premanifest-bootstrap" -and -not $AllowPremanifestBootstrap) { throw "RELEASE_STUDIO_BOOTSTRAP_NOT_FINAL_CATALOG" }
+    Assert-StudioCatalogEvidence -Report $Report -Commit $Commit -TreeSha $TreeSha -PlaceSha256 $PlaceSha256 -AllowPremanifestBootstrap:$AllowPremanifestBootstrap
     foreach ($witness in @(Get-ReleaseProperty $Report "runtimeWitnesses")) {
         $device = Get-ReleaseProperty $witness "deviceProfile"
         $network = Get-ReleaseProperty $witness "networkProfile"

@@ -27,7 +27,7 @@ function New-RuntimeWitnesses {
 }
 function New-Report([object[]]$Results, [object[]]$Entries, [object[]]$Witnesses = (New-RuntimeWitnesses)) {
     return [ordered]@{
-        status="PASS";rcSha=$commit;treeSha=$tree;placeSha256=("a" * 64)
+        status="PASS";evidenceRole="candidate-catalog";rcSha=$commit;treeSha=$tree;placeSha256=("a" * 64)
         cases=@([ordered]@{expectedPlayers=6;processSeconds=1;result=[ordered]@{projectErrors=0}},[ordered]@{expectedPlayers=8;processSeconds=1;result=[ordered]@{projectErrors=0}})
         rawCatalog=[ordered]@{status="FOOD_CHAIN_TESTS_OK";failed=0;testCount=$Results.Count;results=$Results}
         catalogEntries=$Entries

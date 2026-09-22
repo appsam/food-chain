@@ -26,7 +26,7 @@ try {
     & git clone --quiet --no-hardlinks $sourceRoot $fixture
     if ($LASTEXITCODE -ne 0) { throw "FINAL_TEST_CLONE_FAILED" }
     New-Item -ItemType Directory -Path (Join-Path $fixture "tests/fixtures") -Force | Out-Null
-    foreach ($path in @("scripts/qa.ps1","scripts/check.ps1","scripts/FinalAudit.ps1","scripts/FinalVerification.ps1","scripts/prepare-final-lanes.ps1","scripts/run-final-lanes.ps1","scripts/open-studio.ps1","scripts/run-studio-multiplayer.ps1","scripts/Release.Common.ps1","scripts/ReleaseReplay.Tasks.ps1","tests/TestRunner.server.luau","tests/fixtures/Todo21StudioMcpFixture.ps1","tests/fixtures/todo21-studio-mcp-fixture")) {
+    foreach ($path in @("scripts/qa.ps1","scripts/check.ps1","scripts/FinalAudit.ps1","scripts/FinalVerification.ps1","scripts/prepare-final-lanes.ps1","scripts/run-final-lanes.ps1","scripts/open-studio.ps1","scripts/run-studio-multiplayer.ps1","scripts/Release.Common.ps1","scripts/ReleaseReplay.Tasks.ps1","tests/TestRunner.server.luau","tests/Test-Todo23CatalogGuard.ps1","tests/Test-Todo23Replay.ps1","tests/fixtures/Todo21StudioMcpFixture.ps1","tests/fixtures/todo21-studio-mcp-fixture")) {
         Copy-Item -LiteralPath (Join-Path $sourceRoot $path) -Destination (Join-Path $fixture $path)
     }
     $resolvedToolRoot = [IO.Path]::GetFullPath($ToolRoot)
@@ -39,7 +39,7 @@ try {
     $standardLibrary = Join-Path (Split-Path -Parent ([IO.Path]::GetFullPath($ToolRoot))) "roblox.yml"
     if (-not (Test-Path -LiteralPath $standardLibrary -PathType Leaf)) { throw "FINAL_TEST_STANDARD_LIBRARY_MISSING:$standardLibrary" }
     Copy-Item -LiteralPath $standardLibrary -Destination (Join-Path $fixture "roblox.yml")
-    & git -C $fixture add scripts tests/TestRunner.server.luau tests/fixtures
+    & git -C $fixture add scripts tests/TestRunner.server.luau tests/Test-Todo23CatalogGuard.ps1 tests/Test-Todo23Replay.ps1 tests/fixtures
     & git -C $fixture diff --cached --quiet
     if ($LASTEXITCODE -ne 0) {
         $commitOutput = & git -C $fixture -c user.name=fixture -c user.email=fixture@example.invalid -c commit.gpgsign=false commit -m "test: fixture final lanes" --quiet 2>&1
@@ -59,6 +59,17 @@ try {
     $buildRun = Invoke-Script $fixture @("-NoProfile","-NonInteractive","-File",(Join-Path $fixture "scripts/build.ps1"),"-Lane","task-23","-OutputPath",$build,"-SourcemapPath",(Join-Path $sourceEvidence "task-02-sourcemap.json"),"-ReportPath",$buildReport)
     if ($buildRun.exitCode -ne 0 -or $buildRun.timedOut) { throw "FINAL_TEST_SEMANTIC_BUILD_FAILED:$($buildRun.stdout)$($buildRun.stderr)" }
     $placeHash = Get-FoodChainSha256 $build
+    $performanceDefinitions = @(
+        @("server_frame_p95","p95","ms",16.7), @("server_frame_p99","p99","ms",33.3), @("fixed_step_backlog","max","ticks",2),
+        @("lua_memory_growth","max","MiB",16), @("total_memory_growth","max","MiB",64), @("instance_cleanup","max","percent_over_warm_baseline_at_10s",2),
+        @("remote_inbound_p95","p95","KiB/s/player",8), @("remote_outbound_p95","p95","KiB/s/player",24), @("combined_burst","max","KiB/s/player",64),
+        @("ack_50_p95","p95","ms",180), @("ack_150_p95","p95","ms",380), @("convergence_150_p99","p99","ms",700)
+    )
+    $performanceMetrics = @($performanceDefinitions | ForEach-Object {
+        $value = [double]$_[3]
+        [ordered]@{name=$_[0];statistic=$_[1];unit=$_[2];threshold=$value;value=$value;samples=1800;minimumSamples=1000;passed=$true;diagnostic=$null;raw=@(1..1800 | ForEach-Object { $value })}
+    })
+    $performanceObservable = [ordered]@{schemaVersion=3;status="PASS";injection="";configuration=[ordered]@{players=12;launchedClients=1;warmupSeconds=60;minutes=30;latencyMs=@(50,150)};workload=[ordered]@{simulatedSeconds=1860;postWarmupSeconds=1800};metrics=$performanceMetrics;failures=@()}
     $studioSuites = @(Get-ReleaseReplayTaskMap | Where-Object surface -ceq "studio-raw" | ForEach-Object { @($_.suites) } | Select-Object -Unique)
     $runtimeRows = @($studioSuites | ForEach-Object {
         $suite = $_
@@ -74,8 +85,10 @@ try {
         [ordered]@{suite="round";test="late-join";class="failure";status="PASS"},
         [ordered]@{suite="ui";test="localization";class="happy";status="PASS"},
         [ordered]@{suite="ui";test="accessibility";class="failure";status="PASS"},
-        [ordered]@{suite="adversarial";test="performance";class="failure";status="PASS"}
+        [ordered]@{suite="adversarial";test="performance";class="failure";status="PASS"},
+        [ordered]@{suite="adversarial";test="production-coupled-twelve-principal-load";class="happy";status="PASS";observable=$performanceObservable}
     )
+    $bootstrapReport = Join-Path $sourceEvidence "studio-bootstrap-input.json"
     $runtimeReport = Join-Path $sourceEvidence "studio-catalog-input.json"
     $rawCatalog = [ordered]@{status="FOOD_CHAIN_TESTS_OK";failed=0;passed=$runtimeRows.Count;testCount=$runtimeRows.Count;results=$runtimeRows}
     $runtimeWitnesses = [System.Collections.Generic.List[object]]::new()
@@ -106,14 +119,17 @@ try {
         [ordered]@{name=$name;status="PASS";rawResultIndexes=@($indexes)}
     })
     $runtimeReportValue = [ordered]@{
-        schemaVersion=1;status="PASS";producer="scripts/run-studio-multiplayer.ps1";studioProduced=$true;rcSha=$commit;treeSha=$tree;placeSha256=$placeHash;terminal=$true;interrupted=$false;cleanupClosed=$true
+        schemaVersion=1;status="PASS";producer="scripts/run-studio-multiplayer.ps1";studioProduced=$true;evidenceRole="candidate-catalog";rcSha=$commit;treeSha=$tree;placeSha256=$placeHash;terminal=$true;interrupted=$false;cleanupClosed=$true
         attempts=@([ordered]@{status="PASS"});cases=$studioCases;rawCatalog=$rawCatalog;runtimeWitnesses=@($runtimeWitnesses);evidenceChildren=@($studioChildren);catalogEntries=$catalogEntries
     }
     Write-FoodChainJson $runtimeReportValue $runtimeReport 100
+    $bootstrapReportValue = $runtimeReportValue | ConvertTo-Json -Depth 100 | ConvertFrom-Json -Depth 100
+    $bootstrapReportValue.evidenceRole = "premanifest-bootstrap"
+    Write-FoodChainJson $bootstrapReportValue $bootstrapReport 100
     . (Join-Path $fixture "scripts/Project.Common.ps1")
     . (Join-Path $fixture "scripts/Release.Common.ps1")
     . (Join-Path $fixture "scripts/ReleaseReplay.Tasks.ps1")
-    $positive = @(Invoke-ReleaseReplayTasks -Root $fixture -Commit $commit -TreeSha $tree -PlaceSha256 $placeHash -OutputDirectory $sourceEvidence -BuildReportPath $buildReport -RuntimeReportPath $runtimeReport)
+    $positive = @(Invoke-ReleaseReplayTasks -Root $fixture -Commit $commit -TreeSha $tree -PlaceSha256 $placeHash -OutputDirectory $sourceEvidence -BuildReportPath $buildReport -RuntimeReportPath $bootstrapReport)
     . (Join-Path $PSScriptRoot "..\scripts\Project.Common.ps1")
     . (Join-Path $PSScriptRoot "..\scripts\Release.Common.ps1")
     . (Join-Path $PSScriptRoot "..\scripts\ReleaseReplay.Tasks.ps1")
@@ -123,8 +139,8 @@ try {
     Write-FoodChainJson $pre $premanifest 100
     $manifest = Join-Path $candidate "release-manifest.json"
     $release = Get-Content (Join-Path $fixture "config/release.json") -Raw | ConvertFrom-Json -Depth 20
-    $children = @(($positive.artifact + @($studioChildren.path)) | Select-Object -Unique | ForEach-Object { [ordered]@{path=$_;sha256=Get-FoodChainSha256 $_} })
-    $manifestValue = [ordered]@{schemaVersion=1;status="UNPUBLISHED_RELEASE_CANDIDATE";rcSha=$commit;treeSha=$tree;lane="task-23";hashDomain=[ordered]@{exclusions=@("release-manifest.json","verifier-attestation","F1","F2","F3","F4");buildSha256=Get-FoodChainSha256 $build;evidence=[ordered]@{premanifest=[ordered]@{path=$premanifest;sha256=Get-FoodChainSha256 $premanifest};children=$children};release=$release}}
+    $children = @(($positive.artifact + @($runtimeReport) + @($studioChildren.path)) | Select-Object -Unique | ForEach-Object { [ordered]@{path=$_;sha256=Get-FoodChainSha256 $_} })
+    $manifestValue = [ordered]@{schemaVersion=1;status="UNPUBLISHED_RELEASE_CANDIDATE";rcSha=$commit;treeSha=$tree;lane="task-23";hashDomain=[ordered]@{exclusions=@("release-manifest.json","verifier-attestation","F1","F2","F3","F4");identity=[ordered]@{rcSha=$commit;treeSha=$tree;lane="task-23"};buildSha256=Get-FoodChainSha256 $build;evidence=[ordered]@{premanifest=[ordered]@{path=$premanifest;sha256=Get-FoodChainSha256 $premanifest};studio=[ordered]@{path=$runtimeReport;sha256=Get-FoodChainSha256 $runtimeReport};children=$children};release=$release}}
     Write-FoodChainJson $manifestValue $manifest 40
     Set-FixtureReadOnly $build; Set-FixtureReadOnly $manifest; Set-FixtureReadOnly $candidate -Directory
 
@@ -316,6 +332,7 @@ try {
     $missingReport = Get-Content -LiteralPath $studioReport -Raw | ConvertFrom-Json -Depth 100
     $missingReport | Add-Member -NotePropertyName producer -NotePropertyValue "scripts/run-studio-multiplayer.ps1"
     $missingReport | Add-Member -NotePropertyName studioProduced -NotePropertyValue $true
+    $missingReport | Add-Member -NotePropertyName evidenceRole -NotePropertyValue "candidate-catalog"
     $missingReport.runtimeWitnesses = @($missingReport.runtimeWitnesses | Select-Object -First 7)
     $missingPath = Join-Path $fixture ".omo/evidence/source/studio-missing-coordinate.json"
     Write-FoodChainJson $missingReport $missingPath 100

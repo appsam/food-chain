@@ -524,13 +524,14 @@ function New-StudioCatalogEntry {
 
 try {
 $root = Get-FoodChainRoot
-$fullRound = $Lane -in @("task-22", "task-23", "F3")
-if ($Lane -notin @("task-1", "task-22", "task-23", "F3")) { throw "STUDIO_QA_WRONG_LANE: expected=task-1|task-22|task-23|F3 actual=$Lane" }
+$bootstrapCapture = $Lane -ceq "task-23-bootstrap"
+$fullRound = $Lane -in @("task-22", "task-23-bootstrap", "task-23", "F3")
+if ($Lane -notin @("task-1", "task-22", "task-23-bootstrap", "task-23", "F3")) { throw "STUDIO_QA_WRONG_LANE: expected=task-1|task-22|task-23-bootstrap|task-23|F3 actual=$Lane" }
 if ($ReadinessContractOnly -and -not $fullRound) { throw "STUDIO_QA_READINESS_CONTRACT_REQUIRES_TASK22" }
 $evidence = if ($OutputDir) {
     if ($Lane -ceq "F3") { (Assert-FinalLaneContext -Lane F3 -OutputDir $OutputDir).output } else { Assert-FoodChainDescendant -Root $root -Path $OutputDir -FailureName "STUDIO_QA_OUTPUT_OUTSIDE_ROOT" }
 } else { Join-Path $root $(if ($fullRound) { ".omo\evidence\todo22-final\positive\raw" } else { ".omo\start-work\artifacts\todo-1" }) }
-$expectedPlace = [IO.Path]::GetFullPath($(if ($Lane -in @("task-23", "F3")) { $Place } else { Join-Path $root $(if ($fullRound) { "build\food-chain.rbxlx" } else { "build\bootstrap-smoke.rbxlx" }) }))
+$expectedPlace = [IO.Path]::GetFullPath($(if ($Lane -in @("task-23-bootstrap", "task-23", "F3")) { $Place } else { Join-Path $root $(if ($fullRound) { "build\food-chain.rbxlx" } else { "build\bootstrap-smoke.rbxlx" }) }))
 $requestedPlace = [IO.Path]::GetFullPath($Place)
 if ($requestedPlace -cne $expectedPlace) { throw "STUDIO_QA_WRONG_PLACE: expected=$expectedPlace actual=$requestedPlace" }
 & (Join-Path $PSScriptRoot "open-studio.ps1") -Place $requestedPlace -Commit $Commit -Lane $Lane -ValidateOnly | Out-Null
@@ -618,7 +619,7 @@ return HttpService:JSONEncode({
 $selected = $null
 $sentinel = $null
 $loggedOutBoundStudio = $false
-$expectedBindingLane = if ($Lane -ceq "F3") { "task-23" } else { $Lane }
+$expectedBindingLane = if ($Lane -in @("task-23-bootstrap", "F3")) { "task-23" } else { $Lane }
 $probeResults = [System.Collections.Generic.List[object]]::new()
 foreach ($candidate in $candidates) {
     try {
@@ -674,7 +675,7 @@ foreach ($playerCount in $Players) {
     if ($playerCount -notin @(6, 8)) { throw "STUDIO_QA_UNSUPPORTED_PLAYER_COUNT: $playerCount" }
     $caseName = if ($fullRound) { if ($playerCount -eq 6) { "$($Lane.Replace('-',''))-round-6" } else { "$($Lane.Replace('-',''))-stress-8" } } else { "bootstrap-$playerCount" }
     $entry = Invoke-StudioCase -StudioId $selected.id -ExpectedPlayers $playerCount -CaseName $caseName -CommandTimeout $(if ($fullRound) { 600 } else { 75 })
-    if ($Lane -in @("task-23", "F3")) {
+    if ($Lane -in @("task-23-bootstrap", "task-23", "F3")) {
         $casePassed = $entry.result.status -ceq "FOOD_CHAIN_STUDIO_CASE_OK" -and
             [int]$entry.result.projectErrors -eq 0 -and $entry.endTestCount -eq 1 -and
             $entry.cleanupSeconds -le 15 -and $entry.editModeActive -and $entry.childProcessCount -eq 0
@@ -692,7 +693,7 @@ foreach ($playerCount in $Players) {
 $catalogCaptures = [System.Collections.Generic.List[object]]::new()
 $runtimeWitnesses = [System.Collections.Generic.List[object]]::new()
 $catalogEntries = @()
-if ($Lane -in @("task-23", "F3")) {
+if ($Lane -in @("task-23-bootstrap", "task-23", "F3")) {
     if (@(Compare-Object @($Devices | Sort-Object) @("desktop","gamepad","phone","tablet")).Count -ne 0 -or $Devices.Count -ne 4) { throw "STUDIO_QA_DEVICE_MATRIX_INVALID" }
     if (@(Compare-Object @($Latency | Sort-Object) @(50,150)).Count -ne 0 -or $Latency.Count -ne 2) { throw "STUDIO_QA_LATENCY_MATRIX_INVALID" }
     $tree = (& git -C $root rev-parse 'HEAD^{tree}').Trim()
@@ -810,9 +811,10 @@ $qa = [ordered]@{
     adversarialIncluded = [bool]$IncludeAdversarial
     capturedAt = [DateTimeOffset]::Now.ToString("o")
 }
-if ($Lane -in @("task-23", "F3")) {
+if ($Lane -in @("task-23-bootstrap", "task-23", "F3")) {
     $qa["producer"] = "scripts/run-studio-multiplayer.ps1"
     $qa["studioProduced"] = $true
+    $qa["evidenceRole"] = $(if ($bootstrapCapture) { "premanifest-bootstrap" } else { "candidate-catalog" })
     $qa["rcSha"] = $Commit
     $qa["treeSha"] = (& git -C $root rev-parse 'HEAD^{tree}').Trim()
     $qa["players"] = @(6,8)
@@ -826,9 +828,9 @@ if ($Lane -in @("task-23", "F3")) {
     })
     $qa["catalogEntries"] = $catalogEntries
     if ($catalogCapture.status -cne "FOOD_CHAIN_TESTS_OK" -or @($catalogEntries | Where-Object { $_.status -cne "PASS" }).Count -gt 0) { $qa.status = "FAIL" }
-    Assert-StudioCatalogEvidence -Report $qa -Commit $Commit -TreeSha $qa.treeSha -PlaceSha256 $qa.placeSha256
+    Assert-StudioCatalogEvidence -Report $qa -Commit $Commit -TreeSha $qa.treeSha -PlaceSha256 $qa.placeSha256 -AllowPremanifestBootstrap:$bootstrapCapture
 }
-$qaName = if ($Lane -in @("task-23", "F3")) { "studio-catalog.json" } else { "studio-qa.json" }
+$qaName = if ($bootstrapCapture) { "studio-bootstrap-runtime.json" } elseif ($Lane -in @("task-23", "F3")) { "studio-catalog.json" } else { "studio-qa.json" }
 Write-FoodChainJson -Value $qa -Path (Join-Path $evidence $qaName)
 $qa | ConvertTo-Json -Depth 30
 if ($qa.status -cne "PASS") { throw "STUDIO_QA_FAILED: see $(Join-Path $evidence 'studio-qa.json')" }

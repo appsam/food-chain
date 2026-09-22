@@ -30,7 +30,7 @@ function Write-FixtureReport([string]$Path, [string]$Commit, [string]$Tree, [str
         [ordered]@{expectedPlayers=6;result=[ordered]@{status="FOOD_CHAIN_STUDIO_CASE_OK";projectErrors=0};endTestCount=1;editModeActive=$true;childProcessCount=0},
         [ordered]@{expectedPlayers=8;result=[ordered]@{status="FOOD_CHAIN_STUDIO_CASE_OK";projectErrors=0};endTestCount=1;editModeActive=$true;childProcessCount=0}
     )
-    $value = [ordered]@{schemaVersion=1;status="PASS";rcSha=$Commit;treeSha=$Tree;placeSha256=$PlaceHash;terminal=$true;interrupted=$false;cleanupClosed=$true;attempts=@([ordered]@{status="PASS"});cases=$cases;rawCatalog=[ordered]@{status="FOOD_CHAIN_TESTS_OK";failed=0;passed=$rows.Count;testCount=$rows.Count;results=@($rows)}}
+    $value = [ordered]@{schemaVersion=1;status="PASS";evidenceRole="premanifest-bootstrap";rcSha=$Commit;treeSha=$Tree;placeSha256=$PlaceHash;terminal=$true;interrupted=$false;cleanupClosed=$true;attempts=@([ordered]@{status="PASS"});cases=$cases;rawCatalog=[ordered]@{status="FOOD_CHAIN_TESTS_OK";failed=0;passed=$rows.Count;testCount=$rows.Count;results=@($rows)}}
     Write-FoodChainJson $value $Path 100
     return $value
 }
@@ -49,7 +49,7 @@ try {
     Add-Check "distinct-task-specific-selectors-pass" (@($validEntries | Where-Object status -cne "PASS").Count -eq 0 -and @($validEntries | Where-Object { $_.task -ne 22 -and $_.rawResultReferences.Count -eq 0 }).Count -eq 0) "entries=$($validEntries.Count) failures=$(@($validEntries|Where-Object status -cne 'PASS').Count)"
 
     $sourceOnlyPath = Join-Path $fixtureRoot "source-only.json"
-    Write-FoodChainJson ([ordered]@{status="PASS";rcSha=$commit;treeSha=$tree;placeSha256=$placeHash;entries=@([ordered]@{task=3;status="PASS";source="src"})}) $sourceOnlyPath 20
+    Write-FoodChainJson ([ordered]@{status="PASS";evidenceRole="premanifest-bootstrap";rcSha=$commit;treeSha=$tree;placeSha256=$placeHash;entries=@([ordered]@{task=3;status="PASS";source="src"})}) $sourceOnlyPath 20
     $sourceOnly = @(Get-ReleaseReplayRuntimeEntries $sourceOnlyPath $commit $tree $placeHash)
     Add-Check "source-only-evidence-rejected" (@($sourceOnly | Where-Object status -ceq "PASS").Count -eq 0 -and @($sourceOnly | Where-Object observable -cne "RELEASE_REPLAY_RUNTIME_RAW_RESULTS_MISSING").Count -eq 0 -and @($sourceOnly | Where-Object { -not (Test-Path -LiteralPath $_.artifact -PathType Leaf) }).Count -eq 0) "statuses=$($sourceOnly.status -join ',') observables=$($sourceOnly.observable | Select-Object -Unique)"
 

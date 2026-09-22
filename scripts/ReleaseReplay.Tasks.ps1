@@ -1,5 +1,6 @@
 Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
+. (Join-Path $PSScriptRoot "Release.Common.ps1")
 
 function Get-ReleaseReplayTaskMap {
     @(
@@ -96,7 +97,10 @@ function Get-ReleaseReplayRuntimeEntries {
     if (Test-Path -LiteralPath $RuntimeReportPath -PathType Leaf) {
         try {
             $runtime = Get-Content -LiteralPath $RuntimeReportPath -Raw | ConvertFrom-Json -Depth 100
-            if ($runtime.rcSha -cne $Commit -or $runtime.treeSha -cne $TreeSha -or $runtime.placeSha256 -cne $PlaceSha256) {
+            if ((Get-ReleaseProperty $runtime "evidenceRole") -cne "premanifest-bootstrap") {
+                $reason = "RELEASE_REPLAY_RUNTIME_NOT_BOOTSTRAP"
+                $runtime = $null
+            } elseif ($runtime.rcSha -cne $Commit -or $runtime.treeSha -cne $TreeSha -or $runtime.placeSha256 -cne $PlaceSha256) {
                 $reason = "RELEASE_REPLAY_RUNTIME_EVIDENCE_STALE"
                 $runtime = $null
             } elseif (@($runtime.PSObject.Properties.Name) -notcontains "rawCatalog") {
@@ -281,7 +285,7 @@ function Get-ValidatedReleaseReplayTaskEntry {
     }
 
     $runtime = Get-ReleaseJson $artifact
-    $producerPaths = @(Get-ValidatedStudioProducedEvidencePaths -Report $runtime -StudioPath $artifact -Commit $Commit -TreeSha $TreeSha -PlaceSha256 $PlaceSha256)
+    $producerPaths = @(Get-ValidatedStudioProducedEvidencePaths -Report $runtime -StudioPath $artifact -Commit $Commit -TreeSha $TreeSha -PlaceSha256 $PlaceSha256 -AllowPremanifestBootstrap)
     foreach ($path in $producerPaths) {
         $absolute = [IO.Path]::GetFullPath($path)
         $child = @($EvidenceChildren | Where-Object { [IO.Path]::GetFullPath([string](Get-ReleaseProperty $_ "path")) -ceq $absolute })

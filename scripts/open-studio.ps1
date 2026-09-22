@@ -15,11 +15,12 @@ $task1 = $Lane -ceq "task-1"
 $task21 = $Lane -ceq "task-21"
 $task22 = $Lane -ceq "task-22"
 $task23 = $Lane -ceq "task-23"
+$task23Bootstrap = $Lane -ceq "task-23-bootstrap"
 $final3 = $Lane -ceq "F3"
-if (-not $task1 -and -not $task21 -and -not $task22 -and -not $task23 -and -not $final3) {
-    throw "OPEN_STUDIO_WRONG_LANE: expected=task-1|task-21|task-22|task-23|F3 actual=$Lane"
+if (-not $task1 -and -not $task21 -and -not $task22 -and -not $task23 -and -not $task23Bootstrap -and -not $final3) {
+    throw "OPEN_STUDIO_WRONG_LANE: expected=task-1|task-21|task-22|task-23-bootstrap|task-23|F3 actual=$Lane"
 }
-$expectedPlace = [IO.Path]::GetFullPath($(if ($task23 -or $final3) { $Place } else { Join-Path $root $(if ($task1) { "build\bootstrap-smoke.rbxlx" } else { "build\food-chain.rbxlx" }) }))
+$expectedPlace = [IO.Path]::GetFullPath($(if ($task23 -or $task23Bootstrap -or $final3) { $Place } else { Join-Path $root $(if ($task1) { "build\bootstrap-smoke.rbxlx" } else { "build\food-chain.rbxlx" }) }))
 $requestedPlace = [IO.Path]::GetFullPath($(if ([IO.Path]::IsPathRooted($Place)) { $Place } else { Join-Path $root $Place }))
 if (-not (Test-Path -LiteralPath $requestedPlace -PathType Leaf)) {
     throw "OPEN_STUDIO_PLACE_NOT_FOUND: $requestedPlace"
@@ -63,8 +64,8 @@ if ($task1) {
     if ($cleanMatch.Groups[1].Value -cne "true") {
         throw "OPEN_STUDIO_DIRTY_BUILD_BINDING"
     }
-    $expectedBindingLane = if ($final3) { "task-23" } else { $Lane }
-    if (($task22 -or $task23 -or $final3) -and $laneMatch.Groups[1].Value -cne $expectedBindingLane) {
+    $expectedBindingLane = if ($final3 -or $task23Bootstrap) { "task-23" } else { $Lane }
+    if (($task22 -or $task23 -or $task23Bootstrap -or $final3) -and $laneMatch.Groups[1].Value -cne $expectedBindingLane) {
         throw "OPEN_STUDIO_BOUND_LANE_MISMATCH: requested=$Lane bound=$($laneMatch.Groups[1].Value)"
     }
     if ($task23) {
@@ -105,7 +106,7 @@ if (-not $ValidateOnly) {
     Start-Sleep -Milliseconds 750
     if ($process.HasExited) { throw "OPEN_STUDIO_PROCESS_EXITED: pid=$($process.Id) exit=$($process.ExitCode)" }
     $result.processId = $process.Id
-    $artifactDirectory = Join-Path $root $(if ($task1) { ".omo\start-work\artifacts\todo-1" } elseif ($task21) { ".omo\evidence\todo21-repair\studio-load" } elseif ($task23) { ".omo\evidence\todo23-final\task-23\studio" } elseif ($final3) { ".omo\evidence\final-f3-open" } else { ".omo\evidence\todo22-final\positive\raw" })
+    $artifactDirectory = Join-Path $root $(if ($task1) { ".omo\start-work\artifacts\todo-1" } elseif ($task21) { ".omo\evidence\todo21-repair\studio-load" } elseif ($task23Bootstrap) { ".omo\evidence\todo23-bootstrap" } elseif ($task23) { ".omo\evidence\todo23-final\task-23\studio" } elseif ($final3) { ".omo\evidence\final-f3-open" } else { ".omo\evidence\todo22-final\positive\raw" })
     New-Item -ItemType Directory -Path $artifactDirectory -Force | Out-Null
     Write-FoodChainJson -Value $result -Path (Join-Path $artifactDirectory "open-studio-launch.json")
 }

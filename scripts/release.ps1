@@ -19,6 +19,7 @@ $root = Get-FoodChainRoot
 Assert-ReleaseSha -Commit $Commit
 $actualCommit = (& git -C $root rev-parse HEAD).Trim()
 if ($actualCommit -cne $Commit) { throw "RELEASE_STALE_COMMIT:expected=$Commit actual=$actualCommit" }
+if ($Action -in @("GenerateManifest", "Freeze")) { Assert-FoodChainCleanHead -Root $root -Commit $Commit | Out-Null }
 $configPath = Join-Path $root "config/release.json"
 $checklistPath = Join-Path $root "config/user-qa-checklist.json"
 $config = Get-ReleaseJson -Path $configPath
