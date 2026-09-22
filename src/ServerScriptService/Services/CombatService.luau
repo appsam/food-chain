@@ -257,12 +257,19 @@ local function finite(value: number): boolean
 	return value == value and value ~= math.huge and value ~= -math.huge
 end
 
+local function isOwnedInstance(instance: Instance): boolean
+	local ok, ownedBy = pcall(function()
+		return instance:GetAttribute("OwnedBy")
+	end)
+	return ok and ownedBy ~= nil
+end
+
 local function countInstances(): (number, number)
 	local total = 0
 	local owned = 0
 	for _, instance in game:GetDescendants() do
 		total += 1
-		if instance:GetAttribute("OwnedBy") ~= nil then
+		if isOwnedInstance(instance) then
 			owned += 1
 		end
 	end
@@ -617,7 +624,7 @@ local function start()
 		runtime.connections,
 		game.DescendantAdded:Connect(function(instance: Instance)
 			runtime.instanceCount += 1
-			if instance:GetAttribute("OwnedBy") ~= nil then
+			if isOwnedInstance(instance) then
 				runtime.ownedInstanceCount += 1
 			end
 		end)
@@ -626,7 +633,7 @@ local function start()
 		runtime.connections,
 		game.DescendantRemoving:Connect(function(instance: Instance)
 			runtime.instanceCount -= 1
-			if instance:GetAttribute("OwnedBy") ~= nil then
+			if isOwnedInstance(instance) then
 				runtime.ownedInstanceCount -= 1
 			end
 		end)
