@@ -77,7 +77,12 @@ try {
     Expect-Failure "postmanifest-bootstrap-refused" "RELEASE_BOOTSTRAP_MANIFEST_MUST_NOT_EXIST" { Assert-ReleaseBootstrapBuild -Root $fixture -Commit $commit -BuildPath $build -BuildReportPath $buildReport }
     Remove-Item -LiteralPath (Join-Path $fixture "build/release-manifest.json") -Recurse -Force
 
-    $bootstrapCatalog = [pscustomobject]@{producer="scripts/run-studio-multiplayer.ps1";studioProduced=$true;evidenceRole="premanifest-bootstrap"}
+    $missingRawCatalog = [pscustomobject]@{producer="scripts/run-studio-multiplayer.ps1";studioProduced=$true;evidenceRole="premanifest-bootstrap"}
+    Expect-Failure "missing-raw-catalog-refused" "RELEASE_STUDIO_CATALOG_RAW_MISSING" { Assert-StudioCatalogEvidence -Report $missingRawCatalog -Commit $commit -TreeSha $tree -PlaceSha256 $hash }
+    $bootstrapCatalog = [pscustomobject]@{
+        producer="scripts/run-studio-multiplayer.ps1";studioProduced=$true;evidenceRole="premanifest-bootstrap"
+        rawCatalog=[pscustomobject]@{status="FOOD_CHAIN_TESTS_OK";failed=0;testCount=1;results=@()}
+    }
     Expect-Failure "bootstrap-not-final-catalog" "RELEASE_STUDIO_BOOTSTRAP_NOT_FINAL_CATALOG" { Assert-StudioCatalogEvidence -Report $bootstrapCatalog -Commit $commit -TreeSha $tree -PlaceSha256 $hash }
     Expect-Failure "candidate-before-premanifest-refused" "RELEASE_ARGUMENT_REQUIRED:PremanifestPath" { & (Join-Path $root "scripts/release.ps1") -Action CreateStudioCandidate -Commit ((& git -C $root rev-parse HEAD).Trim()) -BuildPath (Join-Path $root "build/food-chain.rbxlx") -CandidatePath (Join-Path $root ".tmp/bootstrap-forbidden-candidate") }
     Add-Pass "runtime-cancellation-cleanup-contract-unchanged" "bootstrap reuses run-studio-multiplayer sharedOracle=60/75/525/15/615 and existing terminal/conditional-leave checks"
