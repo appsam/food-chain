@@ -535,6 +535,21 @@ function Convert-FiniteContractNumber {
     }
 }
 
+function New-StudioCatalogRouteArgument {
+    param(
+        [Parameter(Mandatory)]$Route,
+        [Parameter(Mandatory)][string]$Commit,
+        [Parameter(Mandatory)][string]$TreeSha,
+        [Parameter(Mandatory)][string]$PlaceSha256,
+        [Parameter(Mandatory)][long]$PlaceBytes,
+        [AllowNull()][string]$Profile
+    )
+    $attestation = "$Commit.$TreeSha.$PlaceSha256.$PlaceBytes"
+    $argument = "$($Route.prefix):$($Route.suite):$($Route.mode):7302026:$($Route.test):$Commit`:$TreeSha`:$PlaceSha256`:$PlaceBytes`:$attestation"
+    if ($null -ne $Profile) { $argument += ":$Profile" }
+    return $argument
+}
+
 function New-StudioFullRoundCaseName {
     param(
         [Parameter(Mandatory)][string]$Lane,
@@ -655,13 +670,35 @@ if ($PSCmdlet.ParameterSetName -ceq "ContractProbe") {
             case = New-StudioFullRoundCaseName -Lane $routingProbeCase.lane -Players $routingProbeCase.players
         })
     }
+    $catalogRoutes = @(Get-StudioCatalogRouteDefinitions)
+    $probeCommit = "a" * 40
+    $probeTree = "b" * 40
+    $probePlace = "c" * 64
+    $catalogLaunches = [System.Collections.Generic.List[object]]::new()
+    foreach ($route in $catalogRoutes) {
+        $routeProfiles = @($route.profiles)
+        if ($routeProfiles.Count -eq 0) { $routeProfiles = @([string]::Empty) }
+        foreach ($profileValue in $routeProfiles) {
+            $profileText = [string]$profileValue
+            $profile = if ($profileText.Length -eq 0) { $null } else { $profileText }
+            $catalogLaunches.Add([ordered]@{
+                test = $route.test
+                players = $route.players
+                profile = $profile
+                argument = New-StudioCatalogRouteArgument -Route $route -Commit $probeCommit -TreeSha $probeTree -PlaceSha256 $probePlace -PlaceBytes 123 -Profile $profile
+            })
+        }
+    }
     $failed = @($cases | Where-Object { -not $_.passed })
     $contractResult = [ordered]@{
         schemaVersion = 1
         status = if ($failed.Count -eq 0) { "PASS" } else { "FAIL" }
         studioCompletion = "NOT_CLAIMED"
+        catalogRoutingSchema = 1
         cases = @($cases)
         routingCases = @($routingCases)
+        catalogRoutes = $catalogRoutes
+        catalogLaunches = @($catalogLaunches)
     }
     $contractResult | ConvertTo-Json -Depth 30
     if ($failed.Count -gt 0) { exit 1 }
@@ -731,11 +768,12 @@ function Invoke-StudioCatalogCapture {
     param(
         [Parameter(Mandatory)][string]$StudioId,
         [Parameter(Mandatory)][string]$TestArgument,
+        [ValidateSet(1,2,4,6)][int]$LaunchedPlayers = 1,
         [int]$CommandTimeout = 600
     )
     $watch = [Diagnostics.Stopwatch]::StartNew()
     try {
-        $result = Invoke-StudioAsyncTest -StudioId $StudioId -LaunchedPlayers 1 `
+        $result = Invoke-StudioAsyncTest -StudioId $StudioId -LaunchedPlayers $LaunchedPlayers `
             -TestArgument $TestArgument -CommandTimeout $CommandTimeout
     } catch {
         $watch.Stop()
@@ -747,7 +785,34 @@ function Invoke-StudioCatalogCapture {
     $cleanupState = Convert-EmbeddedJson -Value $cleanupEnvelope.payload.parsed
     $cleanup = Wait-TestCleanup -BaselinePids $script:baselineProcessIds
     if (-not [bool]$cleanupState.editModeActive -or @($cleanup.remaining).Count -ne 0 -or $cleanup.seconds -gt 15) { throw "STUDIO_QA_CATALOG_CLEANUP_FAILED" }
-    return [ordered]@{ testArgument=$TestArgument; processSeconds=[Math]::Round($watch.Elapsed.TotalSeconds,3); cleanupSeconds=$cleanup.seconds; editModeActive=[bool]$cleanupState.editModeActive; childProcessCount=@($cleanup.remaining).Count; result=$result }
+    return [ordered]@{ testArgument=$TestArgument; launchedPlayers=$LaunchedPlayers; processSeconds=[Math]::Round($watch.Elapsed.TotalSeconds,3); cleanupSeconds=$cleanup.seconds; editModeActive=[bool]$cleanupState.editModeActive; childProcessCount=@($cleanup.remaining).Count; terminalStatus=[string]$result.status; terminalResultCount=@($result.results).Count; result=$result }
+}
+
+function Set-StudioCatalogLatency {
+    param(
+        [Parameter(Mandatory)][string]$StudioId,
+        [Parameter(Mandatory)][ValidateSet(0,50,150)][int]$LatencyMs
+    )
+    $code = @"
+local HttpService = game:GetService("HttpService")
+local network = settings().Network
+network.InboundNetworkMinDelayMs = $LatencyMs
+network.OutboundNetworkMinDelayMs = $LatencyMs
+network.InboundNetworkJitterMs = 0
+network.OutboundNetworkJitterMs = 0
+network.InboundNetworkLossPercent = 0
+network.OutboundNetworkLossPercent = 0
+return HttpService:JSONEncode({
+    requestedLatencyMs=$LatencyMs,
+    inboundLatencyMs=network.InboundNetworkMinDelayMs,
+    outboundLatencyMs=network.OutboundNetworkMinDelayMs,
+    readbackMatched=network.InboundNetworkMinDelayMs == $LatencyMs and network.OutboundNetworkMinDelayMs == $LatencyMs,
+})
+"@
+    $envelope = Invoke-McpJson -Operation "RunCode" -StudioId $StudioId -Code $code -TimeoutSeconds 30
+    $profile = Convert-EmbeddedJson -Value $envelope.payload.parsed
+    if (-not [bool]$profile.readbackMatched) { throw "FINAL_STUDIO_NETWORK_PROFILE_READBACK_MISMATCH:$LatencyMs" }
+    return $profile
 }
 
 function Set-StudioRuntimeProfile {
@@ -983,6 +1048,7 @@ foreach ($playerCount in $Players) {
 
 $catalogCaptures = [System.Collections.Generic.List[object]]::new()
 $runtimeWitnesses = [System.Collections.Generic.List[object]]::new()
+$targetedRuntimeWitnesses = [System.Collections.Generic.List[object]]::new()
 $catalogEntries = @()
 if ($Lane -in @("task-23-bootstrap", "task-23", "F3")) {
     if (@(Compare-Object @($Devices | Sort-Object) @("desktop","gamepad","phone","tablet")).Count -ne 0 -or $Devices.Count -ne 4) { throw "STUDIO_QA_DEVICE_MATRIX_INVALID" }
@@ -1007,8 +1073,52 @@ if ($Lane -in @("task-23-bootstrap", "task-23", "F3")) {
             foreach ($rawResult in @($capture.result.results)) { $allRawResults.Add($rawResult) }
         }
     }
+    $catalogRoutes = @(Get-StudioCatalogRouteDefinitions)
+    foreach ($route in $catalogRoutes) {
+        $routeProfiles = @($route.profiles)
+        if ($routeProfiles.Count -eq 0) { $routeProfiles = @([string]::Empty) }
+        foreach ($profileValue in $routeProfiles) {
+            $profileText = [string]$profileValue
+            $profile = if ($profileText.Length -eq 0) { $null } else { $profileText }
+            $networkProfile = $null
+            if ($null -ne $profile) {
+                $networkProfile = Set-StudioCatalogLatency -StudioId $selected.id -LatencyMs ([int]$profile)
+            }
+            $testArgument = New-StudioCatalogRouteArgument -Route $route -Commit $Commit -TreeSha $tree `
+                -PlaceSha256 $binding.placeSha256 -PlaceBytes $placeBytes -Profile $profile
+            $capture = Invoke-StudioCatalogCapture -StudioId $selected.id -TestArgument $testArgument -LaunchedPlayers ([int]$route.players)
+            $exactResults = @($capture.result.results)
+            $runtimePassed = $capture.result.status -ceq "FOOD_CHAIN_TESTS_OK" -and
+                [int]$capture.result.failed -eq 0 -and [int]$capture.result.testCount -eq 1 -and
+                $exactResults.Count -eq 1 -and [string]$exactResults[0].test -ceq [string]$route.test -and
+                [string]$exactResults[0].suite -ceq [string]$route.suite -and
+                [string]$exactResults[0].class -ceq [string]$route.mode -and
+                [string]$exactResults[0].status -ceq "PASS" -and [bool]$capture.result.runtimeWitnessed -and
+                [int]$capture.launchedPlayers -eq [int]$route.players -and
+                ($null -eq $profile -or ([string]$capture.result.device -ceq $profile -and [bool]$networkProfile.readbackMatched))
+            $profileLabel = if ($null -eq $profile) { "default" } else { $profile }
+            $safeTestName = [regex]::Replace([string]$route.test, '[^a-zA-Z0-9_-]', '-')
+            $artifact = Join-Path $evidence "studio-catalog-targeted-$safeTestName-$profileLabel.json"
+            $targetedChild = [ordered]@{
+                schemaVersion = 1; status = if ($runtimePassed) { "PASS" } else { "FAIL" }; kind = "targeted-catalog"
+                rcSha = $Commit; treeSha = $tree; placeSha256 = $binding.placeSha256
+                test = $route.test; suite = $route.suite; mode = $route.mode; expectedPlayers = $route.players
+                profile = $profile; networkProfile = $networkProfile; runtimeWitnessed = [bool]$capture.result.runtimeWitnessed
+                rawCatalog = $capture.result; capture = $capture
+            }
+            Write-FoodChainJson -Value $targetedChild -Path $artifact -Depth 100
+            $catalogCaptures.Add($capture)
+            $targetedRuntimeWitnesses.Add([ordered]@{
+                test = $route.test; suite = $route.suite; mode = $route.mode; expectedPlayers = $route.players
+                profile = $profile; status = $targetedChild.status; runtimeWitnessed = $targetedChild.runtimeWitnessed
+                networkProfile = $networkProfile; artifact = $artifact; capture = $capture; result = $capture.result
+            })
+            foreach ($rawResult in $exactResults) { $allRawResults.Add($rawResult) }
+        }
+    }
     $rawResults = @($allRawResults)
-    $allRuntimePassed = @($runtimeWitnesses | Where-Object { $_.status -cne "PASS" }).Count -eq 0
+    $allRuntimePassed = @($runtimeWitnesses | Where-Object { $_.status -cne "PASS" }).Count -eq 0 -and
+        @($targetedRuntimeWitnesses | Where-Object { $_.status -cne "PASS" }).Count -eq 0
     $catalogCapture = [ordered]@{status=if($allRuntimePassed){"FOOD_CHAIN_TESTS_OK"}else{"FOOD_CHAIN_TESTS_FAIL"};failed=@($rawResults|Where-Object{$_.status -cne "PASS"}).Count;passed=@($rawResults|Where-Object{$_.status -ceq "PASS"}).Count;testCount=$rawResults.Count;results=$rawResults}
     $catalogEntries = @(
         (New-StudioCatalogEntry -Name "gadgets" -RawResults $rawResults -Suites @("gadget-transactions")),
@@ -1104,6 +1214,7 @@ $qa = [ordered]@{
 }
 if ($Lane -in @("task-23-bootstrap", "task-23", "F3")) {
     $qa["producer"] = "scripts/run-studio-multiplayer.ps1"
+    $qa["catalogRoutingSchema"] = 1
     $qa["studioProduced"] = $true
     $qa["evidenceRole"] = $(if ($bootstrapCapture) { "premanifest-bootstrap" } else { "candidate-catalog" })
     $qa["rcSha"] = $Commit
@@ -1114,9 +1225,10 @@ if ($Lane -in @("task-23-bootstrap", "task-23", "F3")) {
     $qa["sharedOracle"] = [ordered]@{ readinessInnerSeconds=60; readinessWatchdogSeconds=75; postReadinessWindowSeconds=525; cleanupSeconds=15; totalSeconds=615; terminalEndTestCount=1; conditionalLeaveTest=$true; editModeAndZeroChildRequired=$true }
     $qa["rawCatalog"] = $catalogCapture
     $qa["runtimeWitnesses"] = @($runtimeWitnesses)
+    $qa["targetedRuntimeWitnesses"] = @($targetedRuntimeWitnesses)
     $qa["evidenceChildren"] = @($runtimeWitnesses | ForEach-Object { [ordered]@{kind="raw-catalog";device=$_.device;latencyMs=$_.latencyMs;path=$_.artifact} }) + @($caseResults | ForEach-Object {
         [ordered]@{kind="studio-case";case=$_.case;expectedPlayers=$_.expectedPlayers;path=(Join-Path $evidence "studio-$($_.case).json")}
-    })
+    }) + @($targetedRuntimeWitnesses | ForEach-Object { [ordered]@{kind="targeted-catalog";test=$_.test;expectedPlayers=$_.expectedPlayers;profile=$_.profile;path=$_.artifact} })
     $qa["catalogEntries"] = $catalogEntries
     if ($catalogCapture.status -cne "FOOD_CHAIN_TESTS_OK" -or @($catalogEntries | Where-Object { $_.status -cne "PASS" }).Count -gt 0) { $qa.status = "FAIL" }
     Assert-StudioCatalogEvidence -Report $qa -Commit $Commit -TreeSha $qa.treeSha -PlaceSha256 $qa.placeSha256 -AllowPremanifestBootstrap:$bootstrapCapture

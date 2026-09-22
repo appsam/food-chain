@@ -1,7 +1,9 @@
 --!strict
 
 local ServerScriptService = game:GetService("ServerScriptService")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local StudioTestService = game:GetService("StudioTestService")
+local StudioCatalogRouting = require(ReplicatedStorage.Shared.Net.StudioCatalogRouting)
 
 type TestClass = "happy" | "failure"
 type TestCase = {
@@ -56,15 +58,7 @@ local requestedLatencyMs = tonumber(parts[12])
 
 local function selectedByNonStudioMatrix(testName: string): boolean
 	if releaseCatalogMatrix then
-		return testName ~= "studio-shortened-happy-round-traverses-normal-edges-once"
-			and testName ~= "studio-forged-intents-and-transition-drop-recover"
-			and testName ~= "studio-six-client-supply-happy"
-			and testName ~= "studio-six-client-exhausted-socket-failure"
-			and testName ~= "studio-four-client-production-crafting-boundary"
-			and testName ~= "studio-four-client-production-crafting-failure-surfaces"
-			and testName ~= "studio-two-client-production-combat-happy"
-			and testName ~= "studio-two-client-production-combat-failure"
-			and testName ~= "studio_six_client_match_surface"
+		return StudioCatalogRouting.isOneClientCatalogTest(testName)
 	end
 	if nonStudioRoundMatrix then
 		return testName ~= "studio-shortened-happy-round-traverses-normal-edges-once"
@@ -97,6 +91,22 @@ local function finishEarly(reason: string)
 	})
 end
 
+local requestedCatalogRoute = if requestedTest == nil
+	then nil
+	else StudioCatalogRouting.routeFor(requestedTest)
+if
+	requestedCatalogRoute ~= nil
+	and not StudioCatalogRouting.matches(
+		requestedTest :: string,
+		parts[1] or "",
+		requestedSuite,
+		requestedMode
+	)
+then
+	finishEarly("RUNTIME_ROUTE_INVALID")
+	return
+end
+
 if
 	string.sub(rawArgs, 1, 7) == "todo10:"
 	or string.sub(rawArgs, 1, 7) == "todo11:"
@@ -115,8 +125,7 @@ then
 	local expectedPlaceSha = parts[8]
 	local expectedPlaceBytes = tonumber(parts[9])
 	local expectedAttestation = parts[10]
-	local bindingModule = game:GetService("ReplicatedStorage")
-		:FindFirstChild("BootstrapBuildBinding")
+	local bindingModule = ReplicatedStorage:FindFirstChild("BootstrapBuildBinding")
 	if
 		expectedCommit == nil
 		or expectedTree == nil
@@ -331,7 +340,7 @@ local report = {
 	results = results,
 	device = requestedDevice,
 	latencyMs = requestedLatencyMs,
-	runtimeWitnessed = releaseCatalogMatrix,
+	runtimeWitnessed = releaseCatalogMatrix or requestedCatalogRoute ~= nil,
 }
 
 print("FOOD_CHAIN_TEST_RESULT", status, requestedSuite, requestedMode, seed, passed, failed)

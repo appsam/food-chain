@@ -9,6 +9,7 @@ $ErrorActionPreference = "Stop"
 . (Join-Path $PSScriptRoot "..\scripts\Project.Common.ps1")
 . (Join-Path $PSScriptRoot "..\scripts\Release.Common.ps1")
 . (Join-Path $PSScriptRoot "..\scripts\ReleaseReplay.Tasks.ps1")
+. (Join-Path $PSScriptRoot "StudioCatalogEvidenceFixture.Common.ps1")
 
 $sourceRoot = Get-FoodChainRoot
 $pwsh = Get-FoodChainPowerShellPath
@@ -26,7 +27,7 @@ try {
     & git clone --quiet --no-hardlinks $sourceRoot $fixture
     if ($LASTEXITCODE -ne 0) { throw "FINAL_TEST_CLONE_FAILED" }
     New-Item -ItemType Directory -Path (Join-Path $fixture "tests/fixtures") -Force | Out-Null
-    foreach ($path in @("scripts/qa.ps1","scripts/check.ps1","scripts/FinalAudit.ps1","scripts/FinalVerification.ps1","scripts/prepare-final-lanes.ps1","scripts/run-final-lanes.ps1","scripts/open-studio.ps1","scripts/run-studio-multiplayer.ps1","scripts/Release.Common.ps1","scripts/ReleaseReplay.Tasks.ps1","tests/TestRunner.server.luau","tests/Test-Todo23CatalogGuard.ps1","tests/Test-Todo23Replay.ps1","tests/fixtures/Todo21StudioMcpFixture.ps1","tests/fixtures/todo21-studio-mcp-fixture")) {
+    foreach ($path in @("scripts/qa.ps1","scripts/check.ps1","scripts/FinalAudit.ps1","scripts/FinalVerification.ps1","scripts/prepare-final-lanes.ps1","scripts/run-final-lanes.ps1","scripts/open-studio.ps1","scripts/run-studio-multiplayer.ps1","scripts/Release.Common.ps1","scripts/ReleaseReplay.Tasks.ps1","src/ReplicatedStorage/Shared/Net/StudioCatalogRouting.luau","tests/StudioCatalogEvidenceFixture.Common.ps1","tests/TestRunner.server.luau","tests/Test-Todo23CatalogGuard.ps1","tests/Test-Todo23Integration.ps1","tests/Test-Todo23Replay.ps1","tests/fixtures/Todo21StudioMcpFixture.ps1","tests/fixtures/todo21-studio-mcp-fixture")) {
         Copy-Item -LiteralPath (Join-Path $sourceRoot $path) -Destination (Join-Path $fixture $path)
     }
     $resolvedToolRoot = [IO.Path]::GetFullPath($ToolRoot)
@@ -39,7 +40,7 @@ try {
     $standardLibrary = Join-Path (Split-Path -Parent ([IO.Path]::GetFullPath($ToolRoot))) "roblox.yml"
     if (-not (Test-Path -LiteralPath $standardLibrary -PathType Leaf)) { throw "FINAL_TEST_STANDARD_LIBRARY_MISSING:$standardLibrary" }
     Copy-Item -LiteralPath $standardLibrary -Destination (Join-Path $fixture "roblox.yml")
-    & git -C $fixture add scripts tests/TestRunner.server.luau tests/Test-Todo23CatalogGuard.ps1 tests/Test-Todo23Replay.ps1 tests/fixtures
+    & git -C $fixture add scripts src/ReplicatedStorage/Shared/Net/StudioCatalogRouting.luau tests/StudioCatalogEvidenceFixture.Common.ps1 tests/TestRunner.server.luau tests/Test-Todo23CatalogGuard.ps1 tests/Test-Todo23Integration.ps1 tests/Test-Todo23Replay.ps1 tests/fixtures
     & git -C $fixture diff --cached --quiet
     if ($LASTEXITCODE -ne 0) {
         $commitOutput = & git -C $fixture -c user.name=fixture -c user.email=fixture@example.invalid -c commit.gpgsign=false commit -m "test: fixture final lanes" --quiet 2>&1
@@ -122,6 +123,8 @@ try {
         schemaVersion=1;status="PASS";producer="scripts/run-studio-multiplayer.ps1";studioProduced=$true;evidenceRole="candidate-catalog";rcSha=$commit;treeSha=$tree;placeSha256=$placeHash;terminal=$true;interrupted=$false;cleanupClosed=$true
         attempts=@([ordered]@{status="PASS"});cases=$studioCases;rawCatalog=$rawCatalog;runtimeWitnesses=@($runtimeWitnesses);evidenceChildren=@($studioChildren);catalogEntries=$catalogEntries
     }
+    Add-StudioCatalogTargetedFixture -Report $runtimeReportValue -Children $studioChildren -Directory $sourceEvidence -Commit $commit -TreeSha $tree -PlaceSha256 $placeHash
+    $runtimeReportValue.evidenceChildren = @($studioChildren)
     Write-FoodChainJson $runtimeReportValue $runtimeReport 100
     $bootstrapReportValue = $runtimeReportValue | ConvertTo-Json -Depth 100 | ConvertFrom-Json -Depth 100
     $bootstrapReportValue.evidenceRole = "premanifest-bootstrap"
@@ -299,7 +302,10 @@ try {
         }
     )
     $studioReport = Join-Path $fixture ".omo/evidence/source/studio-report.json"
-    Write-FoodChainJson ([ordered]@{status="PASS";rcSha=$commit;treeSha=$tree;placeSha256=(Get-FoodChainSha256 $build);cases=@([ordered]@{expectedPlayers=6;processSeconds=1;result=[ordered]@{projectErrors=0}},[ordered]@{expectedPlayers=8;processSeconds=1;result=[ordered]@{projectErrors=0}});rawCatalog=[ordered]@{status="FOOD_CHAIN_TESTS_OK";failed=0;testCount=$rawResults.Count;results=$rawResults};runtimeWitnesses=$witnesses;catalogEntries=$entries}) $studioReport 50
+    $arbitraryStudio = [ordered]@{status="PASS";rcSha=$commit;treeSha=$tree;placeSha256=(Get-FoodChainSha256 $build);cases=@([ordered]@{expectedPlayers=6;processSeconds=1;result=[ordered]@{projectErrors=0}},[ordered]@{expectedPlayers=8;processSeconds=1;result=[ordered]@{projectErrors=0}});rawCatalog=[ordered]@{status="FOOD_CHAIN_TESTS_OK";failed=0;testCount=$rawResults.Count;results=$rawResults};runtimeWitnesses=$witnesses;catalogEntries=$entries}
+    $arbitraryChildren = [System.Collections.Generic.List[object]]::new()
+    Add-StudioCatalogTargetedFixture -Report $arbitraryStudio -Children $arbitraryChildren -Directory (Split-Path -Parent $studioReport) -Commit $commit -TreeSha $tree -PlaceSha256 (Get-FoodChainSha256 $build)
+    Write-FoodChainJson $arbitraryStudio $studioReport 100
 
     $f3Record = @($registry.lanes | Where-Object lane -ceq "F3")[0]
     $openF3 = Invoke-Script $f3Record.worktree @("-NoProfile","-NonInteractive","-File",(Join-Path $f3Record.worktree "scripts/open-studio.ps1"),"-Place",(Join-Path $f3Record.candidate "food-chain.rbxlx"),"-Commit",$commit,"-Lane","F3","-ValidateOnly")

@@ -7,6 +7,9 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
+. (Join-Path $root "scripts/Project.Common.ps1")
+. (Join-Path $root "scripts/Release.Common.ps1")
+. (Join-Path $PSScriptRoot "StudioCatalogEvidenceFixture.Common.ps1")
 $pwsh = (Get-Command pwsh -ErrorAction Stop).Source
 $commit = (& git -C $root rev-parse HEAD).Trim()
 $ownedTemporary = [string]::IsNullOrWhiteSpace($EvidenceDir)
@@ -148,6 +151,8 @@ function New-BoundRuntimeFixture([string]$Name) {
         cases=$cases;rawCatalog=[ordered]@{status="FOOD_CHAIN_TESTS_OK";failed=0;passed=$allRows.Count;testCount=$allRows.Count;results=@($allRows)}
         runtimeWitnesses=@($witnesses);evidenceChildren=@($children);catalogEntries=$entries
     }
+    Add-StudioCatalogTargetedFixture -Report $studio -Children $children -Directory $directory -Commit $commit -TreeSha $tree -PlaceSha256 $placeSha
+    $studio.evidenceChildren = @($children)
     Write-Json $studio $studioPath
     $hashRecords = @($studioPath) + @($children | ForEach-Object { $_.path }) | ForEach-Object { [ordered]@{path=$_;sha256=Get-Sha256 $_} }
     $manifestPath = Join-Path $directory "release-manifest.json"

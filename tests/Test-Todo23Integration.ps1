@@ -5,6 +5,7 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
 . (Join-Path (Split-Path -Parent $PSScriptRoot) "scripts/Project.Common.ps1")
 . (Join-Path (Split-Path -Parent $PSScriptRoot) "scripts/Release.Common.ps1")
+. (Join-Path $PSScriptRoot "StudioCatalogEvidenceFixture.Common.ps1")
 
 $root = Get-FoodChainRoot
 $commit = (& git -C $root rev-parse HEAD).Trim()
@@ -102,12 +103,16 @@ try {
             [ordered]@{kind="studio-case";case="task23-stress-8";expectedPlayers=8;path=$unrelatedChild}
         )
     }
+    $studioChildList = [System.Collections.Generic.List[object]]::new()
+    foreach ($child in @($studioReport.evidenceChildren)) { $studioChildList.Add($child) }
+    Add-StudioCatalogTargetedFixture -Report $studioReport -Children $studioChildList -Directory $fixtureRoot -Commit $commit -TreeSha $tree -PlaceSha256 $placeHash
+    $studioReport.evidenceChildren = @($studioChildList)
     Expect-Failure "valid-unrelated-studio-child-substitution-refused" { Get-ReleaseStudioEvidencePaths -Report $studioReport -StudioPath (Join-Path $fixtureRoot "studio-catalog.json") -Root $root | Out-Null } "RELEASE_STUDIO_EVIDENCE_CHILD_PATH_INVALID"
     $eightChild = Join-Path $fixtureRoot "studio-task23-stress-8.json"
     Write-FoodChainJson $eightCase $eightChild 30
     $studioReport.evidenceChildren[9].path = $eightChild
     $studioPaths = @(Get-ReleaseStudioEvidencePaths -Report $studioReport -StudioPath (Join-Path $fixtureRoot "studio-catalog.json") -Root $root)
-    Add-Check "exact-studio-children-accepted" ($studioPaths.Count -eq 11 -and $studioPaths -contains $sixChild -and $studioPaths -contains $eightChild) "paths=$($studioPaths -join ',')"
+    Add-Check "exact-studio-children-accepted" ($studioPaths.Count -eq (11 + @($studioReport.targetedRuntimeWitnesses).Count) -and $studioPaths -contains $sixChild -and $studioPaths -contains $eightChild) "paths=$($studioPaths -join ',')"
 } finally {
     if (Test-Path -LiteralPath $fixtureRoot) {
         if ($IsWindows) { & icacls.exe $fixtureRoot /reset /T /C | Out-Null } else { & chmod -R u+w $fixtureRoot }

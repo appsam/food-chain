@@ -8,6 +8,7 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
 . (Join-Path (Split-Path -Parent $PSScriptRoot) "scripts/Project.Common.ps1")
 . (Join-Path (Split-Path -Parent $PSScriptRoot) "scripts/Release.Common.ps1")
+. (Join-Path $PSScriptRoot "StudioCatalogEvidenceFixture.Common.ps1")
 
 $root = Get-FoodChainRoot
 if ([string]::IsNullOrWhiteSpace($ReportPath)) {
@@ -44,13 +45,14 @@ function Invoke-ReleaseCommand {
 function New-ReleaseFixture {
     $fixture = Join-Path $root (".tmp/release-clean-source-" + [Guid]::NewGuid().ToString("N"))
     New-Item -ItemType Directory -Path $fixture -Force | Out-Null
-    foreach ($directory in @("scripts", "config")) { New-Item -ItemType Directory -Path (Join-Path $fixture $directory) -Force | Out-Null }
+    foreach ($directory in @("scripts", "config", "src/ReplicatedStorage/Shared/Net")) { New-Item -ItemType Directory -Path (Join-Path $fixture $directory) -Force | Out-Null }
     foreach ($script in @("Bootstrap.Common.ps1", "Project.Common.ps1", "Release.Common.ps1", "release.ps1")) {
         Copy-Item -LiteralPath (Join-Path $root "scripts/$script") -Destination (Join-Path $fixture "scripts/$script")
     }
     foreach ($config in @("release.json", "user-qa-checklist.json")) {
         Copy-Item -LiteralPath (Join-Path $root "config/$config") -Destination (Join-Path $fixture "config/$config")
     }
+    Copy-Item -LiteralPath (Join-Path $root "src/ReplicatedStorage/Shared/Net/StudioCatalogRouting.luau") -Destination (Join-Path $fixture "src/ReplicatedStorage/Shared/Net/StudioCatalogRouting.luau")
     [IO.File]::WriteAllText((Join-Path $fixture ".gitignore"), "build/`nevidence/`n", [Text.UTF8Encoding]::new($false))
     & git -C $fixture init --quiet
     & git -C $fixture config user.email "release-clean-source@example.invalid"
@@ -127,7 +129,10 @@ function New-ValidGenerateInputs {
         $entries.Add([ordered]@{name=$name;status="PASS";rawResultIndexes=$indexes})
     }
     $studio = Join-Path $evidence "studio-catalog.json"
-    Write-FoodChainJson ([ordered]@{schemaVersion=1;status="PASS";producer="scripts/run-studio-multiplayer.ps1";studioProduced=$true;evidenceRole="candidate-catalog";rcSha=$commit;treeSha=$tree;placeSha256=$buildHash;lane="task-23";cases=$cases;rawCatalog=$rawCatalog;runtimeWitnesses=@($witnesses);catalogEntries=@($entries);evidenceChildren=@($children)}) $studio 60
+    $studioValue = [ordered]@{schemaVersion=1;status="PASS";producer="scripts/run-studio-multiplayer.ps1";studioProduced=$true;evidenceRole="candidate-catalog";rcSha=$commit;treeSha=$tree;placeSha256=$buildHash;lane="task-23";cases=$cases;rawCatalog=$rawCatalog;runtimeWitnesses=@($witnesses);catalogEntries=@($entries);evidenceChildren=@($children)}
+    Add-StudioCatalogTargetedFixture -Report $studioValue -Children $children -Directory $evidence -Commit $commit -TreeSha $tree -PlaceSha256 $buildHash
+    $studioValue.evidenceChildren = @($children)
+    Write-FoodChainJson $studioValue $studio 100
     $freezeManifest = Join-Path $evidence "freeze-manifest.json"
     Write-FoodChainJson ([ordered]@{rcSha=$commit;treeSha=$tree;hashDomain=[ordered]@{buildSha256=$buildHash}}) $freezeManifest 20
     return [ordered]@{build=$build;premanifest=$premanifest;studio=$studio;manifest=(Join-Path $buildDirectory "release-manifest.json");freezeManifest=$freezeManifest;freezeCandidate=(Join-Path $buildDirectory "frozen-candidate")}

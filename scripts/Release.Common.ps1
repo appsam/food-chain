@@ -118,6 +118,32 @@ function Assert-ReadOnlyDirectory {
     if (($mode -band $writes) -ne 0) { throw "RELEASE_CANDIDATE_DIRECTORY_WRITABLE:$Path" }
 }
 
+function Get-StudioCatalogRouteDefinitions {
+    $root = Get-FoodChainRoot
+    $source = Get-Content -LiteralPath (Join-Path $root "src/ReplicatedStorage/Shared/Net/StudioCatalogRouting.luau") -Raw
+    $pattern = 'route\(\s*"(?<test>[^"]+)",\s*(?<players>\d+),\s*"(?<prefix>todo\d+)",\s*"(?<suite>[^"]+)",\s*"(?<mode>happy|failure)",\s*(?<profiles>nil|\{[^}]*\})\s*\)'
+    $matches = @([regex]::Matches($source, $pattern, [Text.RegularExpressions.RegexOptions]::Singleline))
+    if ($matches.Count -eq 0) { throw "STUDIO_QA_CATALOG_ROUTES_MISSING" }
+    $routes = [System.Collections.Generic.List[object]]::new()
+    $names = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    foreach ($match in $matches) {
+        $name = $match.Groups["test"].Value
+        $players = [int]$match.Groups["players"].Value
+        if (-not $names.Add($name)) { throw "STUDIO_QA_CATALOG_ROUTE_DUPLICATE:$name" }
+        if ($players -notin @(1, 2, 4, 6)) { throw "STUDIO_QA_CATALOG_ROUTE_PLAYERS_INVALID:$name/$players" }
+        $profiles = @([regex]::Matches($match.Groups["profiles"].Value, '"(0|50|150)"') | ForEach-Object { $_.Groups[1].Value })
+        $routes.Add([ordered]@{
+            test = $name
+            players = $players
+            prefix = $match.Groups["prefix"].Value
+            suite = $match.Groups["suite"].Value
+            mode = $match.Groups["mode"].Value
+            profiles = $profiles
+        })
+    }
+    return @($routes)
+}
+
 function Assert-StudioCandidateIdentity {
     param(
         [Parameter(Mandatory)][string]$CandidatePath,
@@ -288,10 +314,13 @@ function Get-ReleaseStudioEvidencePaths {
     $paths = [System.Collections.Generic.List[string]]::new()
     $paths.Add($StudioPath)
     $children = @(Get-ReleaseProperty $Report "evidenceChildren")
-    if ($children.Count -ne 10) { throw "RELEASE_STUDIO_EVIDENCE_CHILD_COUNT_INVALID:$($children.Count)" }
+    if ([int](Get-ReleaseProperty $Report "catalogRoutingSchema") -ne 1) { throw "RELEASE_STUDIO_CATALOG_ROUTING_SCHEMA_INVALID" }
+    $targetedWitnesses = @(Get-ReleaseProperty $Report "targetedRuntimeWitnesses")
+    if ($children.Count -ne (10 + $targetedWitnesses.Count)) { throw "RELEASE_STUDIO_EVIDENCE_CHILD_COUNT_INVALID:$($children.Count)" }
     $rawChildren = @($children | Where-Object { (Get-ReleaseProperty $_ "kind") -ceq "raw-catalog" })
     $caseChildren = @($children | Where-Object { (Get-ReleaseProperty $_ "kind") -ceq "studio-case" })
-    if ($rawChildren.Count -ne 8 -or $caseChildren.Count -ne 2) { throw "RELEASE_STUDIO_EVIDENCE_CHILD_KIND_INVALID" }
+    $targetedChildren = @($children | Where-Object { (Get-ReleaseProperty $_ "kind") -ceq "targeted-catalog" })
+    if ($rawChildren.Count -ne 8 -or $caseChildren.Count -ne 2 -or $targetedChildren.Count -ne $targetedWitnesses.Count) { throw "RELEASE_STUDIO_EVIDENCE_CHILD_KIND_INVALID" }
     $reportCases = @(Get-ReleaseProperty $Report "cases")
     $reportCounts = @($reportCases | ForEach-Object { [int](Get-ReleaseProperty $_ "expectedPlayers") } | Sort-Object)
     if (@(Compare-Object $reportCounts @(6,8)).Count -ne 0) { throw "RELEASE_STUDIO_EVIDENCE_CHILD_CASE_INVALID" }
@@ -300,10 +329,17 @@ function Get-ReleaseStudioEvidencePaths {
         if ($path -in $paths) { throw "RELEASE_STUDIO_EVIDENCE_CHILD_DUPLICATE:$path" }
         $child = Get-ReleaseJson $path
         $kind = [string](Get-ReleaseProperty $descriptor "kind")
-        $expectedPath = if ($kind -ceq "raw-catalog") {
-            Join-Path (Split-Path -Parent $StudioPath) "studio-catalog-raw-$([string](Get-ReleaseProperty $descriptor 'device'))-$([int](Get-ReleaseProperty $descriptor 'latencyMs')).json"
-        } else {
-            Join-Path (Split-Path -Parent $StudioPath) "studio-$([string](Get-ReleaseProperty $descriptor 'case')).json"
+        $expectedPath = switch ($kind) {
+            "raw-catalog" { Join-Path (Split-Path -Parent $StudioPath) "studio-catalog-raw-$([string](Get-ReleaseProperty $descriptor 'device'))-$([int](Get-ReleaseProperty $descriptor 'latencyMs')).json"; break }
+            "studio-case" { Join-Path (Split-Path -Parent $StudioPath) "studio-$([string](Get-ReleaseProperty $descriptor 'case')).json"; break }
+            "targeted-catalog" {
+                $safeTestName = [regex]::Replace([string](Get-ReleaseProperty $descriptor "test"), '[^a-zA-Z0-9_-]', '-')
+                $profile = Get-ReleaseProperty $descriptor "profile"
+                $profileLabel = if ($null -eq $profile) { "default" } else { [string]$profile }
+                Join-Path (Split-Path -Parent $StudioPath) "studio-catalog-targeted-$safeTestName-$profileLabel.json"
+                break
+            }
+            default { throw "RELEASE_STUDIO_EVIDENCE_CHILD_KIND_INVALID:$kind" }
         }
         if ([IO.Path]::GetFullPath($path) -cne [IO.Path]::GetFullPath($expectedPath)) { throw "RELEASE_STUDIO_EVIDENCE_CHILD_PATH_INVALID:$path" }
         if ((Get-ReleaseProperty $child "status") -cne "PASS" -or (Get-ReleaseProperty $child "kind") -cne $kind -or
@@ -321,7 +357,7 @@ function Get-ReleaseStudioEvidencePaths {
                 (Get-ReleaseProperty $child "rawCatalog" | ConvertTo-Json -Depth 100 -Compress) -cne (Get-ReleaseProperty $match[0] "result" | ConvertTo-Json -Depth 100 -Compress)) {
                 throw "RELEASE_STUDIO_EVIDENCE_CHILD_RAW_INVALID:$path"
             }
-        } else {
+        } elseif ($kind -ceq "studio-case") {
             $caseName = [string](Get-ReleaseProperty $descriptor "case")
             $players = [int](Get-ReleaseProperty $descriptor "expectedPlayers")
             $matches = @($reportCases | Where-Object { (Get-ReleaseProperty $_ "case") -ceq $caseName -and [int](Get-ReleaseProperty $_ "expectedPlayers") -eq $players })
@@ -330,6 +366,20 @@ function Get-ReleaseStudioEvidencePaths {
             }
             if (($child | ConvertTo-Json -Depth 100 -Compress) -cne ($matches[0] | ConvertTo-Json -Depth 100 -Compress)) {
                 throw "RELEASE_STUDIO_EVIDENCE_CHILD_CASE_PAYLOAD_INVALID:$path"
+            }
+        } else {
+            $test = [string](Get-ReleaseProperty $descriptor "test")
+            $players = [int](Get-ReleaseProperty $descriptor "expectedPlayers")
+            $profile = Get-ReleaseProperty $descriptor "profile"
+            $matches = @($targetedWitnesses | Where-Object {
+                (Get-ReleaseProperty $_ "test") -ceq $test -and
+                [int](Get-ReleaseProperty $_ "expectedPlayers") -eq $players -and
+                [string](Get-ReleaseProperty $_ "profile") -ceq [string]$profile
+            })
+            if ($matches.Count -ne 1 -or (Get-ReleaseProperty $child "test") -cne $test -or [int](Get-ReleaseProperty $child "expectedPlayers") -ne $players -or
+                (Get-ReleaseProperty $child "rawCatalog" | ConvertTo-Json -Depth 100 -Compress) -cne (Get-ReleaseProperty $matches[0] "result" | ConvertTo-Json -Depth 100 -Compress) -or
+                (Get-ReleaseProperty $child "capture" | ConvertTo-Json -Depth 100 -Compress) -cne (Get-ReleaseProperty $matches[0] "capture" | ConvertTo-Json -Depth 100 -Compress)) {
+                throw "RELEASE_STUDIO_EVIDENCE_CHILD_TARGETED_INVALID:$path"
             }
         }
         $paths.Add($path)
@@ -348,6 +398,7 @@ function Assert-StudioCatalogEvidence {
     if (@($Report.PSObject.Properties.Name) -notcontains "rawCatalog") { throw "RELEASE_STUDIO_CATALOG_RAW_MISSING" }
     if ((Get-ReleaseProperty $Report "evidenceRole") -ceq "premanifest-bootstrap" -and -not $AllowPremanifestBootstrap) { throw "RELEASE_STUDIO_BOOTSTRAP_NOT_FINAL_CATALOG" }
     if ((Get-ReleaseProperty $Report "status") -cne "PASS" -or (Get-ReleaseProperty $Report "rcSha") -cne $Commit -or (Get-ReleaseProperty $Report "treeSha") -cne $TreeSha -or (Get-ReleaseProperty $Report "placeSha256") -cne $PlaceSha256) { throw "RELEASE_STUDIO_CATALOG_IDENTITY_INVALID" }
+    if (@($Report.PSObject.Properties.Name) -notcontains "catalogRoutingSchema" -or [int](Get-ReleaseProperty $Report "catalogRoutingSchema") -ne 1) { throw "RELEASE_STUDIO_CATALOG_ROUTING_SCHEMA_INVALID" }
     $cases = @(Get-ReleaseProperty $Report "cases")
     $counts = @($cases | ForEach-Object { [int](Get-ReleaseProperty $_ "expectedPlayers") } | Sort-Object)
     if (@(Compare-Object $counts @(6,8)).Count -ne 0) { throw "RELEASE_STUDIO_CATALOG_TASK22_CASE_MISSING" }
@@ -377,6 +428,55 @@ function Assert-StudioCatalogEvidence {
     }
     $expectedCoordinates = @("desktop/50","desktop/150","gamepad/50","gamepad/150","phone/50","phone/150","tablet/50","tablet/150")
     if (@(Compare-Object @($coordinates | Sort-Object) @($expectedCoordinates | Sort-Object)).Count -ne 0) { throw "RELEASE_STUDIO_CATALOG_RUNTIME_MATRIX_INVALID" }
+    $targetedWitnesses = @(Get-ReleaseProperty $Report "targetedRuntimeWitnesses")
+        $expectedTargetedCount = 0
+        foreach ($route in @(Get-StudioCatalogRouteDefinitions)) {
+            $profiles = @($route.profiles)
+            if ($profiles.Count -eq 0) { $profiles = @([string]::Empty) }
+            foreach ($profileValue in $profiles) {
+                $expectedTargetedCount++
+                $profile = [string]$profileValue
+                $matches = @($targetedWitnesses | Where-Object {
+                    (Get-ReleaseProperty $_ "test") -ceq $route.test -and
+                    [int](Get-ReleaseProperty $_ "expectedPlayers") -eq [int]$route.players -and
+                    [string](Get-ReleaseProperty $_ "profile") -ceq $profile
+                })
+                if ($matches.Count -ne 1) { throw "RELEASE_STUDIO_CATALOG_TARGETED_ROUTE_MISSING:$($route.test)/$profile" }
+                $witness = $matches[0]
+                $result = Get-ReleaseProperty $witness "result"
+                $results = @(Get-ReleaseProperty $result "results")
+                $networkProfile = Get-ReleaseProperty $witness "networkProfile"
+                $capture = Get-ReleaseProperty $witness "capture"
+                $argumentParts = @(([string](Get-ReleaseProperty $capture "testArgument")).Split(':'))
+                $cleanupSeconds = [double](Get-ReleaseProperty $capture "cleanupSeconds")
+                $processSeconds = [double](Get-ReleaseProperty $capture "processSeconds")
+                $timingsValid = -not [double]::IsNaN($cleanupSeconds) -and -not [double]::IsInfinity($cleanupSeconds) -and
+                    -not [double]::IsNaN($processSeconds) -and -not [double]::IsInfinity($processSeconds) -and
+                    $cleanupSeconds -ge 0 -and $cleanupSeconds -le 15 -and $processSeconds -ge 0 -and $processSeconds -le 600
+                $argumentValid = $argumentParts.Count -ge 10 -and $argumentParts[0] -ceq $route.prefix -and
+                    $argumentParts[1] -ceq $route.suite -and $argumentParts[2] -ceq $route.mode -and
+                    $argumentParts[4] -ceq $route.test -and $argumentParts[5] -ceq $Commit -and
+                    $argumentParts[6] -ceq $TreeSha -and $argumentParts[7] -ceq $PlaceSha256 -and
+                    [long]$argumentParts[8] -gt 0 -and $argumentParts[9] -ceq "$Commit.$TreeSha.$PlaceSha256.$($argumentParts[8])" -and
+                    (($profile.Length -eq 0 -and $argumentParts.Count -eq 10) -or ($argumentParts.Count -eq 11 -and $argumentParts[10] -ceq $profile))
+                if ((Get-ReleaseProperty $witness "status") -cne "PASS" -or -not [bool](Get-ReleaseProperty $witness "runtimeWitnessed") -or
+                    (Get-ReleaseProperty $witness "suite") -cne $route.suite -or (Get-ReleaseProperty $witness "mode") -cne $route.mode -or
+                    (Get-ReleaseProperty $result "status") -cne "FOOD_CHAIN_TESTS_OK" -or [int](Get-ReleaseProperty $result "failed") -ne 0 -or
+                    [int](Get-ReleaseProperty $result "testCount") -ne 1 -or -not [bool](Get-ReleaseProperty $result "runtimeWitnessed") -or
+                    $results.Count -ne 1 -or (Get-ReleaseProperty $results[0] "test") -cne $route.test -or
+                    (Get-ReleaseProperty $results[0] "suite") -cne $route.suite -or (Get-ReleaseProperty $results[0] "class") -cne $route.mode -or
+                    (Get-ReleaseProperty $results[0] "status") -cne "PASS" -or
+                    ($profile.Length -gt 0 -and ((Get-ReleaseProperty $result "device") -cne $profile -or -not [bool](Get-ReleaseProperty $networkProfile "readbackMatched"))) -or
+                    -not $argumentValid -or [int](Get-ReleaseProperty $capture "launchedPlayers") -ne [int]$route.players -or
+                    -not $timingsValid -or -not [bool](Get-ReleaseProperty $capture "editModeActive") -or
+                    [int](Get-ReleaseProperty $capture "childProcessCount") -ne 0 -or (Get-ReleaseProperty $capture "terminalStatus") -cne "FOOD_CHAIN_TESTS_OK" -or
+                    [int](Get-ReleaseProperty $capture "terminalResultCount") -ne 1 -or
+                    ((Get-ReleaseProperty $capture "result" | ConvertTo-Json -Depth 100 -Compress) -cne ($result | ConvertTo-Json -Depth 100 -Compress))) {
+                    throw "RELEASE_STUDIO_CATALOG_TARGETED_ROUTE_INVALID:$($route.test)/$profile"
+                }
+            }
+        }
+    if ($targetedWitnesses.Count -ne $expectedTargetedCount) { throw "RELEASE_STUDIO_CATALOG_TARGETED_COUNT_INVALID:$($targetedWitnesses.Count)/$expectedTargetedCount" }
     $required = @("gadgets","recipes","abilities","utilities","combat_trade_rewind","transition_atomic","ability_pipeline","spawn_fallback","score_ledger","persistence","receipts","reconnect","late-join","localization","accessibility","console","performance","critical-injections")
     $entries = @(Get-ReleaseProperty $Report "catalogEntries")
     if ($entries.Count -ne $required.Count) { throw "RELEASE_STUDIO_CATALOG_ENTRY_COUNT_INVALID" }

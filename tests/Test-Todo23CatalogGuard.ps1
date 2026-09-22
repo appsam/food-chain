@@ -25,9 +25,32 @@ function New-RuntimeWitnesses {
     }
     return @($witnesses)
 }
-function New-Report([object[]]$Results, [object[]]$Entries, [object[]]$Witnesses = (New-RuntimeWitnesses)) {
+function New-TargetedWitnesses {
+    $witnesses = [System.Collections.Generic.List[object]]::new()
+    foreach ($route in @(Get-StudioCatalogRouteDefinitions)) {
+        $profiles = @($route.profiles)
+        if ($profiles.Count -eq 0) { $profiles = @([string]::Empty) }
+        foreach ($profileValue in $profiles) {
+            $profile = [string]$profileValue
+            $result = [ordered]@{
+                status="FOOD_CHAIN_TESTS_OK";failed=0;testCount=1;runtimeWitnessed=$true;device=if($profile.Length -gt 0){$profile}else{$null}
+                results=@([ordered]@{test=$route.test;suite=$route.suite;class=$route.mode;status="PASS"})
+            }
+            $profileSuffix = if($profile.Length -gt 0){":$profile"}else{""}
+            $argument = "$($route.prefix):$($route.suite):$($route.mode):7302026:$($route.test):$commit`:$tree`:$('a' * 64):123:$commit.$tree.$('a' * 64).123$profileSuffix"
+            $capture = [ordered]@{testArgument=$argument;launchedPlayers=$route.players;processSeconds=1;cleanupSeconds=1;editModeActive=$true;childProcessCount=0;terminalStatus="FOOD_CHAIN_TESTS_OK";terminalResultCount=1;result=$result}
+            $witnesses.Add([ordered]@{
+                test=$route.test;suite=$route.suite;mode=$route.mode;expectedPlayers=$route.players;profile=if($profile.Length -gt 0){$profile}else{$null}
+                status="PASS";runtimeWitnessed=$true;networkProfile=if($profile.Length -gt 0){[ordered]@{readbackMatched=$true}}else{$null};capture=$capture;result=$result
+            })
+        }
+    }
+    return @($witnesses)
+}
+function New-Report([object[]]$Results, [object[]]$Entries, [object[]]$Witnesses = (New-RuntimeWitnesses), [object[]]$TargetedWitnesses = (New-TargetedWitnesses)) {
     return [ordered]@{
         status="PASS";evidenceRole="candidate-catalog";rcSha=$commit;treeSha=$tree;placeSha256=("a" * 64)
+        catalogRoutingSchema=1;targetedRuntimeWitnesses=$TargetedWitnesses
         cases=@([ordered]@{expectedPlayers=6;processSeconds=1;result=[ordered]@{projectErrors=0}},[ordered]@{expectedPlayers=8;processSeconds=1;result=[ordered]@{projectErrors=0}})
         rawCatalog=[ordered]@{status="FOOD_CHAIN_TESTS_OK";failed=0;testCount=$Results.Count;results=$Results}
         catalogEntries=$Entries
@@ -63,6 +86,34 @@ $validReport = New-Report $validResults $validEntries
 $validAccepted = $true
 try { Assert-StudioCatalogEvidence -Report $validReport -Commit $commit -TreeSha $tree -PlaceSha256 ("a" * 64) } catch { $validAccepted = $false }
 Add-Check "runner-mapping-overlap-accepted" $validAccepted "ability_pipeline raw result is legitimately reused by abilities and ability_pipeline"
+
+$missingSchema = New-Report $validResults $validEntries
+$missingSchema.PSObject.Properties.Remove("catalogRoutingSchema")
+Expect-Failure "missing-catalog-routing-schema-refused" { Assert-StudioCatalogEvidence -Report $missingSchema -Commit $commit -TreeSha $tree -PlaceSha256 ("a" * 64) } "RELEASE_STUDIO_CATALOG_ROUTING_SCHEMA_INVALID"
+$unknownSchema = New-Report $validResults $validEntries
+$unknownSchema.catalogRoutingSchema = 2
+Expect-Failure "unknown-catalog-routing-schema-refused" { Assert-StudioCatalogEvidence -Report $unknownSchema -Commit $commit -TreeSha $tree -PlaceSha256 ("a" * 64) } "RELEASE_STUDIO_CATALOG_ROUTING_SCHEMA_INVALID"
+$missingTargetedProperty = New-Report $validResults $validEntries
+$missingTargetedProperty.PSObject.Properties.Remove("targetedRuntimeWitnesses")
+Expect-Failure "missing-targeted-witness-property-refused" { Assert-StudioCatalogEvidence -Report $missingTargetedProperty -Commit $commit -TreeSha $tree -PlaceSha256 ("a" * 64) } "RELEASE_REQUIRED_FIELD_MISSING:targetedRuntimeWitnesses"
+
+$missingTargeted = @((New-TargetedWitnesses) | Select-Object -Skip 1)
+Expect-Failure "missing-targeted-route-refused" { Assert-StudioCatalogEvidence -Report (New-Report $validResults $validEntries (New-RuntimeWitnesses) $missingTargeted) -Commit $commit -TreeSha $tree -PlaceSha256 ("a" * 64) } "RELEASE_STUDIO_CATALOG_TARGETED_ROUTE_MISSING"
+$duplicateTargeted = @((New-TargetedWitnesses) + @((New-TargetedWitnesses)[0]))
+Expect-Failure "duplicate-targeted-route-refused" { Assert-StudioCatalogEvidence -Report (New-Report $validResults $validEntries (New-RuntimeWitnesses) $duplicateTargeted) -Commit $commit -TreeSha $tree -PlaceSha256 ("a" * 64) } "RELEASE_STUDIO_CATALOG_TARGETED_ROUTE_MISSING"
+$misleadingTargeted = New-TargetedWitnesses
+$misleadingTargeted[0].result.results[0].test = "misleading-aggregate-pass"
+Expect-Failure "misleading-targeted-pass-refused" { Assert-StudioCatalogEvidence -Report (New-Report $validResults $validEntries (New-RuntimeWitnesses) $misleadingTargeted) -Commit $commit -TreeSha $tree -PlaceSha256 ("a" * 64) } "RELEASE_STUDIO_CATALOG_TARGETED_ROUTE_INVALID"
+$dirtyCleanupTargeted = New-TargetedWitnesses
+$dirtyCleanupTargeted[0].capture.childProcessCount = 1
+Expect-Failure "targeted-owned-child-cleanup-refused" { Assert-StudioCatalogEvidence -Report (New-Report $validResults $validEntries (New-RuntimeWitnesses) $dirtyCleanupTargeted) -Commit $commit -TreeSha $tree -PlaceSha256 ("a" * 64) } "RELEASE_STUDIO_CATALOG_TARGETED_ROUTE_INVALID"
+$wrongCountTargeted = New-TargetedWitnesses
+$wrongCountTargeted[0].capture.launchedPlayers = 6
+$wrongCountTargeted[0].capture.terminalResultCount = 0
+Expect-Failure "targeted-launch-and-terminal-count-refused" { Assert-StudioCatalogEvidence -Report (New-Report $validResults $validEntries (New-RuntimeWitnesses) $wrongCountTargeted) -Commit $commit -TreeSha $tree -PlaceSha256 ("a" * 64) } "RELEASE_STUDIO_CATALOG_TARGETED_ROUTE_INVALID"
+$nonFiniteTargeted = New-TargetedWitnesses
+$nonFiniteTargeted[0].capture.cleanupSeconds = [double]::NaN
+Expect-Failure "targeted-nonfinite-cleanup-refused" { Assert-StudioCatalogEvidence -Report (New-Report $validResults $validEntries (New-RuntimeWitnesses) $nonFiniteTargeted) -Commit $commit -TreeSha $tree -PlaceSha256 ("a" * 64) } "RELEASE_STUDIO_CATALOG_TARGETED_ROUTE_INVALID"
 
 $missingWitness = @((New-RuntimeWitnesses) | Where-Object { -not ($_.device -ceq "tablet" -and $_.latencyMs -eq 150) })
 Expect-Failure "missing-runtime-coordinate-refused" { Assert-StudioCatalogEvidence -Report (New-Report $validResults $validEntries $missingWitness) -Commit $commit -TreeSha $tree -PlaceSha256 ("a" * 64) } "RELEASE_STUDIO_CATALOG_RUNTIME_MATRIX"
