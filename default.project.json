@@ -12,7 +12,8 @@
         "$path": "assets"
       },
       "BootstrapBuildBinding": {
-        "$path": ".tmp/BootstrapBuildBinding.luau"
+        "$path": ".tmp/BootstrapBuildBinding.luau",
+        "$properties": { "Sandboxed": true }
       }
     },
     "ServerScriptService": {
